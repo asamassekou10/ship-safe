@@ -6,9 +6,114 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [Unreleased]
+## [11.1.0] - Unreleased
+
+### Security
+These fix scanner behaviour in 11.0.0 and earlier that let a scanned
+repository act on the machine running the scan. Upgrade if you scan code you
+did not write. Details in `docs/scanner-trust-boundary.md`.
+
+- **Repository plugins no longer load by default.** `audit`, `red-team`,
+  `watch --deep` and `investigate` imported every `.ship-safe/agents/*.js` in
+  the scanned folder, so committing one file ran code on the scanning
+  machine. Plugins now load only with `--allow-plugins` or
+  `SHIP_SAFE_ALLOW_PLUGINS=1`, and nothing inside the scanned folder can turn
+  that on. `audit` says on stderr when plugins were present and skipped.
+- **Dependency audits run in an isolated copy.** npm, yarn and pnpm audit a
+  temp copy of `package.json` (scripts, `packageManager`, `devEngines` and
+  package-manager config removed) and the lockfile, so `.yarnrc`
+  `yarn-path`, `yarnPath`, Corepack pins and project `.npmrc` no longer run
+  or redirect anything. `pip-audit` runs with `--no-deps --disable-pip`.
+  `PATH` drops empty, relative and in-repository entries.
+- **Git never runs repository-configured programs during a scan.** Every git
+  call goes through one helper that pins `core.fsmonitor`, `core.hooksPath`,
+  pagers, diff drivers, textconv, filters, signature programs and transports
+  off for passive work. `diff` rejects revisions that start with `-`, and the
+  history scanner no longer passes a repository-derived prefix as a bare
+  `git grep` argument.
+- **Symlinks are not followed out of the repository.** Discovery no longer
+  follows links, fixed-name reads (`package.json`, `.mcp.json`,
+  `.claude/settings*.json`, `.git/config`, hook scripts and others) refuse
+  links that leave the root, FIFOs and devices are never opened, and Ship
+  Safe's own state writes under `.ship-safe/` refuse links. What was skipped
+  is reported as `skippedCoverage` in `audit` and `ci` JSON.
+- **Credentials and home paths are masked in outputs.** `ci --json` masks
+  `matched`, HTML reports mask matched credentials and code context, the
+  cache stores masked text, and symlink findings show targets as `~/...` or
+  `<home>/...`.
+- **A repository can no longer suppress findings through Ship Safe's state.**
+  `.ship-safe/context.json`, `memory.json` and `llm-cache.json` are now
+  authenticated with an HMAC keyed by `~/.ship-safe/state-key`. Committed or
+  tampered copies are ignored: caches are rebuilt and memory entries suppress
+  nothing. Existing memory entries are kept and can be re-activated after
+  review with the new `ship-safe memory adopt`.
+
+### Added
+- **Git config execution keys** (`WORKSPACE_GIT_EXEC_KEY`): command-valued
+  keys such as `gc.recentObjectsHook`, `diff.external`, `core.sshCommand`,
+  `core.askPass`, `credential.helper` with `!`, `uploadpack`/`receivepack`,
+  merge drivers, gpg programs, pagers and editors. Prompted by the 18 Nov
+  `mcp-server-git` advisories, where repository config ran programs from
+  read-only git operations. Also `WORKSPACE_GIT_INCLUDE`,
+  `WORKSPACE_GIT_LAZY_FETCH` (low) and `WORKSPACE_GIT_SUBMODULE_LIMIT` (low).
+  Workspace trust now reads `config.worktree`, a linked worktree's shared
+  config and hooks, and submodule configs and hooks under `.git/modules`.
+- **Known-vulnerable MCP servers** (`MCP_SERVER_KNOWN_VULN`): an MCP config
+  that pins `mcp-server-git`, `@modelcontextprotocol/server-filesystem` or
+  `@modelcontextprotocol/server-everything` at a version a published GHSA
+  covers. 30 advisories, including the 18 Nov and 27 Nov rounds; the
+  `mcp-server-git` line is fully patched only at 2026.11.27. These are not in
+  the global advisory database, so `npm audit` and `pip-audit` do not report
+  them. Only an exact pin or a lockfile entry reports as affected; unpinned
+  `npx`/`uvx` reports as unresolved at low severity.
+- Advisory table 2026.12.03: opencode 1.0.137 to 1.18.32 (Windows/WSL) and
+  Docker Sandboxes `sbx` before 0.55.0 (CVE-2026-136998). Entries can now be
+  scoped to platforms.
+- **Binary payloads in skill and plugin folders** (`SKILL_BINARY_PAYLOAD`,
+  `SKILL_DLL_SIDELOAD`, `SKILL_OVERSIZED_FILE`): PE, ELF and Mach-O files by
+  magic bytes inside agent extension folders. Allow a reviewed binary with
+  `allow-binary: <glob> -- <reason>` in `.ship-safeignore`.
+- **Agent config rules**: `AGENT_BASE_URL_OVERRIDE` (non-vendor model
+  endpoints in Claude, Codex, Gemini and openclaude config),
+  `CLAUDE_HOOK_NETWORK` (network calls in repository startup hooks),
+  `AGENT_INSTRUCTION_ESCALATION` (instruction files that tell the agent to
+  bypass approvals or edit agent config), `AGENT_CONFIG_NAME_SPOOF`
+  (CVE-2026-103572), `AGENT_CONFIG_MCP_AUTO_ENABLE` and
+  `AGENT_CONFIG_TOOL_PATH_OVERRIDE`. The `CLAUDE_HOOK_*` rules now read
+  Claude Code's nested hook form, and each startup hook gets one finding
+  across the agent-config and workspace-trust agents.
+- **`trustedBaseUrls`**: a list of model gateways you run. Read from
+  `~/.ship-safe/config.json` (silences a finding) and `.ship-safe.json`
+  (only lowers it to info, since the repository wrote it). Matching uses the
+  parsed URL, never a string prefix.
+- **CI rules**: `CI_SECRET_EXFIL_WEBHOOK` (secrets or env dumps sent to an
+  HTTP endpoint; notifier credentials stay silent),
+  `CICD_PUBLISH_UNTRUSTED_TRIGGER` (a package publish reachable from
+  `pull_request_target`, `issue_comment` and similar events), and
+  `CICD_AGENT_BASE_URL_OVERRIDE`.
+- **Supabase grants**: `SUPABASE_ANON_GRANT_NO_RLS` (explicit `GRANT ... TO
+  anon` on a table without RLS; critical for writes or PII columns) and
+  `SUPABASE_PERMISSIVE_ANON_POLICY` (`using (true)` for anon; insert-only
+  policies are medium except on `storage.objects`). `SUPABASE_NO_RLS_POLICY`
+  is re-tiered by migration date around Supabase's 30 Oct default change.
+- **A2A agent card scanning** (#103, #221), thanks to @Trighap52.
+- **Machine-readable hook status**: `ship-safe hooks status --json` with a
+  versioned schema (#135, #225).
+- Cursor MCP quickstart (#233, #238), thanks to @GallaGit, and a proposed
+  connected-agent permission contract in `docs/connected-agent-contract.md`
+  (#240).
 
 ### Changed
+- **`ship-safe trust` exits 1 only for medium and above.** Low and info
+  findings are still printed and reported, with `summary.blocking` in JSON.
+- **The Claude Code status line says what is true** (#136): `Ship Safe hooks
+  active` when both hooks are ready, `incomplete` when only some are, and
+  `off` otherwise. It no longer says "Protected by Ship Safe", since a ready
+  hook is not proof that it ran.
+- Unpinned `requirements.txt` entries are no longer resolved by installing
+  them during the dependency audit.
+- Projects that rely on `.ship-safe/agents` plugins must add
+  `--allow-plugins` or set `SHIP_SAFE_ALLOW_PLUGINS=1`.
 - Introduce fix-outcome schema version 2: detector disappearance stays
   inconclusive, static refutation is named separately, and the legacy
   `verified` boolean is false without an independent retest. Consumers must
@@ -22,6 +127,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   final-session logs separate from historical per-edit undo records.
 - Fail an unsupported `agent --sandbox` request before side effects instead of
   falling back to an in-process rescan.
+
+### Fixed
+- Git config parsing reads keys on a section header line and the deprecated
+  `[section.subsection]` form, both of which git honours and which hid keys
+  from every workspace-trust rule. `[filter.evil]` and LFS-prefixed payloads
+  are no longer missed, and git-crypt is no longer flagged.
+- `CICD_ENV_EXFILTRATION` no longer duplicates the new webhook rule, and the
+  plain-http loopback exemption ends at a host boundary
+  (`localhost.attacker.example` is not loopback).
 
 ## [11.0.0] - 2026-10-08
 
