@@ -160,7 +160,7 @@ function install() {
   console.log(chalk.green.bold('\n✔ ship-safe hooks installed successfully.\n'));
   console.log(chalk.gray('  Hook scripts: ') + chalk.white(STABLE_HOOK_DIR));
   console.log(chalk.gray('  Settings file: ') + chalk.white(CLAUDE_SETTINGS_PATH));
-  console.log(chalk.gray('  Status line:    ') + chalk.white('Protected by Ship Safe (when hooks are ready)'));
+  console.log(chalk.gray('  Status line:    ') + chalk.white('"Ship Safe hooks active" when both hooks are ready'));
   console.log();
   console.log(chalk.cyan('  What happens now:'));
   console.log(chalk.white('  Write / Edit    ') + chalk.gray('→ blocked if critical secrets detected in content'));
@@ -286,7 +286,7 @@ function printStatus(hookStatus) {
   console.log(
     (hookStatus.statusLine.ready ? chalk.green('  ✔') : chalk.yellow('  ○')) +
     chalk.white(' Status line ') +
-    chalk.gray('(Protected by Ship Safe in Claude Code)')
+    chalk.gray('(shows whether the hooks are active in Claude Code)')
   );
   console.log(
     (postReady ? chalk.green('  ✔') : chalk.red('  ✗')) +

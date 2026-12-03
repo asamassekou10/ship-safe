@@ -601,7 +601,8 @@ Actions:
   status    Show whether hooks are installed
 
 The installer also registers a local Claude Code status line. It displays
-"Protected by Ship Safe" only when the enforcement hooks are ready.
+"Ship Safe hooks active" only when both enforcement hooks are ready, and
+"incomplete" when only some are. It reports configuration, not proof a hook ran.
 
 How it works:
   PreToolUse  — blocks Write/Edit if critical secrets are in the new content;

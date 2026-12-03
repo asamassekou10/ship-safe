@@ -14,7 +14,6 @@ const stableDir = path.join(os.homedir(), '.ship-safe', 'hooks');
 const settingsPath = path.join(os.homedir(), '.claude', 'settings.json');
 const preCommand = `node "${path.join(stableDir, 'pre-tool-use.js')}"`;
 const postCommand = `node "${path.join(stableDir, 'post-tool-use.js')}"`;
-const statusLineCommand = `node "${path.join(stableDir, 'status-line.js')}"`;
 
 function hasHook(settings, event, command) {
   return Array.isArray(settings?.hooks?.[event]) && settings.hooks[event].some(entry =>
@@ -30,20 +29,24 @@ function readSettings() {
   }
 }
 
-function isProtected(settings) {
-  return Boolean(
-    settings &&
-    hasHook(settings, 'PreToolUse', preCommand) &&
-    hasHook(settings, 'PostToolUse', postCommand) &&
-    settings.statusLine?.command === statusLineCommand &&
-    fs.existsSync(path.join(stableDir, 'pre-tool-use.js')) &&
-    fs.existsSync(path.join(stableDir, 'post-tool-use.js'))
-  );
+function hookState(settings) {
+  if (!settings) return 'inactive';
+  const pre = hasHook(settings, 'PreToolUse', preCommand) && fs.existsSync(path.join(stableDir, 'pre-tool-use.js'));
+  const post = hasHook(settings, 'PostToolUse', postCommand) && fs.existsSync(path.join(stableDir, 'post-tool-use.js'));
+  if (pre && post) return 'active';
+  const any = hasHook(settings, 'PreToolUse', preCommand) || hasHook(settings, 'PostToolUse', postCommand);
+  return any ? 'partial' : 'inactive';
 }
 
-const settings = readSettings();
-if (isProtected(settings)) {
-  process.stdout.write('\u001b[33m● Protected by Ship Safe\u001b[0m');
+// The label names what is true: the hooks are registered and their scripts are
+// present. It does not say the session is "protected", because a hook that is
+// ready is not proof that it ran, and the repository scanner is not running
+// continuously.
+const state = hookState(readSettings());
+if (state === 'active') {
+  process.stdout.write('\u001b[33m● Ship Safe hooks active\u001b[0m');
+} else if (state === 'partial') {
+  process.stdout.write('\u001b[33m◐ Ship Safe hooks incomplete · run ship-safe hooks status\u001b[0m');
 } else {
-  process.stdout.write('\u001b[90m○ Ship Safe inactive\u001b[0m');
+  process.stdout.write('\u001b[90m○ Ship Safe hooks off\u001b[0m');
 }
