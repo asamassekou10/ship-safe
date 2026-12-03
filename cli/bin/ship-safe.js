@@ -276,6 +276,7 @@ program
 program
   .command('audit [path]')
   .description('Full security audit: secrets + 31 agents + deps + score + deep analysis + remediation plan')
+  .option('--allow-plugins', 'Load custom agent plugins from .ship-safe/agents/ (code from the scanned folder; only for folders you trust)')
   .option('--include-tests', 'Also scan test, fixture, and example files (excluded by default to reduce false positives)')
   .option('--include-doc-examples', 'Also scan fenced Markdown code examples for code vulnerabilities')
   .option('--json', 'Output results as JSON')
@@ -325,6 +326,7 @@ program
 program
   .command('red-team [path]')
   .description('Multi-agent security audit: 31 agents scan for 80+ attack classes')
+  .option('--allow-plugins', 'Load custom agent plugins from .ship-safe/agents/ (code from the scanned folder; only for folders you trust)')
   .option('--agents <list>', 'Comma-separated list of agents to run')
   .option('--json', 'Output results as JSON')
   .option('--sarif', 'Output results in SARIF format')
@@ -363,6 +365,7 @@ program
 program
   .command('watch [path]')
   .description('Continuous monitoring: watch files for security issues in real-time')
+  .option('--allow-plugins', 'Load custom agent plugins from .ship-safe/agents/ (code from the scanned folder; only for folders you trust)')
   .option('--poll', 'Use polling mode (for network drives)')
   .option('--configs', 'Watch only agent config files (openclaw.json, .cursorrules, mcp.json, etc.)')
   .option('--deep', 'Run full agent scanning on changes (not just pattern matching)')
@@ -542,6 +545,7 @@ program
 program
   .command('investigate [path]')
   .description('Scan, then investigate each finding: confirmed, likely, unresolved, or refuted — with the evidence')
+  .option('--allow-plugins', 'Load custom agent plugins from .ship-safe/agents/ (code from the scanned folder; only for folders you trust)')
   .option('--all', 'Also detail unresolved and refuted findings')
   .option('--deep', 'Add the LLM analysis pass')
   .option('--verify', 'Probe leaked keys against their providers (sends the key to that provider)')
@@ -706,8 +710,9 @@ Actions:
 
 How it works:
   Drop any .js file into .ship-safe/agents/ that exports a default class
-  extending BaseAgent with an analyze() method. It will be loaded automatically
-  on every audit or watch --deep run.
+  extending BaseAgent with an analyze() method. Plugins are code from the
+  folder being scanned, so they load only when you opt in:
+    ship-safe audit . --allow-plugins      (or SHIP_SAFE_ALLOW_PLUGINS=1)
 `)
   .action((action, name) => {
     const rootPath = resolve(process.cwd());
@@ -716,7 +721,7 @@ How it works:
       try {
         const filePath = scaffoldPlugin(rootPath, pluginName);
         console.log(chalk.green(`  ✔ Plugin scaffolded: ${filePath}`));
-        console.log(chalk.gray('  Edit the file to implement your custom rule, then run ship-safe audit to activate it.'));
+        console.log(chalk.gray('  Edit the file to implement your custom rule, then run ship-safe audit . --allow-plugins to activate it.'));
       } catch (err) {
         console.error(chalk.red(`  Error: ${err.message}`));
         process.exit(1);

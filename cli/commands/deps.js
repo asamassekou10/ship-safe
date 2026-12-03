@@ -22,8 +22,9 @@
  */
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import chalk from 'chalk';
 import ora from 'ora';
 import * as output from '../utils/output.js';
@@ -112,6 +113,9 @@ export async function depsCommand(targetPath = '.', options = {}) {
 
   // ── 6. Optionally fix ─────────────────────────────────────────────────────
   if (options.fix) {
+    // --fix is an explicit, active operation in the user's own project: it
+    // runs the package manager in place, which installs packages and runs
+    // their lifecycle scripts. The audit above never does.
     console.log();
     console.log(chalk.cyan(`  Running: ${pm.fixCommand}`));
     try {
@@ -165,7 +169,13 @@ function detectPackageManager(rootPath) {
     return {
       name: 'pip-audit',
       manifest: 'requirements.txt',
-      auditCommand: 'pip-audit --format json -r requirements.txt',
+      // --no-deps --disable-pip: audit the pinned requirements as written.
+      // Without them pip-audit installs the requirements into a temporary
+      // virtualenv to resolve them, which runs each sdist's setup.py and
+      // honours --index-url lines in the file: repository code execution.
+      auditCommand: 'pip-audit --format json --no-deps --disable-pip -r requirements.txt',
+      auditArgs: ['--format', 'json', '--no-deps', '--disable-pip', '-r', 'requirements.txt'],
+      binary: 'pip-audit',
       fixCommand: 'pip-audit --fix -r requirements.txt',
       type: 'pip',
       installHint: 'pip install pip-audit'
@@ -178,6 +188,8 @@ function detectPackageManager(rootPath) {
       name: 'bundler-audit',
       manifest: 'Gemfile.lock',
       auditCommand: 'bundle-audit check',
+      auditArgs: ['check'],
+      binary: 'bundle-audit',
       fixCommand: 'bundle update',
       type: 'bundler',
       installHint: 'gem install bundler-audit'
@@ -192,19 +204,122 @@ function detectPackageManager(rootPath) {
 // =============================================================================
 
 /**
+ * Files each Node package manager needs to audit from the lockfile alone.
+ * Only these are copied into the isolated directory, and never through a
+ * symlink.
+ */
+const ISOLATED_AUDIT_FILES = {
+  npm: ['package.json', 'package-lock.json', 'npm-shrinkwrap.json'],
+  yarn: ['package.json', 'yarn.lock'],
+  pnpm: ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'],
+};
+
+const MAX_AUDIT_INPUT_BYTES = 50 * 1024 * 1024;
+
+/**
+ * package.json fields that make a package manager run or fetch code before it
+ * gets to the audit: lifecycle scripts, and the packageManager/devEngines pins
+ * that Corepack and pnpm act on by downloading the named version.
+ */
+const UNSAFE_MANIFEST_FIELDS = ['scripts', 'packageManager', 'devEngines', 'pnpm', 'config'];
+
+function sanitizeManifest(buffer) {
+  try {
+    const manifest = JSON.parse(buffer.toString('utf8'));
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return buffer;
+    for (const field of UNSAFE_MANIFEST_FIELDS) delete manifest[field];
+    return Buffer.from(JSON.stringify(manifest, null, 2));
+  } catch {
+    return buffer;
+  }
+}
+
+/**
+ * Copy the manifest and lockfile into a fresh temp directory.
+ *
+ * Running a package manager in the scanned folder hands that folder control of
+ * the package manager. Yarn 1 runs the file named by `yarn-path` in .yarnrc,
+ * Yarn 2+ runs `yarnPath` from .yarnrc.yml, Corepack and pnpm download and run
+ * the version pinned in package.json, and a project .npmrc can redirect the
+ * registry and interpolate environment variables (tokens) into the auth header
+ * it sends there. None of those files are copied, so none of them apply.
+ */
+export function prepareIsolatedAuditDir(pmName, rootPath) {
+  const names = ISOLATED_AUDIT_FILES[pmName];
+  if (!names) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-safe-deps-'));
+  for (const name of names) {
+    const src = path.join(rootPath, name);
+    let st;
+    try { st = fs.lstatSync(src); } catch { continue; }
+    if (!st.isFile() || st.size > MAX_AUDIT_INPUT_BYTES) continue;
+    let data = fs.readFileSync(src);
+    if (name === 'package.json') data = sanitizeManifest(data);
+    fs.writeFileSync(path.join(dir, name), data, { mode: 0o600 });
+  }
+  return dir;
+}
+
+/**
+ * PATH with every entry that could resolve inside the scanned folder removed:
+ * empty entries (POSIX reads them as the current directory), relative entries,
+ * and absolute entries under the root.
+ */
+export function trustedPathEnv(rootPath, env = process.env) {
+  const exclude = path.resolve(rootPath);
+  const kept = String(env.PATH ?? env.Path ?? '').split(path.delimiter).filter((dir) => {
+    if (!dir || !path.isAbsolute(dir)) return false;
+    const resolved = path.resolve(dir);
+    return resolved !== exclude && !resolved.startsWith(`${exclude}${path.sep}`);
+  });
+  return kept.join(path.delimiter);
+}
+
+/** Environment for a package-manager audit of `rootPath`. */
+export function auditEnv(rootPath, env = process.env) {
+  const next = { ...env, PATH: trustedPathEnv(rootPath, env) };
+  if (process.platform === 'win32' && env.Path !== undefined) next.Path = next.PATH;
+  next.npm_config_ignore_scripts = 'true';
+  next.npm_config_update_notifier = 'false';
+  next.npm_config_audit = 'true';
+  next.COREPACK_ENABLE_AUTO_PIN = '0';
+  next.COREPACK_ENABLE_DOWNLOAD_PROMPT = '0';
+  return next;
+}
+
+/**
  * Run the package manager audit and return normalized vulnerability list.
  * Catches exit code 1 (vulnerabilities found) which is NOT a real error.
+ *
+ * Node package managers run against an isolated copy of the manifest and
+ * lockfile; pip-audit and bundle-audit read their lockfile in place without
+ * installing anything. In every case PATH is filtered so the scanned folder
+ * cannot supply the binary.
  */
-function runAudit(pm, cwd) {
+function runAudit(pm, rootPath) {
+  const isolated = pm.type === 'npm-v2' || pm.type === 'yarn'
+    ? prepareIsolatedAuditDir(pm.name, rootPath)
+    : null;
+  const cwd = isolated || rootPath;
+  const env = auditEnv(rootPath);
+
   let stdout;
   try {
-    stdout = execSync(pm.auditCommand, { cwd, stdio: ['pipe', 'pipe', 'pipe'] }).toString(); // ship-safe-ignore — command is a hardcoded package manager audit command, not user input
+    // No shell on POSIX. Windows needs one to run npm.cmd and friends; the
+    // command there is a fixed string with nothing interpolated.
+    stdout = pm.binary && process.platform !== 'win32'
+      ? execFileSync(pm.binary, pm.auditArgs, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 120_000 }).toString()
+      : execSync(pm.auditCommand, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 120_000 }).toString(); // ship-safe-ignore — command is a hardcoded package manager audit command, not user input
   } catch (err) {
     // npm/yarn/pnpm exit with code 1 when vulns found — that's expected
     if (err.stdout) {
       stdout = err.stdout.toString();
     } else {
       throw err;
+    }
+  } finally {
+    if (isolated) {
+      try { fs.rmSync(isolated, { recursive: true, force: true }); } catch { /* temp cleanup is best effort */ }
     }
   }
 

@@ -28,6 +28,7 @@ import { DeepAnalyzer } from './deep-analyzer.js';
 import { isTestFile, isExampleFile } from '../utils/patterns.js';
 import { buildCapabilityGraph, findAttackChains, chainFindings } from '../utils/capability-graph.js';
 import { resolveCodeScopes } from './base-agent.js';
+import { redactErrorText } from '../utils/finding-redaction.js';
 
 // =============================================================================
 // CONSTANTS
@@ -192,7 +193,9 @@ export class Orchestrator {
             category: agent.category,
             findingCount: 0,
             success: false,
-            error: result.reason.message,
+            // Error text can quote file content (JSON.parse includes a slice
+            // of its input), so it is redacted before it reaches a report.
+            error: redactErrorText(result.reason?.message),
           });
         }
       }

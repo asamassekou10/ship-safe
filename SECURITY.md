@@ -56,6 +56,18 @@ Remember: ship-safe is a helper tool, not a guarantee. Always:
 4. **Use environment variables** - Never hardcode secrets
 5. **Regular audits** - Run security scans as part of CI/CD
 
+## Scanning Untrusted Repositories
+
+Ship Safe is built to be pointed at code nobody has reviewed. A passive scan
+does not import repository plugins (`--allow-plugins` opts in), does not run
+the project's package manager configuration, runs git with the repository's
+executable config keys neutralised, never follows a symlink out of the scan
+root, and does not write Ship Safe's own state through a symlink. The model,
+its controls and its known limits are in
+[docs/scanner-trust-boundary.md](docs/scanner-trust-boundary.md). A way to make
+a passive scan execute repository code, read outside the scan root, or write
+outside it is a vulnerability: report it privately as described above.
+
 ## Supported Versions
 
 | Version | Supported          |

@@ -34,6 +34,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { writeFileNoFollow } from './fs-boundary.js';
 import { createHash } from 'crypto';
 
 const MEMORY_DIR  = '.ship-safe';
@@ -75,10 +76,7 @@ export class SecurityMemory {
 
   _save() {
     try {
-      if (!fs.existsSync(this.memoryDir)) {
-        fs.mkdirSync(this.memoryDir, { recursive: true });
-      }
-      fs.writeFileSync(this.memoryPath, JSON.stringify(this._data, null, 2), 'utf-8');
+      writeFileNoFollow(this.memoryPath, JSON.stringify(this._data, null, 2), { root: this.rootPath });
     } catch { /* non-fatal */ }
   }
 

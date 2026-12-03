@@ -8,9 +8,9 @@
  * they're deleted but they're still accessible.
  */
 
-import { execSync, execFileSync } from 'child_process';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
+import { git, isInsideWorkTree } from '../utils/safe-git.js';
 import { SECRET_PATTERNS } from '../utils/patterns.js';
 
 // Compile a fast combined regex from all secret patterns
@@ -37,16 +37,26 @@ export class GitHistoryScanner extends BaseAgent {
       const maxCommits = options?.maxCommits || 50;
       const since = options?.since || null;
 
-      const gitArgs = ['-C', rootPath, 'log', '--all', '--diff-filter=A', '--diff-filter=M', '-p', '--no-color', `--max-count=${parseInt(maxCommits, 10)}`];
+      const count = Number.parseInt(maxCommits, 10);
+      const gitArgs = [
+        'log', '--all', '--diff-filter=A', '--diff-filter=M', '-p', '--no-color',
+        // A repository's own diff drivers and textconv filters are programs;
+        // history scanning must never run them.
+        '--no-ext-diff', '--no-textconv',
+        // Pin the header shape the parser below relies on, whatever
+        // format.pretty or log.date the repository configures.
+        '--format=commit %H%nDate: %ad', '--date=default',
+        `--max-count=${Number.isInteger(count) && count > 0 ? count : 50}`,
+      ];
       if (since) {
-        gitArgs.push(`--since=${since}`);
+        // Attached with '=', so the value can never become a separate option.
+        gitArgs.push(`--since=${String(since)}`);
       }
 
       let diffOutput;
       try {
-        diffOutput = execFileSync('git', gitArgs, {
+        diffOutput = git(gitArgs, {
           cwd: rootPath,
-          encoding: 'utf-8',
           maxBuffer: 50 * 1024 * 1024, // 50MB buffer
           timeout: 60000, // 60s timeout
         });
@@ -131,24 +141,21 @@ export class GitHistoryScanner extends BaseAgent {
   }
 
   isGitRepo(dir) {
-    try {
-      execSync('git rev-parse --is-inside-work-tree', { cwd: dir, stdio: 'pipe' });
-      return true;
-    } catch {
-      return false;
-    }
+    return isInsideWorkTree(dir);
   }
 
   existsInWorkingTree(rootPath, secret) {
     try {
-      const result = execFileSync('git', [
-        '-C', rootPath, 'grep', '-l', secret.slice(0, 12),
-        '--', '*.js', '*.ts', '*.py', '*.env', '*.json'
+      // The secret comes from repository content. Passed bare, a value that
+      // starts with '-' is parsed as a grep option: `-O<cmd>` opens matches
+      // in an arbitrary pager command. `-e` makes it an argument, and -F
+      // matches it literally instead of as a regular expression.
+      const result = git([
+        'grep', '-l', '-I', '-F', '-e', secret.slice(0, 12),
+        '--', '*.js', '*.ts', '*.py', '*.env', '*.json',
       ], {
         cwd: rootPath,
-        encoding: 'utf-8',
         timeout: 5000,
-        stdio: ['pipe', 'pipe', 'pipe'],
       });
       return result.trim().length > 0;
     } catch {

@@ -17,6 +17,8 @@
 
 import fs from 'fs';
 import path from 'path';
+import { writeFileNoFollow } from './fs-boundary.js';
+import { redactMatched } from './finding-redaction.js';
 import crypto from 'crypto';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
@@ -174,10 +176,6 @@ export class CacheManager {
    */
   save(allFiles, allFindings, recon, scoreResult) {
     try {
-      // Ensure .ship-safe directory exists
-      if (!fs.existsSync(this.cacheDir)) {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
-      }
 
       // Build file index with hashes
       const fileIndex = {};
@@ -212,7 +210,9 @@ export class CacheManager {
           rule: f.rule,
           title: f.title,
           description: f.description,
-          matched: f.matched,
+          // The cache sits in the project folder and gets committed by
+          // accident; it must not hold a second copy of every credential.
+          matched: redactMatched(f),
           confidence: f.confidence,
           cwe: f.cwe,
           owasp: f.owasp,
@@ -235,7 +235,8 @@ export class CacheManager {
         },
       };
 
-      fs.writeFileSync(this.cachePath, JSON.stringify(cache, null, 2));
+      // Never through a symlink: the scanned folder controls .ship-safe/.
+      writeFileNoFollow(this.cachePath, JSON.stringify(cache, null, 2), { root: this.rootPath });
     } catch {
       // Silent failure — caching should never break a scan
     }
@@ -296,12 +297,9 @@ export class CacheManager {
    */
   saveLLMClassifications(classifications) {
     try {
-      if (!fs.existsSync(this.cacheDir)) {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
-      }
       const existing = this.loadLLMClassifications();
       const merged = { ...existing, ...classifications };
-      fs.writeFileSync(this.llmCachePath, JSON.stringify(merged, null, 2));
+      writeFileNoFollow(this.llmCachePath, JSON.stringify(merged, null, 2), { root: this.rootPath });
     } catch {
       // Silent
     }
