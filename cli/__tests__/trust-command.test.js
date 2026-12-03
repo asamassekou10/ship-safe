@@ -76,6 +76,16 @@ describe('ship-safe trust — exit codes', () => {
     assert.equal(process.exitCode, 1);
   });
 
+  it('exits 0 when the only findings are low-severity context', async () => {
+    // An include that points outside the folder is reported at low severity.
+    write('.git/config', '[core]\n\trepositoryformatversion = 0\n[include]\n\tpath = ~/.gitconfig-extra\n');
+    const findings = await trustCommand(dir, {});
+    assert.ok(findings.length > 0, 'the low finding is still reported');
+    assert.ok(findings.every((f) => f.severity === 'low' || f.severity === 'info'));
+    assert.equal(process.exitCode, 0);
+    assert.match(written, /nothing here blocks/);
+  });
+
   it('exits 0 on a folder with nothing to run', async () => {
     write('README.md', '# hello\n');
     await trustCommand(dir, {});
