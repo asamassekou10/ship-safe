@@ -70,10 +70,72 @@ paths to the root rather than trusting git's view of it.
   findings.
 - Files over the per-file limit (1 MB) are skipped and counted as
   `too-large`.
+- Agents that open a fixed file name rather than a discovered path
+  (`package.json`, `.mcp.json`, `.claude/settings*.json`, `.vscode/tasks.json`,
+  `.envrc`, devcontainer files, `vercel.json`, `netlify.toml`, `go.mod`,
+  `Cargo.toml`, `requirements.txt`, `node_modules/*/package.json`,
+  `.gitignore`, `.ship-safe.json`, `.ship-safe.policy.json`, `.git/config`,
+  workflow files, hook scripts and the `core.hooksPath` directory) read through
+  `readRepoFile`/`checkRepoPath`/`isRepoDirectory` in
+  `cli/utils/fs-boundary.js`. A symlink is followed only when its real target
+  is a regular file (or, for a directory, a directory) inside the root; a link
+  out of the root, a regular file reached through a symlinked parent that
+  leaves the root, a loop, a FIFO or a device is not opened and is recorded in
+  `skippedCoverage`, so a config that was not read shows up in the report.
+  Hook scripts are never followed at all: a symlinked hook is reported as
+  present without its target being stat'd or read.
+- Every agent read (`BaseAgent.readFile` and the fixed-name helpers) opens
+  with `O_NONBLOCK` and checks the descriptor with `fstat` before reading, so
+  a FIFO, `/dev/zero` or another device is refused instead of blocking or
+  reading forever, and reads are capped (8 MB). `BaseAgent.readFile` still
+  follows a final symlink, because agents also use it for the user's own files
+  under their home directory (dotfile managers link those); repository files
+  at fixed names go through `readRepoFile`.
+- `.git` itself must be a real directory, a regular `gitdir:` pointer file, or
+  a symlink to a directory inside the root. Files that may legitimately sit
+  outside the root (the git index and config of a submodule or linked
+  worktree, a `.ship-safeignore` found above the root, MCP lockfiles next to a
+  config) are read without following a final symlink and without blocking.
 - Ship Safe's own state under `.ship-safe/` (cache, history, memory, playbook,
   baseline), reports and SARIF/baseline outputs are written without following
   a symlink at any component below the scan root, and never over a FIFO or
   device.
+
+## Ship Safe's own state
+
+`.ship-safe/context.json` (the incremental cache), `memory.json` (learned
+false positives) and `llm-cache.json` (cached AI classifications) can each
+stop a finding from being reported, and they live in a folder the repository
+controls. They are authenticated (`cli/utils/state-auth.js`):
+
+- A per-user key, 32 random bytes, is created on first write at
+  `~/.ship-safe/state-key` (file `0600`, directory `0700`, created with
+  `O_EXCL|O_NOFOLLOW`). It is never stored in a scanned folder. A key file
+  that is a symlink or owned by another user is not used.
+- Each state file (the whole cache, each memory entry, each LLM cache entry)
+  carries an HMAC-SHA256 over a domain tag, the kind of state, the real path
+  of the scan root, and a key-sorted JSON encoding of the content.
+- On load, anything without a valid MAC is treated as absent: the cache is
+  rebuilt, an LLM classification is fetched again, and a memory entry
+  suppresses nothing. A cache whose `generatedAt` is more than five minutes in
+  the future is rejected even when its MAC is valid, so a timestamp cannot
+  extend the 24-hour TTL.
+- Binding to the root's real path means state copied from another checkout
+  (or committed by accident from one) does not verify. Moving a project also
+  invalidates its state: the cache is rebuilt, and memory entries become
+  unverified.
+- Backward compatible: state written by earlier versions has no MAC and is
+  treated like repository-supplied state. A cache is simply rebuilt. Memory
+  entries are kept in `memory.json` under `unverified`, listed by
+  `ship-safe memory list`, and re-activated with `ship-safe memory adopt`
+  after review.
+
+Limits: this stops a repository from supplying state; it does not protect
+against a process running as the same user, which can read the key. Deleting
+`~/.ship-safe/state-key` invalidates all state on the machine. Where no key
+can be created (read-only home), state is written unsigned and never reused.
+`.ship-safe/playbook.md` (prompt context for `--deep`) and baselines are not
+authenticated; see Known gaps.
 
 ## Output
 
@@ -83,20 +145,33 @@ paths to the root rather than trusting git's view of it.
 - Agent error messages are redacted before they reach JSON output, because
   parser errors can quote file content.
 - `audit` JSON and SARIF omit matched text; `ci` JSON includes it masked.
+- Symlink link text in findings (`SYMLINK_SENSITIVE_TARGET`,
+  `SYMLINK_ESCAPES_REPO`) and in `skippedCoverage` never carries a home
+  directory or an unknown absolute path: a target in the scanning user's home
+  is shown as `~/...`, one in any other home (`/Users/<name>`, `/home/<name>`,
+  `/root`, `C:\Users\<name>`) as `<home>/...`, one inside the root as
+  `./...`, a well-known system location (`/etc`, `/proc`, `/dev`, ...) as
+  written, and anything else as `<outside-root>/<name>`. Matching still uses
+  the link text as written.
 
 ## Known gaps
 
-- Discovery and every path list are bounded to the root, but several agents
-  also open fixed file names directly (`package.json`, `.mcp.json`, workflow
-  and agent config files). Those reads still follow a symlink. They are parsed
-  as data and never executed, and links into sensitive locations are reported
-  as `SYMLINK_SENSITIVE_TARGET`, but they should move to
-  `readStateFile`/`classifyPath` in `cli/utils/fs-boundary.js`.
-
-- `.ship-safe/context.json`, `memory.json` and `.ship-safe.policy.json` are
-  read from the scanned folder. A repository can commit them to suppress its
-  own findings in a local `audit` (`ci` does not use the cache). Treat
+- A `.git` file's `gitdir:` pointer is followed even when it leaves the root,
+  because that is how submodules and linked worktrees are laid out. A folder
+  that arrives as an archive can use it to make the workspace-trust and
+  agent-config checks parse another repository's git config or index on the
+  same machine. Those files are parsed as data, read without blocking and
+  without following a final symlink.
+- `.ship-safe.policy.json`, `.ship-safeignore` and baselines are project
+  configuration and are honoured from the scanned folder by design: a
+  repository can use them to change what is reported for itself. Treat
   suppression counts in the output as part of the result.
+- `.ship-safe/playbook.md` is read from the scanned folder as prompt context
+  for `--deep` and is not authenticated.
+- A check-then-open race remains for fixed-name reads (the final open uses
+  `O_NOFOLLOW` on the resolved path, but a parent directory could be swapped
+  between the check and the open). A passive scan of a checkout nothing else
+  is modifying is not exposed to it.
 - Recommended: run Ship Safe from outside an untrusted checkout
   (`ship-safe audit ./untrusted` from a parent directory, or a global
   install). `npx ship-safe` started inside the checkout lets npm read that
