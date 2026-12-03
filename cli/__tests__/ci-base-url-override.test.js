@@ -115,3 +115,40 @@ describe('CICD_AGENT_BASE_URL_OVERRIDE', () => {
     assert.equal(hits[0].line, content.split('\n').findIndex(l => l.includes('localhost.attacker')) + 1);
   });
 });
+
+describe('CICD_AGENT_BASE_URL_OVERRIDE — shared trustedBaseUrls loader', () => {
+  async function scanWithConfigs(content, { project, user }) {
+    const rootPath = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-safe-baseurl-'));
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-safe-home-'));
+    try {
+      const file = path.join(rootPath, '.github', 'workflows', 'ai.yml');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content, 'utf8');
+      if (project) fs.writeFileSync(path.join(rootPath, '.ship-safe.json'), JSON.stringify({ trustedBaseUrls: project }));
+      if (user) {
+        fs.mkdirSync(path.join(homeDir, '.ship-safe'), { recursive: true });
+        fs.writeFileSync(path.join(homeDir, '.ship-safe', 'config.json'), JSON.stringify({ trustedBaseUrls: user }));
+      }
+      return await new CICDScanner().analyze({ rootPath, files: [file], options: { homeDir } });
+    } finally {
+      fs.rmSync(rootPath, { recursive: true, force: true });
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  }
+  const content = wf(['ANTHROPIC_BASE_URL: https://gw.example.invalid/anthropic', 'ANTHROPIC_API_KEY: ${{ secrets.K }}']);
+
+  test('a user-scope entry silences the finding', async () => {
+    assert.deepEqual(override(await scanWithConfigs(content, { user: ['gw.example.invalid'] })), []);
+  });
+
+  test('a repository-scope entry only lowers it to info', async () => {
+    const f = override(await scanWithConfigs(content, { project: ['gw.example.invalid'] }));
+    assert.equal(f.length, 1);
+    assert.equal(f[0].severity, 'info');
+  });
+
+  test('a URL entry matches on a path segment boundary only', async () => {
+    const f = override(await scanWithConfigs(content, { user: ['https://gw.example.invalid/anth'] }));
+    assert.equal(f.length, 1);
+  });
+});

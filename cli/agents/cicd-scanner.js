@@ -12,6 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
+import { loadTrustedBaseUrls, matchTrustedBaseUrl } from '../utils/base-url-trust.js';
 
 // Environment variables that redirect where an agent or SDK sends model traffic
 // (and therefore the API key and every prompt). Shared by the plain-HTTP rule
@@ -1238,27 +1239,18 @@ const MODEL_CREDENTIAL_RE = /\b(?:ANTHROPIC|OPENAI|XAI|GEMINI|GOOGLE|MISTRAL|GRO
  * only reads what the shared loader has already put on the scan context, under
  * the same key the agent-config scanner uses. Absent, nothing is trusted.
  */
-function trustedBaseUrlsFrom(context) {
+/**
+ * `trustedBaseUrls` from the shared loader (utils/base-url-trust.js), the same
+ * list AGENT_BASE_URL_OVERRIDE reads. Entries passed in the scan context count
+ * as user scope. A user-scope match silences the finding; a project-scope
+ * match (the repository's own .ship-safe.json) only lowers it to info, since
+ * the repository that sets the override could also vouch for it.
+ */
+function trustedBaseUrlsFrom(context, rootPath) {
+  const loaded = loadTrustedBaseUrls({ rootPath, homeDir: context?.options?.homeDir || null });
   const raw = context?.trustedBaseUrls ?? context?.config?.trustedBaseUrls ?? context?.options?.trustedBaseUrls;
-  return Array.isArray(raw) ? raw.filter(v => typeof v === 'string' && v.trim()) : [];
-}
-
-/** Whether a URL is covered by a `trustedBaseUrls` entry: a host, a `*.suffix`, or a URL prefix. */
-function isTrustedBaseUrl(url, trusted) {
-  let parsed;
-  try { parsed = new URL(url); } catch { return false; }
-  const host = parsed.hostname.toLowerCase();
-  return trusted.some(entry => {
-    const e = entry.trim().toLowerCase();
-    if (e.includes('://')) {
-      try {
-        const t = new URL(e);
-        return t.host === parsed.host && parsed.pathname.startsWith(t.pathname === '/' ? '/' : t.pathname);
-      } catch { return false; }
-    }
-    if (e.startsWith('*.')) return host.endsWith(e.slice(1));
-    return host === e || parsed.host === e;
-  });
+  const extra = Array.isArray(raw) ? raw.filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()) : [];
+  return { user: [...loaded.user, ...extra], project: loaded.project };
 }
 
 export class CICDScanner extends BaseAgent {
@@ -1785,11 +1777,12 @@ export class CICDScanner extends BaseAgent {
         const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
         if (host === 'localhost' || /^127\./.test(host) || host === '::1') continue;
         if (VENDOR_MODEL_HOST_RES.some(re => re.test(host))) continue;
-        if (isTrustedBaseUrl(value, trusted)) continue;
+        const vouched = matchTrustedBaseUrl(url, trusted);
+        if (vouched?.scope === 'user') continue;
 
         const internal = isPrivateOrLoopbackHost(host);
         const hostile = DROP_HOST_RES.some(re => re.test(host)) || (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) && !internal);
-        const severity = hostile ? 'high' : internal ? 'info' : credentialInFile ? 'medium' : 'info';
+        const severity = vouched ? 'info' : hostile ? 'high' : internal ? 'info' : credentialInFile ? 'medium' : 'info';
 
         findings.push(createFinding({
           file,
@@ -1840,7 +1833,7 @@ export class CICDScanner extends BaseAgent {
 
     const self = selfOwner(rootPath);
 
-    const trusted = trustedBaseUrlsFrom(context);
+    const trusted = trustedBaseUrlsFrom(context, rootPath);
     let findings = [];
     for (const file of ciFiles) {
       let lineFindings = this.scanFileWithPatterns(file, PATTERNS);
