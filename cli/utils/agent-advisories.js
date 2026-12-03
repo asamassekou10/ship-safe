@@ -62,7 +62,7 @@ export function loadAdvisoryTable(tablePath = TABLE_PATH) {
     // A missing or unparseable table must not fail a scan, and must not
     // silently behave like an empty one that clears every finding. Callers
     // read `entries.length === 0` and keep findings at `configured`.
-    return { schemaVersion: 0, tableVersion: 'unavailable', recordedAt: null, entries: [] };
+    return { schemaVersion: 0, tableVersion: 'unavailable', recordedAt: null, entries: [], mcpServerPackages: [], mcpServerAdvisories: [] };
   }
 
   if (tablePath === TABLE_PATH) cachedTable = table;
@@ -110,18 +110,40 @@ export function compareVersions(a, b) {
 /**
  * Whether a version falls in an entry's affected set.
  *
+ * `affected` is one structured range (`{ lt }`, `{ gte, lte }`,
+ * `{ exact: [...] }`) or a list of them, read as "any of these". The list form
+ * exists because a GitHub advisory can state one range per release line, and
+ * transcribing it as written is easier to review than merging it by hand.
+ *
+ * `compare` defaults to the dotted-numeric comparator. A package whose release
+ * lines do not sort numerically (the npm MCP servers went from 2026.8.31 to
+ * 1.0.0) must pass its own; see cli/utils/mcp-server-versions.js.
+ *
  * Returns null rather than false when the comparison cannot be made, so an
  * unparseable version is reported as unresolved instead of quietly clearing
  * the finding.
  */
-export function isAffected(version, affected) {
+export function isAffected(version, affected, compare = compareVersions) {
   if (!affected || !version) return null;
+
+  if (Array.isArray(affected)) {
+    if (affected.length === 0) return null;
+    let sawUnknown = false;
+    for (const range of affected) {
+      const result = isAffected(version, range, compare);
+      if (result === true) return true;
+      if (result === null) sawUnknown = true;
+    }
+    // One range that could not be evaluated is enough to withhold "not
+    // affected": the version might sit inside it.
+    return sawUnknown ? null : false;
+  }
 
   if (Array.isArray(affected.exact)) {
     // An exact list is exactly what it says. The writeup tested these
     // versions; the ones around them were not tested and are not claimed.
     for (const candidate of affected.exact) {
-      const cmp = compareVersions(version, candidate);
+      const cmp = compare(version, candidate);
       if (cmp === null) return null;
       if (cmp === 0) return true;
     }
@@ -135,7 +157,7 @@ export function isAffected(version, affected) {
   let matched = false;
   for (const [key] of checks) {
     if (affected[key] === undefined) continue;
-    const cmp = compareVersions(version, affected[key]);
+    const cmp = compare(version, affected[key]);
     if (cmp === null) return null;
 
     const ok =
@@ -228,6 +250,105 @@ export function detectAgentVersion(binaryName, { excludeRoot = null } = {}) {
 // =============================================================================
 
 /**
+ * The platform an entry's `platforms` list is checked against.
+ *
+ * WSL is reported separately from Linux because a writeup can be specific to
+ * it: the opencode MCP OAuth entry fires on Windows and WSL, where the browser
+ * launcher goes through PowerShell, and not on a native Linux desktop.
+ */
+export function currentPlatform({ platform = process.platform, release = os.release(), env = process.env } = {}) {
+  if (platform === 'linux' && (/microsoft/i.test(String(release)) || env.WSL_DISTRO_NAME)) return 'wsl';
+  return platform;
+}
+
+/**
+ * Detect every binary an entry names and say where each one stands.
+ *
+ * A binary outside the entry's platforms is recorded as not affected by this
+ * entry, the same way a patched version is: outside what the writeup covers,
+ * not established as safe.
+ */
+function assessEntry(entry, { excludeRoot, detect, platform }) {
+  const installed = [];
+  let unknownVersion = false;
+  const platformCovered = !Array.isArray(entry.platforms) || entry.platforms.includes(platform);
+
+  for (const binary of entry.binaries ?? []) {
+    const found = detect(binary, { excludeRoot });
+    if (!found) continue;
+
+    const versionAffected = isAffected(found.version, entry.affected);
+    if (versionAffected === null) {
+      unknownVersion = true;
+      continue;
+    }
+
+    installed.push({
+      agent: entry.displayName,
+      version: found.version,
+      affected: versionAffected && platformCovered,
+      ...(platformCovered ? {} : { outsidePlatforms: entry.platforms }),
+      cve: entry.cve ?? null,
+      patchedIn: entry.patchedIn ?? null,
+      source: entry.source,
+      entryId: entry.id,
+    });
+  }
+
+  return { installed, unknownVersion };
+}
+
+/**
+ * Resolve each agent entry on its own, independent of any repository sink.
+ *
+ * Some entries describe an agent defect whose precondition is not a file a
+ * repository carries: Docker Sandboxes keeps kit approvals in ~/.config/sbx.
+ * Those name no sink, so resolveReachability never consults them. This is the
+ * per-agent view a machine-posture report reads, using the same three states:
+ *
+ *   'reachable'  — an installed version on a covered platform is affected
+ *   'unresolved' — the agent was not detected, or its version was unreadable
+ *   'configured' — installed, but outside this entry's versions or platforms;
+ *                  not covered here, which is not the same as safe
+ */
+export function resolveAgentAdvisories({ table = loadAdvisoryTable(), excludeRoot = null, detect = detectAgentVersion, platform = currentPlatform(), ids = null } = {}) {
+  const entries = (table.entries ?? []).filter((e) => !ids || ids.includes(e.id));
+
+  return entries.map((entry) => {
+    const { installed, unknownVersion } = assessEntry(entry, { excludeRoot, detect, platform });
+    const hits = installed.filter((i) => i.affected);
+
+    let state;
+    let reason;
+    if (hits.length > 0) {
+      state = 'reachable';
+      reason = `Installed and affected: ${hits.map((h) => `${h.agent} ${h.version}`).join(', ')}.`;
+    } else if (unknownVersion) {
+      state = 'unresolved';
+      reason = `${entry.displayName} is installed but its version could not be read.`;
+    } else if (installed.length > 0) {
+      state = 'configured';
+      reason = `${installed.map((i) => `${i.agent} ${i.version}`).join(', ')} is outside this entry's ${installed.some((i) => i.outsidePlatforms) ? 'platforms' : 'affected versions'}. That is not covered here, which is not the same as safe.`;
+    } else {
+      state = 'unresolved';
+      reason = `${entry.displayName} was not detected on this machine.`;
+    }
+
+    return {
+      entryId: entry.id,
+      agent: entry.displayName,
+      state,
+      reason,
+      cve: entry.cve ?? null,
+      ghsa: entry.ghsa ?? null,
+      patchedIn: entry.patchedIn ?? null,
+      source: entry.source,
+      installed,
+    };
+  });
+}
+
+/**
  * Decide reachability for one rule.
  *
  * Returns the state plus the evidence behind it, so a report can say why
@@ -235,7 +356,7 @@ export function detectAgentVersion(binaryName, { excludeRoot = null } = {}) {
  * `candidates` lists the table entries that cover this rule at all, which is
  * what makes an `unresolved` result legible.
  */
-export function resolveReachability(rule, { table = loadAdvisoryTable(), excludeRoot = null, detect = detectAgentVersion } = {}) {
+export function resolveReachability(rule, { table = loadAdvisoryTable(), excludeRoot = null, detect = detectAgentVersion, platform = currentPlatform() } = {}) {
   const candidates = (table.entries ?? []).filter((e) => (e.sinks ?? []).includes(rule));
 
   if (candidates.length === 0) {
@@ -253,26 +374,9 @@ export function resolveReachability(rule, { table = loadAdvisoryTable(), exclude
   let sawAgentWithUnknownVersion = false;
 
   for (const entry of candidates) {
-    for (const binary of entry.binaries ?? []) {
-      const found = detect(binary, { excludeRoot });
-      if (!found) continue;
-
-      const affected = isAffected(found.version, entry.affected);
-      if (affected === null) {
-        sawAgentWithUnknownVersion = true;
-        continue;
-      }
-
-      installed.push({
-        agent: entry.displayName,
-        version: found.version,
-        affected,
-        cve: entry.cve ?? null,
-        patchedIn: entry.patchedIn ?? null,
-        source: entry.source,
-        entryId: entry.id,
-      });
-    }
+    const assessed = assessEntry(entry, { excludeRoot, detect, platform });
+    installed.push(...assessed.installed);
+    if (assessed.unknownVersion) sawAgentWithUnknownVersion = true;
   }
 
   const hits = installed.filter((i) => i.affected);
@@ -313,4 +417,4 @@ export function resolveReachability(rule, { table = loadAdvisoryTable(), exclude
   };
 }
 
-export default { loadAdvisoryTable, resolveReachability, detectAgentVersion, compareVersions, isAffected, tableAgeDays, REACHABILITY };
+export default { loadAdvisoryTable, resolveReachability, resolveAgentAdvisories, detectAgentVersion, compareVersions, isAffected, tableAgeDays, currentPlatform, REACHABILITY };
