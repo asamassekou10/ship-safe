@@ -27,6 +27,7 @@
  */
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 /** Upper bounds for the symlink census, so a pathological tree cannot stall a scan. */
@@ -60,6 +61,54 @@ export function isInside(root, candidate) {
 export function printable(value, max = 200) {
   // eslint-disable-next-line no-control-regex
   return String(value).replace(/[\x00-\x1f\x7f-\x9f]/g, '?').slice(0, max);
+}
+
+// Home directories, the current user's or anyone else's. A link committed
+// from one machine names that machine's user; neither belongs in a report.
+const HOME_PREFIX_RES = [
+  /^\/(?:Users|home)\/[^/]+/,
+  /^\/root(?=\/|$)/,
+  /^\/var\/root(?=\/|$)/,
+  /^[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^\\/]+/i,
+];
+
+// Absolute system locations that identify nothing about a person or project
+// and are worth showing as written (a link to /etc/passwd should say so).
+const SYSTEM_PREFIX_RE = /^\/(?:etc|proc|dev|sys|var|usr|bin|sbin|lib|lib64|opt|tmp|private\/(?:etc|var|tmp)|System|Library)(?=\/|$)/;
+
+/**
+ * Link text as it may appear in a report. Relative link text is shown as
+ * written. An absolute target is never shown with a home directory or an
+ * unknown absolute prefix: inside the scan root it becomes root-relative, in
+ * the current user's home it becomes `~/...`, in another home `<home>/...`,
+ * under a well-known system directory it is shown as written, and anything
+ * else is reduced to `<outside-root>/<name>`.
+ */
+export function redactLinkTarget(target, rootPath = null) {
+  const text = String(target ?? '');
+  if (!text) return text;
+  const absolute = path.isAbsolute(text) || /^[A-Za-z]:[\\/]/.test(text);
+  if (!absolute) return text;
+
+  if (rootPath) {
+    for (const base of new Set([path.resolve(rootPath), realRoot(rootPath)])) {
+      if (isInside(base, path.resolve(text))) {
+        return `./${path.relative(base, path.resolve(text)).replace(/\\/g, '/')}`;
+      }
+    }
+  }
+
+  let home = '';
+  try { home = os.homedir(); } catch { /* no home */ }
+  if (home && (text === home || text.startsWith(home + path.sep) || text.startsWith(`${home}/`))) {
+    return `~${text.slice(home.length).replace(/\\/g, '/')}`;
+  }
+  for (const re of HOME_PREFIX_RES) {
+    const m = re.exec(text);
+    if (m) return `<home>${text.slice(m[0].length).replace(/\\/g, '/')}`;
+  }
+  if (SYSTEM_PREFIX_RE.test(text)) return text;
+  return `<outside-root>/${path.basename(text)}`;
 }
 
 /**
@@ -149,7 +198,7 @@ export function recordSkipped(rootPath, { path: p, reason, link }) {
     book.truncated = true;
     return;
   }
-  book.entries.set(key, { path: rel, reason, ...(link !== undefined ? { link: printable(link) } : {}) });
+  book.entries.set(key, { path: rel, reason, ...(link !== undefined ? { link: printable(redactLinkTarget(link, rootPath)) } : {}) });
 }
 
 /**
@@ -498,6 +547,7 @@ export default {
   ensureDirNoFollow,
   writeFileNoFollow,
   readStateFile,
+  redactLinkTarget,
   readRegularFile,
   readRepoFile,
   checkRepoPath,

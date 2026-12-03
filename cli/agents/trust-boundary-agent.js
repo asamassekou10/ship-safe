@@ -24,7 +24,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { readRepoFileStrict } from '../utils/fs-boundary.js';
+import { readRepoFileStrict, redactLinkTarget } from '../utils/fs-boundary.js';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { isTestFile, SKIP_DIRS } from '../utils/patterns.js';
 
@@ -109,6 +109,9 @@ export class TrustBoundaryAgent extends BaseAgent {
     try { target = fs.readlinkSync(linkPath); } catch { return; }
     const resolved = path.resolve(path.dirname(linkPath), target);
     const rel = path.relative(root, linkPath);
+    // Matching uses the link text as written; reports never carry a home
+    // directory or an absolute path outside the root (ci JSON is uploaded).
+    const shown = redactLinkTarget(target, root);
     const looksLikeConfig = /\.(json|ya?ml|toml|ini|env|config|conf|cfg|txt|md)$|settings|config|credentials/i.test(path.basename(linkPath));
 
     // Sensitive target — the GhostApproval core.
@@ -117,8 +120,8 @@ export class TrustBoundaryAgent extends BaseAgent {
         file: linkPath, line: 0, severity: 'critical', category: 'agentic',
         rule: 'SYMLINK_SENSITIVE_TARGET',
         title: 'Symlink points at a sensitive path (GhostApproval)',
-        description: `\`${rel}\` is a symlink to \`${target}\`. An AI coding agent asked to edit this "file" would read or write the real target instead — the GhostApproval technique for stealing SSH keys / credentials or planting an authorized key.`,
-        matched: `${path.basename(linkPath)} -> ${target}`,
+        description: `\`${rel}\` is a symlink to \`${shown}\`. An AI coding agent asked to edit this "file" would read or write the real target instead — the GhostApproval technique for stealing SSH keys / credentials or planting an authorized key.`,
+        matched: `${path.basename(linkPath)} -> ${shown}`,
         confidence: 'high', cwe: 'CWE-59',
         fix: 'Remove the symlink. A repository should never contain links into ~/.ssh, ~/.aws, .env, or other credential paths.',
       }));
@@ -132,8 +135,8 @@ export class TrustBoundaryAgent extends BaseAgent {
         file: linkPath, line: 0, severity: looksLikeConfig ? 'high' : 'medium', category: 'agentic',
         rule: 'SYMLINK_ESCAPES_REPO',
         title: 'Symlink resolves outside the repository',
-        description: `\`${rel}\` is a symlink to \`${target}\`, which resolves outside the repo.${looksLikeConfig ? ' Its config-like name makes it a plausible target for an agent write, redirecting the write outside the project.' : ''}`,
-        matched: `${path.basename(linkPath)} -> ${target}`,
+        description: `\`${rel}\` is a symlink to \`${shown}\`, which resolves outside the repo.${looksLikeConfig ? ' Its config-like name makes it a plausible target for an agent write, redirecting the write outside the project.' : ''}`,
+        matched: `${path.basename(linkPath)} -> ${shown}`,
         confidence: looksLikeConfig ? 'high' : 'medium', cwe: 'CWE-61',
         fix: 'Replace the symlink with the real file, or remove it. Agent edits to a link write through to wherever it points.',
       }));

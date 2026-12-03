@@ -28,13 +28,14 @@ import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 
-import { resetBoundaryState, skippedCoverage, readRepoFile } from '../utils/fs-boundary.js';
+import { resetBoundaryState, skippedCoverage, redactLinkTarget, readRepoFile } from '../utils/fs-boundary.js';
 import { BaseAgent } from '../agents/base-agent.js';
 import { WorkspaceTrustAgent } from '../agents/workspace-trust-agent.js';
 import { AgentConfigScanner } from '../agents/agent-config-scanner.js';
 import { MCPSecurityAgent } from '../agents/mcp-security-agent.js';
 import { CICDScanner } from '../agents/cicd-scanner.js';
 import { InstallGuardAgent } from '../agents/install-guard-agent.js';
+import { TrustBoundaryAgent } from '../agents/trust-boundary-agent.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, '..', 'bin', 'ship-safe.js');
@@ -300,5 +301,60 @@ describe('fixed-name reads never block on a FIFO or device', { skip: !POSIX && '
     assert.equal(result.signal, null, `agents hung (${Date.now() - started}ms): ${result.stderr}`);
     assert.equal(result.status, 0, result.stderr);
     assert.ok(JSON.parse(result.stdout).n >= 0);
+  });
+});
+
+// =============================================================================
+// PATH LEAK
+// =============================================================================
+
+describe('SYMLINK_SENSITIVE_TARGET does not leak local paths', { skip: !POSIX && 'symlinks need privileges on Windows' }, () => {
+  let base;
+  let home;
+  before(() => {
+    base = tmp('leak');
+    home = path.join(base, 'Users', 'alice');
+    write(path.join(home, '.aws', 'credentials'), '[default]\n');
+  });
+  after(() => cleanup(base));
+
+  it('redactLinkTarget replaces home prefixes and unknown absolute prefixes', () => {
+    const me = os.homedir();
+    assert.equal(redactLinkTarget(path.join(me, '.ssh', 'id_rsa')), '~/.ssh/id_rsa');
+    assert.equal(redactLinkTarget('/Users/bob/.aws/credentials'), '<home>/.aws/credentials');
+    assert.equal(redactLinkTarget('/home/bob/.ssh/id_ed25519'), '<home>/.ssh/id_ed25519');
+    assert.equal(redactLinkTarget('/root/.ssh/authorized_keys'), '<home>/.ssh/authorized_keys');
+    assert.equal(redactLinkTarget('/etc/passwd'), '/etc/passwd');
+    assert.equal(redactLinkTarget('/srv/acme-secret-project/.env'), '<outside-root>/.env');
+    assert.equal(redactLinkTarget('../../.ssh/id_rsa'), '../../.ssh/id_rsa');
+    assert.equal(redactLinkTarget('/repo/sub/file', '/repo'), './sub/file');
+  });
+
+  it('the finding and the ci JSON carry no home directory', () => {
+    const repo = path.join(base, 'repo');
+    write(path.join(repo, 'app.js'), 'export const ok = true;\n');
+    link(path.join(home, '.aws', 'credentials'), path.join(repo, 'notes.txt'));
+    link('/Users/bob/.ssh/id_rsa', path.join(repo, 'key.txt'));
+
+    const result = runCli(['ci', repo, '--json', '--no-deps'], { cwd: base, home });
+    const report = lastJson(result.stdout);
+    const sensitive = report.findings.filter((f) => f.rule === 'SYMLINK_SENSITIVE_TARGET');
+    assert.equal(sensitive.length, 2, `both links reported: ${report.findings.map((f) => f.rule)}`);
+    const text = JSON.stringify(report);
+    assert.ok(!text.includes(home), 'the scanning user\'s home is not in the report');
+    assert.ok(!text.includes('/Users/bob'), 'another home is not in the report');
+    assert.ok(sensitive.some((f) => f.description.includes('~/.aws/credentials')));
+    assert.ok(sensitive.some((f) => f.description.includes('<home>/.ssh/id_rsa')));
+  });
+
+  it('the agent itself redacts, independent of ci path rewriting', async () => {
+    const repo = path.join(base, 'repo2');
+    fs.mkdirSync(repo);
+    link('/home/carol/.ssh/id_rsa', path.join(repo, 'id.txt'));
+    const findings = await new TrustBoundaryAgent().analyze({ rootPath: repo, files: [], options: {} });
+    const f = findings.find((x) => x.rule === 'SYMLINK_SENSITIVE_TARGET');
+    assert.ok(f);
+    assert.ok(!f.description.includes('/home/carol') && !f.matched.includes('/home/carol'));
+    assert.equal(f.matched, 'id.txt -> <home>/.ssh/id_rsa');
   });
 });
