@@ -20,7 +20,9 @@
  * actually arrive: a zip, a shared drive, a synced folder, a USB stick. By the
  * time a human could inspect it, the agent has already read the directory.
  *
- * Scans: .git/config (and the gitdir it points at), .git/hooks/
+ * Scans: .git/config (and the gitdir it points at), a linked worktree's shared
+ *        config, config.worktree, submodule configs under .git/modules/,
+ *        .git/hooks/
  * Detects: fsmonitor command sinks, redirected hooks paths, repo-controlled
  *          attribute trees, content filter commands, planted hook scripts,
  *          other command-valued config keys (diff drivers, pagers, editors,
@@ -278,6 +280,13 @@ const EXEC_KEYS = [
   },
 ];
 
+/**
+ * Bounds on the walk of `.git/modules`. Generous for real projects (very few
+ * have more than a few dozen submodules), small enough that a repository
+ * padded with thousands of directories cannot stall a pre-flight check.
+ */
+const SUBMODULE_LIMITS = { depth: 8, directories: 512, configs: 64 };
+
 const EXEC_SEVERITY = {
   background: { base: 'medium', escalated: 'high' },
   interactive: { base: 'low', escalated: 'medium' },
@@ -436,7 +445,10 @@ export function classifyGitCommand(command, { family = null, rootPath = null, al
     const candidates = [program];
     if (SCRIPT_RUNNERS.has(programName(program))) {
       const operand = argv.slice(1).find((t) => !t.startsWith('-') && t !== 'run');
-      if (operand) candidates.push(operand);
+      // `sh -c 'curl … | sh'` has inline code, not a script path, as its
+      // operand. Inline code is reported by its own signal, so only a
+      // single-word operand is treated as a file the runner executes.
+      if (operand && !/\s/.test(operand)) candidates.push(operand);
       else if (index > 0) pipedIntoRunner = true;
     }
 
@@ -575,17 +587,28 @@ export class WorkspaceTrustAgent extends BaseAgent {
     if (gitDir) {
       const configPath = path.join(gitDir, 'config');
       const entries = this._readConfig(configPath);
+      const commonDir = this._resolveCommonDir(gitDir);
+      const gitBoundary = commonDir ?? gitDir;
 
       if (entries) {
-        findings = findings.concat(this._checkFsmonitor(entries, configPath));
-        findings = findings.concat(this._checkAttrTree(entries, configPath));
-        findings = findings.concat(this._checkFilters(entries, configPath, rootPath));
-        findings = findings.concat(this._checkHooksPath(entries, configPath, rootPath));
+        findings = findings.concat(this._checkGitConfig(entries, {
+          configPath, gitDir, worktree: rootPath, gitBoundary,
+        }));
+      }
 
-        const exec = this._checkExecKeys(entries, configPath, rootPath);
-        findings = findings.concat(exec.findings);
-        findings = findings.concat(this._checkIncludes(entries, configPath, gitDir, rootPath));
-        findings = findings.concat(this._checkLazyFetch(entries, configPath, gitDir, rootPath, exec.transport));
+      // Further config files git also applies here: a linked worktree's shared
+      // config, config.worktree, and each submodule's own config. Findings are
+      // reported against the file they came from, with a sentence saying why
+      // git reads it.
+      for (const source of this._extraConfigSources(gitDir, commonDir, entries, rootPath)) {
+        if (source.limit) { findings.push(source.limit); continue; }
+        const extra = this._readConfigNoFollow(source.configPath);
+        if (!extra) continue;
+        findings = findings.concat(this._locate(
+          this._checkGitConfig(extra, { ...source, gitBoundary, scanRoot: rootPath }),
+          source,
+          rootPath
+        ));
       }
 
       findings = findings.concat(this._checkHookScripts(entries, gitDir, rootPath));
@@ -645,6 +668,221 @@ export class WorkspaceTrustAgent extends BaseAgent {
     try {
       return parseGitConfig(fs.readFileSync(configPath, 'utf8'));
     } catch { return null; }
+  }
+
+  /**
+   * Read a config file only if it is a regular file, never through a symlink.
+   * Used for every config beyond the primary one, which a repository can plant
+   * in bulk; following links there would let it point the scan anywhere.
+   */
+  _readConfigNoFollow(configPath) {
+    try {
+      if (!fs.lstatSync(configPath).isFile()) return null;
+      return parseGitConfig(fs.readFileSync(configPath, 'utf8'));
+    } catch { return null; }
+  }
+
+  /** Whether a path is a real directory (not a symlink to one). */
+  _isRealDirectory(target) {
+    try { return fs.lstatSync(target).isDirectory(); } catch { return false; }
+  }
+
+  /**
+   * The common git directory of a linked worktree, read from its `commondir`
+   * file, or null for an ordinary git directory.
+   */
+  _resolveCommonDir(gitDir) {
+    const pointer = path.join(gitDir, 'commondir');
+    let text;
+    try {
+      if (!fs.lstatSync(pointer).isFile()) return null;
+      text = fs.readFileSync(pointer, 'utf8').trim();
+    } catch { return null; }
+    if (!text) return null;
+    const target = path.resolve(gitDir, text);
+    if (target === path.resolve(gitDir)) return null;
+    return this._isRealDirectory(target) ? target : null;
+  }
+
+  /** All git rules that read a config file, against one file. */
+  _checkGitConfig(entries, { configPath, gitDir, worktree, gitBoundary, scanRoot = worktree }) {
+    let findings = [];
+    findings = findings.concat(this._checkFsmonitor(entries, configPath));
+    findings = findings.concat(this._checkAttrTree(entries, configPath));
+    findings = findings.concat(this._checkFilters(entries, configPath, worktree));
+    findings = findings.concat(this._checkHooksPath(entries, configPath, worktree));
+
+    const exec = this._checkExecKeys(entries, configPath, worktree);
+    findings = findings.concat(exec.findings);
+    findings = findings.concat(this._checkIncludes(entries, configPath, gitBoundary, scanRoot));
+    findings = findings.concat(this._checkLazyFetch(entries, configPath, gitDir, worktree, exec.transport));
+    return findings;
+  }
+
+  /**
+   * Config files git applies to this folder beyond `<gitdir>/config`.
+   *
+   *   - A linked worktree's gitdir holds no config of its own; git reads the
+   *     shared config of the repository it belongs to (via `commondir`).
+   *   - With `extensions.worktreeConfig` on, git also reads
+   *     `<gitdir>/config.worktree`, which for a linked worktree lives in that
+   *     worktree's own gitdir. Without the extension git ignores the file, so
+   *     this does too.
+   *   - Each submodule's config under `<common gitdir>/modules/`. `git status`
+   *     and `git diff` recurse into submodules and run git there, under that
+   *     config, so a sink in it runs from commands issued in the superproject.
+   *
+   * The submodule walk is bounded in depth, directories visited and configs
+   * read, and never follows a symlink. Reaching a bound is reported rather
+   * than passed over silently, because a repository could pad the walk to
+   * push a hostile config past it.
+   */
+  _extraConfigSources(gitDir, commonDir, mainEntries, rootPath) {
+    const sources = [];
+    const truthy = (v) => v === null || /^(?:true|yes|on|1)$/i.test(String(v).trim());
+
+    let commonEntries = null;
+    if (commonDir) {
+      const configPath = path.join(commonDir, 'config');
+      commonEntries = this._readConfigNoFollow(configPath);
+      if (commonEntries) {
+        sources.push({
+          kind: 'common', configPath, gitDir: commonDir, worktree: rootPath,
+          note: `This entry is in ${this._displayPath(configPath, rootPath)}, the shared config of the repository this linked worktree belongs to, which git applies here.`,
+        });
+      }
+    }
+
+    const worktreeConfigOn = [...(mainEntries ?? []), ...(commonEntries ?? [])]
+      .some((e) => e.section === 'extensions' && e.key === 'worktreeconfig' && truthy(e.value));
+    if (worktreeConfigOn) {
+      const configPath = path.join(gitDir, 'config.worktree');
+      sources.push({
+        kind: 'worktree', configPath, gitDir, worktree: rootPath,
+        note: `This entry is in ${this._displayPath(configPath, rootPath)}, which git reads on top of the main config because extensions.worktreeConfig is enabled.`,
+      });
+    }
+
+    const modulesRoot = path.join(commonDir ?? gitDir, 'modules');
+    if (this._isRealDirectory(modulesRoot)) {
+      const { configs, truncated } = this._walkSubmoduleConfigs(modulesRoot);
+      for (const module of configs) {
+        sources.push({
+          kind: 'submodule',
+          configPath: module.configPath,
+          gitDir: module.gitDir,
+          worktree: this._submoduleWorktree(module, rootPath),
+          note: `This entry is in ${this._displayPath(module.configPath, rootPath)}, the git config of submodule `
+            + `${this._subsectionLabel(module.name)}. Git applies it to commands run inside that submodule, including the ones `
+            + 'git status, git diff and git submodule run there on the superproject\'s behalf.',
+        });
+      }
+      if (truncated) sources.push({ limit: this._submoduleLimitFinding(modulesRoot, configs.length, rootPath) });
+    }
+
+    return sources;
+  }
+
+  /**
+   * Submodule git directories under `modules/`, depth-first in sorted order.
+   *
+   * A directory holding a `config` file is a submodule's git directory; only
+   * its own `modules/` is descended into (nested submodules), never its
+   * objects or refs. A directory without one is an intermediate component of
+   * a submodule name containing `/`.
+   */
+  _walkSubmoduleConfigs(modulesRoot) {
+    const configs = [];
+    let visited = 0;
+    let truncated = false;
+
+    // `prefix` accumulates a name containing `/`; `parent` names the
+    // submodule a nested one belongs to, shown as `outer > inner`.
+    const walk = (dir, depth, prefix, parent) => {
+      if (truncated || !this._isRealDirectory(dir)) return;
+      let names;
+      try { names = fs.readdirSync(dir).sort(); } catch { return; }
+
+      for (const name of names) {
+        const child = path.join(dir, name);
+        if (!this._isRealDirectory(child)) continue;
+        if (configs.length >= SUBMODULE_LIMITS.configs || visited >= SUBMODULE_LIMITS.directories) {
+          truncated = true;
+          return;
+        }
+        visited++;
+
+        const moduleName = prefix ? `${prefix}/${name}` : name;
+        const configPath = path.join(child, 'config');
+        let isGitDir = false;
+        try { isGitDir = fs.lstatSync(configPath).isFile(); } catch { /* not a module dir */ }
+
+        if (isGitDir) {
+          const fullName = parent ? `${parent} > ${moduleName}` : moduleName;
+          configs.push({ configPath, gitDir: child, name: fullName });
+          const nested = path.join(child, 'modules');
+          if (this._isRealDirectory(nested)) {
+            if (depth < SUBMODULE_LIMITS.depth) walk(nested, depth + 1, '', fullName);
+            else truncated = true;
+          }
+        } else if (depth < SUBMODULE_LIMITS.depth) {
+          walk(child, depth + 1, moduleName, parent);
+        } else {
+          truncated = true;
+        }
+      }
+    };
+
+    walk(modulesRoot, 1, '', '');
+    return { configs, truncated };
+  }
+
+  /**
+   * The submodule's working tree, from its `core.worktree`, when that lands
+   * inside the scanned folder. Otherwise the scanned root, which keeps the
+   * "inside this folder" judgement conservative.
+   */
+  _submoduleWorktree(module, rootPath) {
+    const entries = this._readConfigNoFollow(module.configPath) ?? [];
+    const value = findEntries(entries, 'core', 'worktree').filter((e) => e.subsection === null).pop()?.value;
+    if (!value) return rootPath;
+    const resolved = path.resolve(module.gitDir, value);
+    return isInside(path.resolve(rootPath), resolved) ? resolved : rootPath;
+  }
+
+  _submoduleLimitFinding(modulesRoot, inspected, rootPath) {
+    return createFinding({
+      file: modulesRoot,
+      line: 1,
+      severity: 'low',
+      category: this.category,
+      rule: 'WORKSPACE_GIT_SUBMODULE_LIMIT',
+      title: 'Workspace Trust: not every submodule config was inspected',
+      description:
+        `${this._displayPath(modulesRoot, rootPath)} holds more submodule git directories than this check reads `
+        + `(limits: ${SUBMODULE_LIMITS.configs} configs, ${SUBMODULE_LIMITS.directories} directories, depth ${SUBMODULE_LIMITS.depth}). `
+        + `${inspected} were inspected; the rest were not, so a command-valued key in one of them would not appear in this report.`,
+      matched: '',
+      confidence: 'high',
+      cwe: 'CWE-829',
+      owasp: 'ASI04',
+      fix: 'Review the remaining submodule configs under .git/modules by hand before running git in this folder.',
+    });
+  }
+
+  /** Attach where a finding's config came from to its message and fix. */
+  _locate(findings, source, rootPath) {
+    const display = this._displayPath(source.configPath, rootPath);
+    return findings.map((finding) => ({
+      ...finding,
+      description: `${finding.description} ${source.note}`,
+      fix: finding.fix ? finding.fix.split('.git/config').join(display) : finding.fix,
+    }));
+  }
+
+  _displayPath(target, rootPath) {
+    const relative = path.relative(rootPath, target);
+    return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative : target;
   }
 
   // ---------------------------------------------------------------------------
@@ -940,9 +1178,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * worth a line. A target inside the scanned folder is tracked content, so a
    * commit or a merged branch can change the config git reads.
    */
-  _checkIncludes(entries, configPath, gitDir, rootPath) {
+  _checkIncludes(entries, configPath, gitBoundary, rootPath) {
     const findings = [];
     const root = path.resolve(rootPath);
+    const base = path.dirname(configPath);
 
     for (const entry of entries) {
       if (entry.key !== 'path') continue;
@@ -957,9 +1196,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
       let where = 'outside';
       if (!value.startsWith('~')) {
         // Relative include paths resolve against the directory of the config
-        // file that names them, which here is the git directory.
-        const target = path.resolve(gitDir, value);
-        if (isInside(path.resolve(gitDir), target)) where = 'gitdir';
+        // file that names them. "Inside the git directory" means anywhere in
+        // the repository's (common) git directory, submodule gitdirs included.
+        const target = path.resolve(base, value);
+        if (isInside(path.resolve(gitBoundary), target)) where = 'gitdir';
         else if (isInside(root, target)) where = 'worktree';
       }
 

