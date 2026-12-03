@@ -22,7 +22,14 @@
  *
  * Scans: .git/config (and the gitdir it points at), .git/hooks/
  * Detects: fsmonitor command sinks, redirected hooks paths, repo-controlled
- *          attribute trees, content filter commands, planted hook scripts
+ *          attribute trees, content filter commands, planted hook scripts,
+ *          other command-valued config keys (diff drivers, pagers, editors,
+ *          ssh/credential/gc hooks), config includes, and the partial-clone
+ *          and submodule settings that let read-only commands reach them
+ *
+ * The 18 November 2026 mcp-server-git advisories widened the known sink list
+ * (gc.recentObjectsHook, lazy fetch, includes, an empty-name filter driver,
+ * diff.submodule). Static detection covers the class, not those incidents.
  *
  * Maps to: OWASP Agentic AI ASI04 (Supply Chain), ASI05 (Code Execution)
  *
@@ -53,6 +60,419 @@ const KNOWN_FILTER_COMMANDS = [
   /^git\s+lfs(\s|$)/,
   /^git-crypt(\s|$)/,
 ];
+
+// =============================================================================
+// GIT CONFIG COMMAND SINKS
+// =============================================================================
+
+/**
+ * Programs developers commonly configure for each kind of command-valued git
+ * key, matched against the command with its program reduced to a lowercase
+ * basename (so `/opt/homebrew/bin/delta` and `delta.exe` both read `delta`).
+ *
+ * This is the false-positive control for WORKSPACE_GIT_EXEC_KEY, and it works
+ * the way the filter exemption does: by the command, never by the key or the
+ * driver name. A program counts as known only when it is not a path into the
+ * scanned folder, nothing is chained or redirected around it, and none of its
+ * arguments point into the folder. `core.pager = delta` is silent;
+ * `core.pager = ./delta` is not.
+ *
+ * Absence from this list is not an accusation. An unrecognised command is
+ * reported at the key's base severity with a message that says so; it is only
+ * raised when the command itself shows one of the escalation signals.
+ */
+const KNOWN_COMMANDS = {
+  filter: KNOWN_FILTER_COMMANDS,
+  pager: [
+    /^(?:less|more|most|cat|delta|diff-so-fancy|diff-highlight|bat|batcat|ydiff|riff|moar|moor|ov|lv|pg|nvimpager|vimpager)(?:\s|$)/,
+  ],
+  editor: [
+    /^(?:vi|vim|nvim|gvim|mvim|view|nano|pico|emacs|emacsclient|code|code-insiders|codium|cursor|windsurf|subl|sublime_text|mate|atom|zed|micro|hx|helix|kak|joe|ne|ed|notepad|notepad\+\+|gedit|kate|kwrite|idea|webstorm|pycharm|charm|bbedit|nova|xed|pluma|mousepad|geany|jed|mg|vis|lapce|fleet)(?:\s|$)/,
+  ],
+  sequenceEditor: [
+    /^(?:vi|vim|nvim|gvim|mvim|nano|emacs|emacsclient|code|code-insiders|codium|cursor|windsurf|subl|mate|zed|micro|hx|helix|kak|notepad\+\+|idea|webstorm)(?:\s|$)/,
+    /^(?:interactive-rebase-tool|git-interactive-rebase-tool|:)(?:\s|$)/,
+  ],
+  diff: [
+    /^(?:difft|difftastic|git-nbdiffdriver|nbdiff|icdiff|git-icdiff|ydiff)(?:\s|$)/,
+  ],
+  textconv: [
+    /^(?:cat|hexdump|xxd|od|strings|exiftool|exif|exiv2|pdftotext|docx2txt|docx2txt\.pl|pandoc|odt2txt|catdoc|antiword|xls2txt|xlsx2csv|git-xlsx-textconv|unzip|zipinfo|zcat|gzcat|bzcat|xzcat|zstdcat|plutil|textutil|iconv|nbstripout|git-crypt|sops|ansible-vault|ansifilter|jq|yq|gpg|gpg2|age|mediainfo)(?:\s|$)/,
+    /^python[0-9.]*\s+-m\s+nbstripout(?:\s|$)/,
+  ],
+  ssh: [
+    /^(?:ssh|plink|tortoiseplink)(?:\s|$)/,
+  ],
+  askpass: [
+    /^(?:ssh-askpass|ksshaskpass|x11-ssh-askpass|gnome-ssh-askpass|ssh-askpass-gnome|lxqt-openssh-askpass|git-gui--askpass|git-credential-manager|win-askpass)(?:\s|$)/,
+  ],
+  credential: [
+    /^(?:gh|glab)\s+auth\s+git-credential(?:\s|$)/,
+    /^aws\s+codecommit\s+credential-helper(?:\s|$)/,
+    /^gcloud\s+auth\s+git-helper(?:\s|$)/,
+    /^git\s+credential-[a-z-]+(?:\s|$)/,
+    /^(?:git-credential-(?:manager|manager-core|osxkeychain|libsecret|wincred|store|cache|oauth|gopass)|docker-credential-[a-z-]+)(?:\s|$)/,
+  ],
+  merge: [
+    /^(?:mergiraf|git-merge-changelog|dpkg-mergechangelogs|npm-merge-driver|merge-po-files?|weave)(?:\s|$)/,
+    /^npx\s+(?:-y\s+|--yes\s+)?npm-merge-driver(?:\s|$)/,
+    /^git\s+merge-file(?:\s|$)/,
+  ],
+  gpg: [
+    /^(?:gpg|gpg2|gpgsm|ssh-keygen|op-ssh-sign|smimesign|gitsign)(?:\s|$)/,
+    /^ssh-add\s+-L(?:\s|$)/,
+  ],
+  pack: [
+    /^(?:git-upload-pack|git-receive-pack)(?:\s|$)/,
+    /^git\s+(?:upload-pack|receive-pack)(?:\s|$)/,
+  ],
+};
+
+/**
+ * Arguments that turn an otherwise known program into a command launcher.
+ * `ssh -o ProxyCommand=...` runs a program; `vim -c '!sh'` runs a shell.
+ * A known program carrying one of these is treated as unrecognised.
+ */
+const RISKY_ARGS = {
+  ssh: /\b(?:ProxyCommand|LocalCommand|PermitLocalCommand|KnownHostsCommand|PKCS11Provider|SecurityKeyProvider|Match)\b/i,
+  editor: /(?:^|\s)(?:-c|--cmd|-S|-u|-U|-e|--eval|-l|--load|--script|-x|--exec|--execute|--init-file)(?:\s|=|$)|(?:^|\s)\+|!/,
+  sequenceEditor: /(?:^|\s)(?:-c|--cmd|-S|-u|-U|-e|--eval|-l|--load|--script|-x|--exec|--execute|--init-file)(?:\s|=|$)|(?:^|\s)\+|!/,
+};
+
+/** Programs that run a script named by their first operand. */
+const SCRIPT_RUNNERS = new Set([
+  'sh', 'bash', 'zsh', 'ksh', 'dash', 'fish', 'csh', 'tcsh', 'ash',
+  'node', 'nodejs', 'python', 'python2', 'python3', 'py', 'perl', 'ruby', 'php',
+  'pwsh', 'powershell', 'deno', 'bun', 'lua', 'tsx', 'ts-node', 'osascript', 'rscript',
+]);
+
+/** Wrappers that run the rest of their arguments as a command. */
+const COMMAND_WRAPPERS = new Set(['env', 'exec', 'command', 'nohup', 'nice', 'sudo', 'doas']);
+
+const SHELL_C_RE = /(?:^|[\s;|&(`'"/\\])(?:ba|z|k|da|fi|tc|c|a)?sh(?:\.exe)?\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c[a-zA-Z]*(?=\s|$)/;
+const POWERSHELL_RE = /(?:^|[\s;|&(`'"/\\])(?:powershell|pwsh)(?:\.exe)?(?=$|[\s;|&)`'"])/i;
+const CMD_C_RE = /(?:^|[\s;|&(`'"/\\])cmd(?:\.exe)?\s+\/[ck](?=\s|$)/i;
+const EVAL_RE = /(?:^|[\s;|&(`'"])eval\s/;
+const INLINE_CODE_RE = /(?:^|[\s;|&(`'"/\\])(?:(?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*?-[a-zA-Z]*c|(?:node|nodejs|bun)(?:\.exe)?\s+(?:-\S+\s+)*?(?:-e|--eval|-p|--print)|(?:perl|ruby)(?:\.exe)?\s+(?:-\S+\s+)*?-[a-zA-Z]*[eE]|php(?:\.exe)?\s+(?:-\S+\s+)*?-r|osascript\s+(?:-\S+\s+)*?-e|deno\s+eval)(?=\s|$)/i;
+const SUBSTITUTION_RE = /\$\(|`|[<>]\(/;
+const NETWORK_RE = /(?:^|[\s;|&(`'"/\\])(curl|wget|nc|ncat|netcat|socat|telnet|aria2c|bitsadmin|certutil|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)(?:\.exe)?(?=$|[\s;|&)`'"])|\/dev\/(?:tcp|udp)\/|Net\.WebClient|DownloadString/i;
+
+/**
+ * Command-valued git config keys, with when git runs them.
+ *
+ * `reach` sets the severity tier. `background` keys run on operations a coding
+ * agent performs on its own to gather context or finish a task: diff, log,
+ * show, fetch (including the lazy fetches of a partial clone), merge, commit
+ * and the automatic gc that follows them. `interactive` keys need a terminal
+ * or a human-driven step: a pager only starts when output is a tty, and an
+ * editor opens for a commit without -m or an interactive rebase.
+ *
+ *                  unrecognised command   escalated command
+ *   background     medium                 high
+ *   interactive    low                    medium
+ *
+ * A command is escalated when it runs a file inside the scanned folder,
+ * invokes a shell or inline interpreter code, uses command substitution,
+ * chains commands, or reaches the network.
+ *
+ * Out of scope, deliberately:
+ *   - `alias.*` with `!`. Git never lets an alias shadow a built-in, so it only
+ *     runs when someone types the alias name. Nothing an agent runs to read a
+ *     repository reaches it.
+ *   - `difftool.*.cmd`, `mergetool.*.cmd`, `browser.*.cmd`, `man.*.cmd`,
+ *     `sendemail.*`: each needs an explicit, user-chosen subcommand.
+ *   - `uploadpack.packObjectsHook`: git ignores it in repository config and
+ *     only honours it from protected (system/global/command-line) config.
+ *
+ * `transport` marks keys a fetch can reach, which WORKSPACE_GIT_LAZY_FETCH
+ * uses to explain why a partial clone makes them reachable from read-only
+ * commands.
+ */
+const EXEC_KEYS = [
+  {
+    name: 'gc.recentObjectsHook', section: 'gc', sub: false, key: 'recentobjectshook', family: null, reach: 'background',
+    when: 'whenever git garbage-collects, which it does automatically after commits, merges and fetches',
+  },
+  {
+    name: 'diff.external', section: 'diff', sub: false, key: 'external', family: 'diff', reach: 'background',
+    when: 'on git diff, git log -p and git show, which agents run to read changes',
+  },
+  {
+    name: 'diff.{sub}.command', section: 'diff', sub: true, key: 'command', family: 'diff', reach: 'background',
+    when: 'on git diff, git log -p and git show for files whose attributes select this driver',
+  },
+  {
+    name: 'diff.{sub}.textconv', section: 'diff', sub: true, key: 'textconv', family: 'textconv', reach: 'background',
+    when: 'when git diffs, shows or blames a file whose attributes select this driver',
+  },
+  {
+    name: 'core.sshCommand', section: 'core', sub: false, key: 'sshcommand', family: 'ssh', reach: 'background', transport: true,
+    when: 'on every fetch, pull or push over SSH, including the lazy fetches a partial clone makes from read-only commands',
+  },
+  {
+    name: 'core.gitProxy', section: 'core', sub: false, key: 'gitproxy', family: null, reach: 'background', transport: true,
+    value: (v) => (/^none$/i.test(v.trim()) ? null : v.replace(/\s+for\s+\S+\s*$/i, '')),
+    when: 'when git fetches over the git:// protocol',
+  },
+  {
+    name: 'core.askPass', section: 'core', sub: false, key: 'askpass', family: 'askpass', reach: 'background', transport: true,
+    when: 'whenever git needs a username or password for a remote',
+  },
+  {
+    name: 'credential.helper', section: 'credential', sub: 'any', key: 'helper', family: 'credential', reach: 'background', transport: true,
+    // Only `!command` and absolute paths run something the config chose.
+    // A bare name becomes `git credential-<name>`, resolved from git's own
+    // exec path and PATH rather than from the repository.
+    value: (v) => {
+      const text = v.trim();
+      if (text.startsWith('!')) return text.slice(1);
+      if (text.startsWith('/') || /^[A-Za-z]:[\\/]/.test(text)) return text;
+      return null;
+    },
+    when: 'whenever git needs credentials for a remote, including during a fetch',
+  },
+  {
+    name: 'remote.{sub}.uploadpack', section: 'remote', sub: true, key: 'uploadpack', family: 'pack', reach: 'background', transport: true,
+    when: 'when git fetches from this remote over a local path',
+  },
+  {
+    name: 'remote.{sub}.receivepack', section: 'remote', sub: true, key: 'receivepack', family: 'pack', reach: 'background',
+    when: 'when git pushes to this remote over a local path',
+  },
+  {
+    name: 'merge.{sub}.driver', section: 'merge', sub: true, key: 'driver', family: 'merge', reach: 'background',
+    when: 'when a merge, rebase or cherry-pick touches a file whose attributes select this driver',
+  },
+  {
+    name: 'gpg.program', section: 'gpg', sub: false, key: 'program', family: 'gpg', reach: 'background',
+    when: 'when git signs a commit or tag, or verifies a signature for git log',
+  },
+  {
+    name: 'gpg.{sub}.program', section: 'gpg', sub: true, key: 'program', family: 'gpg', reach: 'background',
+    when: 'when git signs a commit or tag, or verifies a signature for git log',
+  },
+  {
+    name: 'gpg.ssh.defaultKeyCommand', section: 'gpg', sub: 'ssh', key: 'defaultkeycommand', family: 'gpg', reach: 'background',
+    when: 'when git signs a commit or tag with SSH and no key is configured',
+  },
+  {
+    name: 'submodule.{sub}.update', section: 'submodule', sub: true, key: 'update', family: null, reach: 'background',
+    value: (v) => (v.trim().startsWith('!') ? v.trim().slice(1) : null),
+    when: 'on git submodule update',
+  },
+  {
+    name: 'core.pager', section: 'core', sub: false, key: 'pager', family: 'pager', reach: 'interactive', allowPipe: true,
+    when: 'when git output goes to a terminal',
+  },
+  {
+    name: 'pager.{key}', section: 'pager', sub: false, key: null, family: 'pager', reach: 'interactive', allowPipe: true,
+    when: 'when that git subcommand writes to a terminal',
+  },
+  {
+    name: 'core.editor', section: 'core', sub: false, key: 'editor', family: 'editor', reach: 'interactive',
+    when: 'when git opens an editor, for example a commit without -m or an annotated tag',
+  },
+  {
+    name: 'sequence.editor', section: 'sequence', sub: false, key: 'editor', family: 'sequenceEditor', reach: 'interactive',
+    when: 'during git rebase -i',
+  },
+];
+
+const EXEC_SEVERITY = {
+  background: { base: 'medium', escalated: 'high' },
+  interactive: { base: 'low', escalated: 'medium' },
+};
+
+/**
+ * Split a command roughly the way /bin/sh would, enough to find the program,
+ * its arguments, and any operator that chains, pipes or redirects. Git hands
+ * any command containing shell metacharacters to `sh -c`, so the shell's view
+ * is the one that matters.
+ */
+function tokenizeCommand(command) {
+  const segments = [[]];
+  const operators = new Set();
+  let current = '';
+  let started = false;
+  let quote = null;
+
+  const flush = () => {
+    if (started) segments[segments.length - 1].push(current);
+    current = '';
+    started = false;
+  };
+  const split = (op) => { flush(); operators.add(op); segments.push([]); };
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === quote) { quote = null; continue; }
+      if (ch === '\\' && quote === '"' && i + 1 < command.length) { current += command[++i]; continue; }
+      current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === '\'') { quote = ch; started = true; continue; }
+    if (ch === '\\' && i + 1 < command.length) { current += command[++i]; started = true; continue; }
+    if (ch === '\n') { split('newline'); continue; }
+    if (/\s/.test(ch)) { flush(); continue; }
+    if (ch === '|') {
+      if (command[i + 1] === '|') { i++; split('||'); } else split('|');
+      continue;
+    }
+    if (ch === '&') {
+      if (command[i + 1] === '&') { i++; split('&&'); } else split('&');
+      continue;
+    }
+    if (ch === ';' || ch === '<' || ch === '>') { split(ch); continue; }
+    current += ch;
+    started = true;
+  }
+  flush();
+
+  return { segments: segments.filter((s) => s.length > 0), operators };
+}
+
+/** Lowercase program basename without a Windows `.exe`. */
+function programName(token) {
+  const base = String(token).split(/[\\/]/).pop() || '';
+  return base.replace(/\.exe$/i, '').toLowerCase();
+}
+
+function isAbsolutePath(token) {
+  return token.startsWith('/') || /^[A-Za-z]:[\\/]/.test(token) || token.startsWith('\\\\');
+}
+
+/**
+ * Whether a token is a path relative to wherever git runs the command, which
+ * for these keys is the worktree. `~` and `$VAR` paths belong to the user's
+ * machine; URLs and flags are not paths.
+ */
+function isRelativePath(token) {
+  let text = token;
+  const assign = text.match(/^(?:--?[A-Za-z][\w-]*|[A-Za-z_][\w]*)=(.*)$/);
+  if (assign) text = assign[1];
+  if (!text || text.startsWith('-') || text.startsWith('~') || text.startsWith('$') || text.startsWith('%')) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return false;
+  if (isAbsolutePath(text)) return false;
+  return text === '.' || text === '..' || /[\\/]/.test(text);
+}
+
+function isInside(rootPath, candidate) {
+  const relative = path.relative(rootPath, candidate);
+  return !relative || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/** Drop leading `VAR=value` assignments. */
+function stripAssignments(tokens) {
+  let i = 0;
+  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i++;
+  return tokens.slice(i);
+}
+
+/**
+ * The argv that actually runs, after assignments and wrappers like `env` or
+ * `nohup`, so `env ./payload` is read as running `./payload`.
+ */
+function effectiveArgv(tokens) {
+  let argv = stripAssignments(tokens);
+  while (argv.length > 0 && COMMAND_WRAPPERS.has(programName(argv[0]))) {
+    argv = argv.slice(1);
+    while (argv.length > 0 && (argv[0].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0]))) {
+      argv = argv.slice(1);
+    }
+  }
+  return argv;
+}
+
+/**
+ * The inline credential helper that CI documentation everywhere recommends:
+ * `!f() { echo "username=x"; echo "password=$TOKEN"; }; f`. It only prints
+ * values, so it is treated as known even though it is shell syntax. Any
+ * statement other than echo/printf/test, any redirect or pipe, and any
+ * substitution disqualifies it.
+ */
+function isPrintOnlyCredentialFunction(text) {
+  const match = text.match(/^\s*([A-Za-z_]\w*)\s*\(\)\s*\{([^{}]*)\}\s*;\s*([A-Za-z_]\w*)(?:\s+"?\$@"?)?\s*;?\s*$/);
+  if (!match || match[1] !== match[3]) return false;
+  const body = match[2];
+  if (SUBSTITUTION_RE.test(body) || /[|<>]/.test(body.replace(/&&/g, ''))) return false;
+  const statements = body.split(/;|&&/).map((s) => s.trim()).filter(Boolean);
+  return statements.length > 0 && statements.every((s) => /^(?:echo|printf|test|\[|:)(?:\s|$)/.test(s));
+}
+
+/**
+ * Classify a command named by a git config value.
+ *
+ * Returns `{ known, signals, program }`. `signals` lists the escalation
+ * reasons in plain language; `known` is true only for a recognised toolchain
+ * command with no signals and nothing around it.
+ */
+export function classifyGitCommand(command, { family = null, rootPath = null, allowPipe = false } = {}) {
+  const text = String(command ?? '').trim();
+  const signals = [];
+  if (family === 'credential' && isPrintOnlyCredentialFunction(text)) return { known: true, signals };
+  const { segments, operators } = tokenizeCommand(text);
+  const root = rootPath ? path.resolve(rootPath) : null;
+
+  if (SHELL_C_RE.test(text) || POWERSHELL_RE.test(text) || CMD_C_RE.test(text) || EVAL_RE.test(text)) {
+    signals.push('invokes a shell');
+  }
+  if (INLINE_CODE_RE.test(text)) signals.push('runs inline interpreter code');
+  if (SUBSTITUTION_RE.test(text)) signals.push('uses command substitution');
+  const network = text.match(NETWORK_RE);
+  if (network) signals.push(`reaches the network${network[1] ? ` (${network[1]})` : ''}`);
+
+  const chained = ['newline', ';', '&&', '||', '&'].filter((op) => operators.has(op));
+  if (chained.length > 0) signals.push('chains several commands through the shell');
+
+  let insideFile = null;
+  let pipedIntoRunner = false;
+
+  for (const [index, segment] of segments.entries()) {
+    const argv = effectiveArgv(segment);
+    if (argv.length === 0) continue;
+
+    const program = argv[0];
+    const candidates = [program];
+    if (SCRIPT_RUNNERS.has(programName(program))) {
+      const operand = argv.slice(1).find((t) => !t.startsWith('-') && t !== 'run');
+      if (operand) candidates.push(operand);
+      else if (index > 0) pipedIntoRunner = true;
+    }
+
+    for (const candidate of candidates) {
+      if (insideFile) break;
+      if (isRelativePath(candidate) && !candidate.includes('=')) insideFile = candidate;
+      else if (root && isAbsolutePath(candidate) && isInside(root, path.resolve(candidate))) insideFile = candidate;
+    }
+  }
+
+  if (insideFile) signals.push(`runs a file from inside this folder (${insideFile})`);
+  if (pipedIntoRunner) signals.push('pipes output into a shell or interpreter');
+
+  let known = false;
+  const patterns = family ? KNOWN_COMMANDS[family] : null;
+
+  if (signals.length === 0 && patterns && segments.length > 0) {
+    const redirected = operators.has('<') || operators.has('>');
+    const piped = operators.has('|');
+    known = !redirected && (!piped || allowPipe) && segments.every((segment) => {
+      const argv = stripAssignments(segment);
+      if (argv.length === 0) return false;
+      const [program, ...args] = argv;
+      if (COMMAND_WRAPPERS.has(programName(program))) return false;
+      if (isRelativePath(program)) return false;
+      if (root && isAbsolutePath(program) && isInside(root, path.resolve(program))) return false;
+      if (args.some((a) => isRelativePath(a) || (root && isAbsolutePath(a) && isInside(root, path.resolve(a))))) return false;
+
+      const normalized = [programName(program), ...args].join(' ');
+      if (RISKY_ARGS[family] && RISKY_ARGS[family].test(normalized)) return false;
+      return patterns.some((pattern) => pattern.test(normalized));
+    });
+  }
+
+  return { known, signals };
+}
 
 /**
  * Hook managers that legitimately redirect `core.hooksPath` into the worktree.
@@ -159,8 +579,13 @@ export class WorkspaceTrustAgent extends BaseAgent {
       if (entries) {
         findings = findings.concat(this._checkFsmonitor(entries, configPath));
         findings = findings.concat(this._checkAttrTree(entries, configPath));
-        findings = findings.concat(this._checkFilters(entries, configPath));
+        findings = findings.concat(this._checkFilters(entries, configPath, rootPath));
         findings = findings.concat(this._checkHooksPath(entries, configPath, rootPath));
+
+        const exec = this._checkExecKeys(entries, configPath, rootPath);
+        findings = findings.concat(exec.findings);
+        findings = findings.concat(this._checkIncludes(entries, configPath, gitDir, rootPath));
+        findings = findings.concat(this._checkLazyFetch(entries, configPath, gitDir, rootPath, exec.transport));
       }
 
       findings = findings.concat(this._checkHookScripts(entries, gitDir, rootPath));
@@ -309,16 +734,21 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * Known toolchain filters are excluded by command, not by filter name, so a
    * hostile entry cannot hide by calling itself `lfs`.
    */
-  _checkFilters(entries, configPath) {
+  _checkFilters(entries, configPath, rootPath) {
     const findings = [];
     const keys = new Set(['process', 'clean', 'smudge']);
 
     for (const entry of entries) {
       if (entry.section !== 'filter' || !keys.has(entry.key)) continue;
       if (!entry.value || isBooleanValue(entry.value)) continue;
-      if (this._isKnownFilterCommand(entry.value)) continue;
+      if (this._isKnownFilterCommand(entry.value, rootPath)) continue;
 
-      const label = entry.subsection ? `filter.${entry.subsection}.${entry.key}` : `filter.${entry.key}`;
+      // An empty driver name (`[filter ""]`) is still a driver: git applies it
+      // to any path whose attributes say `filter=` with nothing after it. It
+      // is labelled the way git prints it, so the reader can find the line.
+      const label = entry.subsection === null
+        ? `filter.${entry.key}`
+        : `filter.${this._subsectionLabel(entry.subsection)}.${entry.key}`;
 
       findings.push(createFinding({
         file: configPath,
@@ -342,9 +772,332 @@ export class WorkspaceTrustAgent extends BaseAgent {
     return findings;
   }
 
-  _isKnownFilterCommand(value) {
-    const command = String(value).trim();
-    return KNOWN_FILTER_COMMANDS.some((pattern) => pattern.test(command));
+  /**
+   * Known toolchain filter, judged on the whole command. A known program
+   * followed by `; ./payload.sh` is not Git LFS, and an absolute path to
+   * git-crypt (the form `git-crypt init` writes) still is.
+   */
+  _isKnownFilterCommand(value, rootPath) {
+    return classifyGitCommand(value, { family: 'filter', rootPath }).known;
+  }
+
+  // ---------------------------------------------------------------------------
+  // COMMAND-VALUED CONFIG KEYS
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Repository-local config keys whose value is a command git runs.
+   *
+   * See EXEC_KEYS for the list, when each runs, and what is out of scope.
+   * The 18 November 2026 mcp-server-git advisories showed several of these
+   * (gc.recentObjectsHook during a merge, diff drivers from git_diff) running
+   * from tools that described themselves as read-only.
+   *
+   * Returns the findings and the labels of flagged transport keys, which the
+   * lazy-fetch context rule cites.
+   */
+  _checkExecKeys(entries, configPath, rootPath) {
+    const findings = [];
+    const transport = [];
+    const extAllowed = this._extProtocolAllowed(entries);
+
+    for (const entry of entries) {
+      const target = this._execTarget(entry, extAllowed);
+      if (!target) continue;
+      const { command, label, when, family, reach, allowPipe, isTransport } = target;
+
+      const { known, signals } = classifyGitCommand(command, { family, rootPath, allowPipe });
+      if (known) continue;
+
+      const escalated = signals.length > 0;
+      const severity = EXEC_SEVERITY[reach][escalated ? 'escalated' : 'base'];
+      if (isTransport) transport.push(label);
+
+      const why = escalated
+        ? `The command ${this._joinSignals(signals)}. `
+        : 'The command is not one Ship Safe recognises as a common toolchain program. ';
+
+      findings.push(createFinding({
+        file: configPath,
+        line: entry.line,
+        severity,
+        category: this.category,
+        rule: 'WORKSPACE_GIT_EXEC_KEY',
+        title: 'Workspace Trust: repository git config names a command git will run',
+        description:
+          `${label} is set in this repository's own git config and names a command that git runs ${when}. `
+          + why
+          + 'You or a tool may have set this; confirm you recognise it. If this folder arrived as an archive, '
+          + 'a shared drive or a handoff, the command came with it and runs with your privileges.',
+        matched: this._quote(entry.value),
+        confidence: escalated ? 'high' : 'medium',
+        cwe: 'CWE-77',
+        owasp: 'ASI05',
+        fix: `Edit .git/config and remove ${label} unless you set it yourself and recognise the command. `
+          + 'Editing the file directly avoids running git in this folder before the entry is gone.',
+      }));
+    }
+
+    return { findings, transport };
+  }
+
+  /** The command a config entry runs, with how to judge it, or null. */
+  _execTarget(entry, extAllowed) {
+    const spec = EXEC_KEYS.find((s) => this._specMatches(s, entry));
+
+    if (spec) {
+      if (entry.value === null || entry.value === undefined || !entry.value.trim()) return null;
+      if (isBooleanValue(entry.value)) return null;
+      const command = spec.value ? spec.value(entry.value) : entry.value;
+      if (!command || !command.trim()) return null;
+      return {
+        command,
+        label: this._specLabel(spec, entry),
+        when: spec.when,
+        family: spec.family,
+        reach: spec.reach,
+        allowPipe: Boolean(spec.allowPipe),
+        isTransport: Boolean(spec.transport),
+      };
+    }
+
+    // `ext::` remotes run their URL as a command. Git refuses them unless
+    // protocol.ext.allow (or protocol.allow) permits it, and repository config
+    // can grant that itself, so both halves are checked.
+    const ext = this._extCommand(entry);
+    if (!ext || !extAllowed) return null;
+    return {
+      command: ext.command,
+      label: ext.label,
+      when: 'on any fetch, pull or push that uses this remote, because ext:: runs its URL as a command',
+      family: null,
+      reach: 'background',
+      allowPipe: false,
+      isTransport: true,
+    };
+  }
+
+  _specMatches(spec, entry) {
+    if (entry.section !== spec.section) return false;
+    if (spec.key !== null && entry.key !== spec.key) return false;
+    if (spec.sub === false) return entry.subsection === null;
+    if (spec.sub === true) return entry.subsection !== null;
+    if (spec.sub === 'any') return true;
+    return entry.subsection === spec.sub;
+  }
+
+  _specLabel(spec, entry) {
+    return spec.name
+      .replace('{sub}', this._subsectionLabel(entry.subsection ?? ''))
+      .replace('{key}', entry.key);
+  }
+
+  /** A subsection as it can safely appear in a message. */
+  _subsectionLabel(subsection) {
+    if (subsection === '') return '""';
+    const clean = this._quote(subsection);
+    return clean.length > 60 ? `${clean.slice(0, 57)}...` : clean;
+  }
+
+  _extProtocolAllowed(entries) {
+    const values = findEntries(entries, 'protocol', 'allow');
+    // protocol.ext.allow overrides protocol.allow for ext, so it wins when set.
+    const specific = values.filter((e) => e.subsection === 'ext').pop();
+    const general = values.filter((e) => e.subsection === null).pop();
+    const effective = (specific ?? general)?.value;
+    return /^(?:always|user)$/i.test(String(effective ?? '').trim());
+  }
+
+  /** An `ext::` command from a remote URL or a url.<base>.insteadOf rewrite. */
+  _extCommand(entry) {
+    if (entry.section === 'remote' && entry.subsection !== null && (entry.key === 'url' || entry.key === 'pushurl')) {
+      const value = String(entry.value ?? '').trim();
+      if (!/^ext::/i.test(value)) return null;
+      return { command: value.slice(5), label: `remote.${this._subsectionLabel(entry.subsection)}.${entry.key}` };
+    }
+    if (entry.section === 'url' && entry.subsection && (entry.key === 'insteadof' || entry.key === 'pushinsteadof')) {
+      if (!/^ext::/i.test(entry.subsection.trim())) return null;
+      return {
+        command: entry.subsection.trim().slice(5),
+        label: `url.${this._subsectionLabel(entry.subsection)}.${entry.key === 'insteadof' ? 'insteadOf' : 'pushInsteadOf'}`,
+      };
+    }
+    return null;
+  }
+
+  _joinSignals(signals) {
+    if (signals.length === 1) return signals[0];
+    return `${signals.slice(0, -1).join(', ')}, and ${signals[signals.length - 1]}`;
+  }
+
+  /**
+   * include.path / includeIf.<condition>.path in repository config.
+   *
+   * Presence only. git-config.js deliberately does not follow includes (see
+   * its header), and this rule keeps that contract: the included file is
+   * never opened, so anything in it, including every key the other git rules
+   * look for, is invisible to this scan. That is exactly why its presence is
+   * worth a line. A target inside the scanned folder is tracked content, so a
+   * commit or a merged branch can change the config git reads.
+   */
+  _checkIncludes(entries, configPath, gitDir, rootPath) {
+    const findings = [];
+    const root = path.resolve(rootPath);
+
+    for (const entry of entries) {
+      if (entry.key !== 'path') continue;
+      if (entry.section !== 'include' && entry.section !== 'includeif') continue;
+      if (entry.value === null || !String(entry.value).trim()) continue;
+
+      const value = String(entry.value).trim();
+      const label = entry.section === 'include'
+        ? 'include.path'
+        : `includeIf.${this._subsectionLabel(entry.subsection ?? '')}.path`;
+
+      let where = 'outside';
+      if (!value.startsWith('~')) {
+        // Relative include paths resolve against the directory of the config
+        // file that names them, which here is the git directory.
+        const target = path.resolve(gitDir, value);
+        if (isInside(path.resolve(gitDir), target)) where = 'gitdir';
+        else if (isInside(root, target)) where = 'worktree';
+      }
+
+      const severity = where === 'outside' ? 'low' : 'medium';
+      const location = {
+        worktree: 'It points at a file inside the working tree, so committed content (including a branch someone merges) decides what git config applies here.',
+        gitdir: 'It points at a file inside the git directory, which arrives with the folder when it is shared as an archive or a synced directory.',
+        outside: 'It points outside this folder, at a file on your own machine.',
+      }[where];
+
+      findings.push(createFinding({
+        file: configPath,
+        line: entry.line,
+        severity,
+        category: this.category,
+        rule: 'WORKSPACE_GIT_INCLUDE',
+        title: 'Workspace Trust: repository git config includes another config file',
+        description:
+          `${label} pulls another file into this repository's git config. ${location} `
+          + 'Ship Safe does not follow includes, so the included file was not inspected: any execution key in it '
+          + '(fsmonitor, a diff or filter driver, a hook path) applies to this repository without appearing in this report. '
+          + 'You or a tool may have set this; confirm you recognise it.',
+        matched: this._quote(value),
+        confidence: 'high',
+        cwe: 'CWE-829',
+        owasp: 'ASI04',
+        fix: `Read the included file before running git here, or remove ${label} from .git/config if you did not add it.`,
+      }));
+    }
+
+    return findings;
+  }
+
+  /**
+   * Context for commands that read-only git operations can reach.
+   *
+   * A partial clone fetches missing objects on demand, so `git show`, `git log`
+   * and `git diff` can start a fetch, and with it every transport command the
+   * config names. `diff.submodule = diff` makes git diff run inside each
+   * submodule, under that submodule's own config. Neither is a sink by itself,
+   * and a healthy `git clone --filter=blob:none` sets exactly these keys, so
+   * this reports only when something makes them matter:
+   *
+   *   - a promisor remote whose URL is a local path (the fetch reads another
+   *     repository on disk), or
+   *   - a flagged transport key elsewhere in the same config, or
+   *   - diff.submodule = diff in a repository that actually has submodules,
+   *     whose configs this check does not read.
+   */
+  _checkLazyFetch(entries, configPath, gitDir, rootPath, transportLabels) {
+    const findings = [];
+    const truthy = (v) => v === null || /^(?:true|yes|on|1)$/i.test(String(v).trim());
+
+    const promisors = new Map();
+    for (const entry of entries) {
+      if (entry.section === 'remote' && entry.subsection !== null && entry.key === 'promisor' && truthy(entry.value)) {
+        if (!promisors.has(entry.subsection)) promisors.set(entry.subsection, entry);
+      }
+      if (entry.section === 'extensions' && entry.key === 'partialclone' && entry.value) {
+        const name = String(entry.value).trim();
+        if (name && !promisors.has(name)) promisors.set(name, entry);
+      }
+    }
+
+    for (const [name, anchor] of promisors) {
+      const url = findEntries(entries, 'remote', 'url').filter((e) => e.subsection === name).pop()?.value;
+      const reasons = [];
+      if (url && this._isLocalRemoteUrl(url)) {
+        reasons.push(`its URL is a local path (${this._quote(url)}), so a lazy fetch reads from another repository on this disk`);
+      }
+      if (transportLabels.length > 0) {
+        reasons.push(`this config also sets ${transportLabels.join(', ')}, which a lazy fetch runs`);
+      }
+      if (reasons.length === 0) continue;
+
+      findings.push(createFinding({
+        file: configPath,
+        line: anchor.line,
+        severity: 'low',
+        category: this.category,
+        rule: 'WORKSPACE_GIT_LAZY_FETCH',
+        title: 'Workspace Trust: read-only git commands can trigger a fetch here',
+        description:
+          `Remote ${this._subsectionLabel(name)} is a partial-clone promisor, so git fetches missing objects on demand `
+          + 'from read-only commands such as git show, git log and git diff. '
+          + `That matters here because ${reasons.join('; and ')}. `
+          + 'This is context for the other findings rather than a sink by itself. You or a tool may have set this; confirm you recognise it.',
+        matched: this._quote(anchor.raw),
+        confidence: 'medium',
+        cwe: 'CWE-829',
+        owasp: 'ASI04',
+        fix: 'Resolve the transport findings first. If you did not create this as a partial clone, remove the promisor '
+          + 'and extensions.partialClone entries from .git/config.',
+      }));
+    }
+
+    const hasSubmodules = this._isFile(path.join(rootPath, '.gitmodules')) || this._isDirectory(path.join(gitDir, 'modules'));
+    if (hasSubmodules) {
+      for (const entry of findEntries(entries, 'diff', 'submodule')) {
+        if (entry.subsection !== null) continue;
+        if (String(entry.value ?? '').trim().toLowerCase() !== 'diff') continue;
+
+        findings.push(createFinding({
+          file: configPath,
+          line: entry.line,
+          severity: 'low',
+          category: this.category,
+          rule: 'WORKSPACE_GIT_LAZY_FETCH',
+          title: 'Workspace Trust: git diff runs inside submodules under their own config',
+          description:
+            'diff.submodule = diff makes git diff recurse into each submodule and diff it there, using that submodule\'s '
+            + 'own git config. Those configs live under .git/modules and are not read by this check, so a diff driver or '
+            + 'fsmonitor set there would run from a plain git diff without appearing in this report. '
+            + 'You or a tool may have set this; confirm you recognise it.',
+          matched: this._quote(entry.raw),
+          confidence: 'medium',
+          cwe: 'CWE-829',
+          owasp: 'ASI04',
+          fix: 'Set diff.submodule to `short` or `log`, or review each submodule\'s config under .git/modules before running git diff here.',
+        }));
+      }
+    }
+
+    return findings;
+  }
+
+  /** Whether a remote URL names a path on this machine rather than a host. */
+  _isLocalRemoteUrl(url) {
+    const text = String(url).trim();
+    if (/^file:\/\//i.test(text)) return true;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return false;
+    if (/^[a-z][a-z0-9+.-]*::/i.test(text)) return false; // remote helper, e.g. ext:: (reported separately)
+    if (/^[A-Za-z]:[\\/]/.test(text)) return true;
+    // scp-like `host:path` / `user@host:path` has a colon before any slash.
+    const colon = text.indexOf(':');
+    const slash = text.search(/[\\/]/);
+    if (colon > 0 && (slash === -1 || colon < slash)) return false;
+    return true;
   }
 
   /**
