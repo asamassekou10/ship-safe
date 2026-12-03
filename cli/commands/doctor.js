@@ -10,6 +10,7 @@
  */
 
 import { execFileSync } from 'child_process';
+import os from 'os';
 import fs from 'fs';
 import path from 'path';
 import chalk from 'chalk';
@@ -63,7 +64,10 @@ export async function doctorCommand() {
   let foundPm = false;
   for (const pm of managers) {
     try {
-      const ver = execFileSync(pm, ['--version'], { encoding: 'utf-8' }).trim();
+      // Never from the project folder: Yarn runs the `yarn-path` file named in
+      // a project .yarnrc, Corepack acts on package.json, and npm reads the
+      // project .npmrc. A version probe must not hand control to any of them.
+      const ver = execFileSync(pm, ['--version'], { encoding: 'utf-8', cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'ignore'] }).trim();
       pass(`${pm} v${ver}`);
       foundPm = true;
       break;
@@ -123,7 +127,7 @@ export async function doctorCommand() {
   pass(`ship-safe v${PACKAGE_VERSION}`);
   try {
     const latest = execFileSync('npm', ['view', 'ship-safe', 'version'], {
-      encoding: 'utf-8', timeout: 5000,
+      encoding: 'utf-8', timeout: 5000, cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     if (latest && latest !== PACKAGE_VERSION && isNewerVersion(latest, PACKAGE_VERSION)) {
       const msg = ['v', latest, ' available (current: v', PACKAGE_VERSION, ')'].join('');
