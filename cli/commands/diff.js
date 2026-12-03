@@ -12,13 +12,15 @@
  *   ship-safe diff main         Scan changes since branching from main
  */
 
-import { execFileSync } from 'child_process';
 import path from 'path';
 import chalk from 'chalk';
 import ora from 'ora';
 import { SECRET_PATTERNS, SECURITY_PATTERNS, SKIP_EXTENSIONS, SKIP_FILENAMES } from '../utils/patterns.js';
 import { buildOrchestrator } from '../agents/index.js';
 import { ScoringEngine, SCORE_VERSION } from '../agents/scoring-engine.js';
+import { git, isSafeRevision } from '../utils/safe-git.js';
+import { filterInsideRoot } from '../utils/fs-boundary.js';
+import { redactForLLM } from '../utils/llm-redaction.js';
 
 // =============================================================================
 // DIFF COMMAND
@@ -32,25 +34,55 @@ export async function diffCommand(ref, options) {
   // ── Get changed files from git ────────────────────────────────────────────
   const spinner = ora({ text: chalk.white('Getting changed files from git...'), isSilent: machineOutput }).start();
 
+  if (ref !== undefined && ref !== null && !isSafeRevision(ref)) {
+    // A revision that starts with '-' is an option to git, not a revision:
+    // `--output=<file>` would make git write wherever it points.
+    spinner.fail(chalk.red(`Refusing revision ${JSON.stringify(String(ref).slice(0, 80))}: it looks like a command-line option`));
+    process.exit(1);
+  }
+
+  // --relative keeps the list to the scanned directory and makes names
+  // relative to it; -z keeps unusual file names intact. --end-of-options stops
+  // a revision from ever being read as an option (the check above is the
+  // first line of defence, this is the second).
+  const baseArgs = ['diff', '--name-only', '--relative', '-z', '--no-ext-diff', '--no-textconv', '--diff-filter=ACMR'];
   let gitArgs;
   if (options.staged) {
-    gitArgs = ['diff', '--cached', '--name-only', '--diff-filter=ACMR'];
+    gitArgs = [...baseArgs, '--cached'];
   } else if (ref) {
-    gitArgs = ['diff', '--name-only', '--diff-filter=ACMR', ref];
+    gitArgs = [...baseArgs, '--end-of-options', ref, '--'];
   } else {
     // Uncommitted changes: both staged and unstaged
-    gitArgs = ['diff', '--name-only', '--diff-filter=ACMR', 'HEAD'];
+    gitArgs = [...baseArgs, '--end-of-options', 'HEAD', '--'];
   }
+
+  const toScannable = (output) => {
+    const { files, skipped } = filterInsideRoot(absolutePath, output
+      .split('\0')
+      .filter(f => f.length > 0)
+      .map(f => path.resolve(absolutePath, f)));
+    if (skipped.length > 0 && !machineOutput) {
+      for (const s of skipped.slice(0, 5)) {
+        console.log(chalk.gray(`  Skipped ${path.relative(absolutePath, s.path) || s.path}: ${s.reason}`));
+      }
+    }
+    return files.filter(f => {
+      const ext = path.extname(f).toLowerCase();
+      if (SKIP_EXTENSIONS.has(ext)) return false;
+      const basename = path.basename(f);
+      if (SKIP_FILENAMES.has(basename)) return false;
+      return true;
+    });
+  };
 
   let changedFiles;
   try {
-    const output = execFileSync('git', gitArgs, {
+    const output = git(gitArgs, {
       cwd: absolutePath,
-      encoding: 'utf-8',
       timeout: 10_000,
-    }).trim();
+    });
 
-    if (!output) {
+    if (!output.replace(/\0/g, '').trim()) {
       if (machineOutput) {
         console.log(JSON.stringify({
           command: 'diff', analysisScope: 'changed-files', scoreVersion: SCORE_VERSION,
@@ -64,42 +96,19 @@ export async function diffCommand(ref, options) {
       return;
     }
 
-    changedFiles = output
-      .split('\n')
-      .map(f => f.trim())
-      .filter(f => f.length > 0)
-      .map(f => path.resolve(absolutePath, f))
-      .filter(f => {
-        const ext = path.extname(f).toLowerCase();
-        if (SKIP_EXTENSIONS.has(ext)) return false;
-        const basename = path.basename(f);
-        if (SKIP_FILENAMES.has(basename)) return false;
-        return true;
-      });
+    changedFiles = toScannable(output);
 
     spinner.succeed(chalk.white(`${changedFiles.length} changed file(s) to scan`));
   } catch (err) {
     // Fallback for repos with no commits yet
-    if (err.message?.includes('unknown revision')) {
+    if (/unknown revision|bad revision|ambiguous argument/.test(String(err.stderr || err.message))) {
       try {
-        const output = execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], {
+        const output = git([...baseArgs, '--cached'], {
           cwd: absolutePath,
-          encoding: 'utf-8',
           timeout: 10_000,
-        }).trim();
+        });
 
-        changedFiles = output
-          .split('\n')
-          .map(f => f.trim())
-          .filter(f => f.length > 0)
-          .map(f => path.resolve(absolutePath, f))
-          .filter(f => {
-            const ext = path.extname(f).toLowerCase();
-            if (SKIP_EXTENSIONS.has(ext)) return false;
-            const basename = path.basename(f);
-            if (SKIP_FILENAMES.has(basename)) return false;
-            return true;
-          });
+        changedFiles = toScannable(output);
 
         if (!changedFiles.length) {
           spinner.succeed(chalk.green('No changed files detected'));
@@ -112,7 +121,7 @@ export async function diffCommand(ref, options) {
       }
     } else {
       spinner.fail(chalk.red('Failed to get changed files from git'));
-      console.error(chalk.gray(`  ${err.message}`));
+      console.error(chalk.gray(`  ${redactForLLM(String(err.stderr || err.message)).trim()}`));
       process.exit(1);
     }
   }

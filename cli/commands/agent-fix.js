@@ -32,6 +32,8 @@ import fs from 'fs';
 import path from 'path';
 import { createInterface } from 'readline';
 import { execFileSync } from 'child_process';
+import { childToolEnv, git } from '../utils/safe-git.js';
+import { writeFileNoFollow } from '../utils/fs-boundary.js';
 import chalk from 'chalk';
 import ora from 'ora';
 import { autoDetectProvider } from '../providers/llm-provider.js';
@@ -110,7 +112,7 @@ export async function agentFixCommand(targetPath = '.', options = {}) {
         ? `ship-safe/fixes-${stamp}`
         : String(options.branch);
       try {
-        execFileSync('git', ['checkout', '-b', branchName], { cwd: root, stdio: 'pipe' });
+        git(['checkout', '-b', branchName], { cwd: root, mode: 'active' });
         branchCreated = branchName;
         console.log(chalk.gray(`  Branch: ${chalk.cyan(branchName)}`));
       } catch (err) {
@@ -302,11 +304,11 @@ export async function agentFixCommand(targetPath = '.', options = {}) {
     // Per-fix commit (if branch isolation in use)
     if (branchCreated) {
       try {
-        execFileSync('git', ['add', '--', ...written], { cwd: root, stdio: 'pipe' });
+        git(['add', '--', ...written], { cwd: root, mode: 'active' });
         const titles = fileFindings.slice(0, 3).map(f => f.title).join(', ');
         const more   = fileFindings.length > 3 ? ` (+${fileFindings.length - 3} more)` : '';
         const msg    = `fix(security): ${filePath} — ${titles}${more}`;
-        execFileSync('git', ['commit', '-m', msg], { cwd: root, stdio: 'pipe' });
+        git(['commit', '-m', msg], { cwd: root, mode: 'active' });
       } catch {
         // commit failed — most likely nothing staged because edits were no-ops
       }
@@ -878,7 +880,7 @@ async function openPullRequest(root, branch, applied) {
   // Push branch
   console.log(chalk.gray('  Pushing branch...'));
   try {
-    execFileSync('git', ['push', '-u', 'origin', branch], { cwd: root, stdio: 'pipe' });
+    git(['push', '-u', '--end-of-options', 'origin', branch], { cwd: root, mode: 'active', timeout: 120_000 });
   } catch (err) {
     console.log(chalk.red(`  Push failed: ${err.message}`));
     return;
@@ -891,7 +893,7 @@ async function openPullRequest(root, branch, applied) {
   console.log(chalk.gray('  Opening PR...'));
   let prUrl;
   try {
-    prUrl = execFileSync('gh', ['pr', 'create', '--title', title, '--body', body], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+    prUrl = execFileSync('gh', ['pr', 'create', '--title', title, '--body', body], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: childToolEnv() }).toString().trim();
     console.log(chalk.green(`  PR opened: ${prUrl}`));
   } catch (err) {
     console.log(chalk.red(`  PR creation failed: ${err.message}`));
@@ -913,7 +915,7 @@ async function openPullRequest(root, branch, applied) {
       `Review the fix PR and merge if it looks good.`,
     ].join('\n');
     try {
-      execFileSync('gh', ['pr', 'comment', String(originPr), '--body', note], { cwd: root, stdio: 'pipe' });
+      execFileSync('gh', ['pr', 'comment', String(originPr), '--body', note], { cwd: root, stdio: 'pipe', env: childToolEnv() });
       console.log(chalk.green(`  Commented on origin PR #${originPr}`));
     } catch (err) {
       console.log(chalk.yellow(`  Could not comment on origin PR #${originPr}: ${err.message}`));
@@ -952,12 +954,14 @@ function detectOriginPrNumber() {
 
 function checkGitState(root) {
   try {
-    execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: root, stdio: 'pipe' });
+    git(['rev-parse', '--is-inside-work-tree'], { cwd: root, timeout: 10_000 });
   } catch {
     return 'not-a-repo';
   }
   try {
-    const out = execFileSync('git', ['status', '--porcelain'], { cwd: root, stdio: 'pipe' }).toString();
+    // A read: passive profile, so status cannot fire fsmonitor, clean
+    // filters or post-index-change hooks the repository configured.
+    const out = git(['status', '--porcelain'], { cwd: root, timeout: 30_000 });
     const meaningful = out.split('\n').filter(line => {
       const path = line.slice(3).trim();
       if (!path) return false;
@@ -973,7 +977,7 @@ function checkGitState(root) {
 
 function getCurrentBranch(root) {
   try {
-    return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root, stdio: 'pipe' }).toString().trim();
+    return git(['rev-parse', '--abbrev-ref', '--end-of-options', 'HEAD'], { cwd: root, timeout: 10_000 }).trim();
   } catch {
     return null;
   }
@@ -1031,10 +1035,9 @@ async function promptDecision(plan, root) {
 async function editPlanInEditor(plan, root) {
   const editor = process.env.EDITOR || process.env.VISUAL || 'vi';
   const tmpFile = path.join(root, '.ship-safe', `plan-edit-${Date.now()}.json`);
-  fs.mkdirSync(path.dirname(tmpFile), { recursive: true });
   // Strip _resolvedFind annotations before showing — they're internal
   const exportable = JSON.parse(JSON.stringify(plan, (k, v) => k === '_resolvedFind' ? undefined : v));
-  fs.writeFileSync(tmpFile, JSON.stringify(exportable, null, 2), 'utf8');
+  writeFileNoFollow(tmpFile, JSON.stringify(exportable, null, 2), { root });
 
   try {
     execFileSync(editor, [tmpFile], { stdio: 'inherit' });

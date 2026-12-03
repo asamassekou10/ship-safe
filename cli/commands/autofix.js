@@ -26,7 +26,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import { execFileSync, execSync } from 'child_process';
+import { execFileSync } from 'child_process';
+import { childToolEnv, git } from '../utils/safe-git.js';
 import chalk from 'chalk';
 import * as output from '../utils/output.js';
 
@@ -149,7 +150,7 @@ export async function autofixCommand(options = {}) {
 
   console.log(chalk.gray(`  Creating branch: ${branchName}`));
   try {
-    execFileSync('git', ['checkout', '-b', branchName], { cwd: rootPath, stdio: 'pipe' });
+    git(['checkout', '-b', branchName], { cwd: rootPath, mode: 'active' });
   } catch (err) {
     output.error(`Failed to create branch: ${err.message}`);
     process.exit(1);
@@ -176,8 +177,8 @@ export async function autofixCommand(options = {}) {
   if (applied.length === 0) {
     console.log(chalk.yellow('\n  No files were changed. Cleaning up branch...'));
     try {
-      execFileSync('git', ['checkout', currentBranch], { cwd: rootPath, stdio: 'pipe' });
-      execFileSync('git', ['branch', '-D', branchName], { cwd: rootPath, stdio: 'pipe' });
+      git(['checkout', '--end-of-options', currentBranch, '--'], { cwd: rootPath, mode: 'active' });
+      git(['branch', '-D', '--end-of-options', branchName], { cwd: rootPath, mode: 'active' });
     } catch { /* ignore cleanup errors */ }
     return;
   }
@@ -187,7 +188,7 @@ export async function autofixCommand(options = {}) {
 
   try {
     const filesToStage = [...new Set(applied.map(f => path.resolve(rootPath, f.file)))];
-    execFileSync('git', ['add', ...filesToStage], { cwd: rootPath, stdio: 'pipe' });
+    git(['add', '--', ...filesToStage], { cwd: rootPath, mode: 'active' });
 
     const commitMsg = [
       `fix(security): apply ship-safe autofix annotations`,
@@ -199,19 +200,19 @@ export async function autofixCommand(options = {}) {
       'Review each annotation and apply the suggested code change.',
     ].join('\n');
 
-    execFileSync('git', ['commit', '-m', commitMsg], { cwd: rootPath, stdio: 'pipe' });
+    git(['commit', '-m', commitMsg], { cwd: rootPath, mode: 'active' });
     console.log(chalk.green('  Committed.'));
   } catch (err) {
     output.error(`Commit failed: ${err.message}`);
     // Restore branch state
-    try { execFileSync('git', ['checkout', currentBranch], { cwd: rootPath, stdio: 'pipe' }); } catch { /* ignore */ }
+    try { git(['checkout', '--end-of-options', currentBranch, '--'], { cwd: rootPath, mode: 'active' }); } catch { /* ignore */ }
     process.exit(1);
   }
 
   // ── Push and open PR ─────────────────────────────────────────────────────
   console.log(chalk.gray('  Pushing branch...'));
   try {
-    execFileSync('git', ['push', '-u', 'origin', branchName], { cwd: rootPath, stdio: 'pipe' });
+    git(['push', '-u', '--end-of-options', 'origin', branchName], { cwd: rootPath, mode: 'active', timeout: 120_000 });
   } catch (err) {
     console.log(chalk.yellow(`  Push failed: ${err.message}`));
     console.log(chalk.gray(`  Branch created locally: ${branchName}`));
@@ -234,7 +235,7 @@ export async function autofixCommand(options = {}) {
         '--body', prBody,
         '--base', currentBranch,
         '--head', branchName,
-      ], { cwd: rootPath, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] });
+      ], { cwd: rootPath, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], env: childToolEnv() });
       prUrl = result.trim();
     } catch (err) {
       console.log(chalk.yellow(`  gh pr create failed: ${err.stderr?.toString().trim() || err.message}`));
@@ -358,7 +359,7 @@ function findLastReport(rootPath) {
 
 function isGitRepo(rootPath) {
   try {
-    execFileSync('git', ['rev-parse', '--git-dir'], { cwd: rootPath, stdio: 'pipe' });
+    git(['rev-parse', '--git-dir'], { cwd: rootPath, timeout: 10_000 });
     return true;
   } catch {
     return false;
@@ -367,7 +368,7 @@ function isGitRepo(rootPath) {
 
 function getCurrentBranch(rootPath) {
   try {
-    return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: rootPath, encoding: 'utf-8', stdio: 'pipe' }).trim();
+    return git(['rev-parse', '--abbrev-ref', '--end-of-options', 'HEAD'], { cwd: rootPath, timeout: 10_000 }).trim();
   } catch {
     return 'main';
   }

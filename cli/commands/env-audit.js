@@ -25,7 +25,7 @@ import path from 'path';
 import fg from '../utils/glob.js';
 import chalk from 'chalk';
 import ora from 'ora';
-import { execFileSync } from 'child_process';
+import { git } from '../utils/safe-git.js';
 import { SECRET_PATTERNS, SKIP_DIRS } from '../utils/patterns.js';
 
 // Minimum value length to cross-reference (skip short values like "true", "3000")
@@ -323,7 +323,9 @@ async function findSourceFiles(rootPath) {
 
 function checkGitignored(rootPath, relPath) {
   try {
-    execFileSync('git', ['check-ignore', '-q', relPath], { cwd: rootPath, stdio: 'pipe' });
+    // check-ignore reads the index, which runs core.fsmonitor in a raw git;
+    // safe-git pins it off. '--' keeps a dash-leading file name a path.
+    git(['check-ignore', '-q', '--', relPath], { cwd: rootPath, timeout: 10_000 });
     return true; // exit 0 means it IS ignored
   } catch {
     return false; // exit 1 means it is NOT ignored
@@ -332,11 +334,11 @@ function checkGitignored(rootPath, relPath) {
 
 function checkGitHistory(rootPath) {
   try {
-    const result = execFileSync('git', ['log', '--all', '--diff-filter=A', '--name-only', '--pretty=format:'], {
+    const result = git(['log', '--all', '--diff-filter=A', '--name-only', '--no-ext-diff', '--no-textconv', '--pretty=format:'], {
       cwd: rootPath,
-      stdio: ['pipe', 'pipe', 'pipe'],
       maxBuffer: 5 * 1024 * 1024,
-    }).toString();
+      timeout: 60_000,
+    });
 
     const envFilePattern = /^\.env(?:\.\w+)?$/;
     const safeEnvPattern = /\.env\.(?:example|sample|template)$/;
