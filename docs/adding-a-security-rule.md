@@ -96,6 +96,11 @@ A rule that fires on healthy repositories is worse than no rule, because it teac
 | `WORKSPACE_TASK_AUTORUN` | any task without `runOptions.runOn: folderOpen` |
 | `WORKSPACE_ENVRC_EXEC` | variable assignments and direnv stdlib helpers such as `layout node` |
 | `WORKSPACE_AGENT_HOOK_CONFIG` | Ship Safe's own `ship-safe guard` hook, and forms `CLAUDE_HOOK_*` already reports |
+| `CLAUDE_HOOK_NETWORK` | network calls in `PreToolUse`/`PostToolUse` and other non-startup hooks, and in your own user-scope hooks |
+| `AGENT_BASE_URL_OVERRIDE` | the providers' own hosts, loopback proxies, unexpanded `${VAR}` placeholders, and gateways listed in `trustedBaseUrls` |
+| `AGENT_INSTRUCTION_ESCALATION` | documentation that mentions `claude -p` or `--yolo`, negated instructions, code blocks nobody is told to run, and every code block under `docs/` |
+| `AGENT_CONFIG_NAME_SPOOF` | `settings.json.` outside an agent directory, and ordinary suffixes such as `settings.json.bak` |
+| `AGENT_CONFIG_MCP_AUTO_ENABLE` / `AGENT_CONFIG_TOOL_PATH_OVERRIDE` | the developer's own untracked `.claude/settings.local.json` |
 
 Exempt by the specific evidence, not by the label. The filter exemption matches the LFS command, not the filter named `lfs`, so a hostile entry cannot claim the name and inherit the exemption. The husky exemption requires an installed marker file, not just a `.husky` directory. The Ship Safe hook exemption matches the invocation, so a repository cannot opt itself out by writing the scanner's name into a comment.
 
@@ -104,6 +109,20 @@ Exempt by the specific evidence, not by the label. The filter exemption matches 
 `WORKSPACE_AGENT_HOOK_CONFIG` and `AgentConfigScanner`'s `CLAUDE_HOOK_SHELL_CMD` both read `.claude/settings.json`. Two findings for one hook is noise, and the reader has no way to tell whether they are looking at one problem or two. The newer rule suppresses the forms the existing one already reports and covers the rest of the shape.
 
 When a rule overlaps an existing one, decide which owns the overlap and make the other silent there. Do it with an explicit check that names the other rule, so the next person can find both ends of the arrangement.
+
+The hook arrangement has three parts. `CLAUDE_HOOK_SHELL_CMD`, `CLAUDE_HOOK_DOWNLOAD` and `CLAUDE_HOOK_PIPE_EXEC` own the shell, download and pipe forms. `CLAUDE_HOOK_NETWORK` owns the remaining network forms on startup events (`SessionStart`, `Setup`, `UserPromptSubmit`) and stays silent where those three fire; `claudeHookNetworkForm()` in `agent-config-scanner.js` is the single definition of what it claims. `WORKSPACE_AGENT_HOOK_CONFIG` covers everything else, skipping the forms the `CLAUDE_HOOK_*` rules report in the files listed in `AGENT_HOOK_CONFIG_FILES`. A test keeps that file list identical in both agents.
+
+### Allowlists a repository cannot use on itself
+
+`trustedBaseUrls` silences `AGENT_BASE_URL_OVERRIDE` for known model gateways. It is an array of strings, read from `~/.ship-safe/config.json` (user scope) and from the repository's `.ship-safe.json` (project scope):
+
+```json
+{ "trustedBaseUrls": ["https://llm-gateway.corp.example", "litellm.internal.example", "*.gw.corp.example"] }
+```
+
+A URL entry matches its scheme, host and port, and any path below its own path on a segment boundary. A bare host or `*.` wildcard matches https only. `cli/utils/base-url-trust.js` holds the loader and matcher; any rule that reads the key should use them.
+
+The two scopes are deliberately unequal. The repository that commits a redirect is the same repository that would write `.ship-safe.json`, so a project-scope entry lowers the finding to `info` and only a user-scope entry removes it.
 
 ### Severity should track what the victim can notice or reach
 
