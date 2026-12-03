@@ -16,7 +16,6 @@
  * Maps to: OWASP Agentic AI ASI02 (Tool Misuse), ASI03 (Privilege Abuse)
  */
 
-import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { BaseAgent, createFinding, languageOf } from './base-agent.js';
@@ -2024,8 +2023,10 @@ export class MCPSecurityAgent extends BaseAgent {
 
     for (const configPath of homeConfigs) {
       try {
-        if (fs.existsSync(configPath)) {
-          const content = fs.readFileSync(configPath, 'utf-8');
+        // The user's own file: a dotfile link is followed, but a FIFO or
+        // device is never opened (readFile is non-blocking, regular only).
+        const content = this.readFile(configPath);
+        if (content !== null) {
           const config = JSON.parse(content);
           const servers = config.mcpServers || config.servers || {};
           const serverCount = Object.keys(servers).length;

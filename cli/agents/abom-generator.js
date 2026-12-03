@@ -13,6 +13,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { repoPathExists, readRepoFileStrict } from '../utils/fs-boundary.js';
 import fg from '../utils/glob.js';
 
 // Agent config files to discover (from AgentConfigScanner)
@@ -47,9 +48,9 @@ export class ABOMGenerator {
     // ── MCP Servers ──────────────────────────────────────────────────────────
     for (const rel of MCP_CONFIG_FILES) {
       const full = path.join(rootPath, rel);
-      if (!fs.existsSync(full)) continue;
+      if (!repoPathExists(rootPath, full)) continue;
       try {
-        const data = JSON.parse(fs.readFileSync(full, 'utf-8'));
+        const data = JSON.parse(readRepoFileStrict(rootPath, full));
         const servers = data.mcpServers || data.servers || {};
         for (const [name, config] of Object.entries(servers)) {
           components.push({
@@ -73,9 +74,9 @@ export class ABOMGenerator {
     // ── OpenClaw Skills ──────────────────────────────────────────────────────
     for (const rel of OPENCLAW_FILES) {
       const full = path.join(rootPath, rel);
-      if (!fs.existsSync(full)) continue;
+      if (!repoPathExists(rootPath, full)) continue;
       try {
-        const data = JSON.parse(fs.readFileSync(full, 'utf-8'));
+        const data = JSON.parse(readRepoFileStrict(rootPath, full));
         const skills = data.skills || [];
         for (const skill of skills) {
           const skillName = typeof skill === 'string' ? skill : skill.name || skill.id || 'unnamed';
@@ -114,7 +115,7 @@ export class ABOMGenerator {
     // ── Agent Config Files ───────────────────────────────────────────────────
     for (const rel of AGENT_CONFIG_FILES) {
       const full = path.join(rootPath, rel);
-      if (!fs.existsSync(full)) continue;
+      if (!repoPathExists(rootPath, full)) continue;
       try {
         const stat = fs.statSync(full);
         components.push({
@@ -206,8 +207,8 @@ export class ABOMGenerator {
   _getProjectMeta(rootPath) {
     try {
       const pkgPath = path.join(rootPath, 'package.json');
-      if (fs.existsSync(pkgPath)) {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (repoPathExists(rootPath, pkgPath)) {
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         return { type: 'application', name: pkg.name || path.basename(rootPath), version: pkg.version || '0.0.0' };
       }
     } catch { /* skip */ }

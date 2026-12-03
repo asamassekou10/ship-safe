@@ -9,7 +9,7 @@
  *        Bitbucket Pipelines, Azure DevOps.
  */
 
-import fs from 'fs';
+import { readRepoFile } from '../utils/fs-boundary.js';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { loadTrustedBaseUrls, matchTrustedBaseUrl } from '../utils/base-url-trust.js';
@@ -346,7 +346,9 @@ const NON_PROD_SIGNALS = [
  *  refs as third-party, which is the safe direction for a security check. */
 function selfOwner(rootPath) {
   try {
-    const cfg = fs.readFileSync(path.join(rootPath, '.git', 'config'), 'utf-8');
+    // Never through a symlink out of the root, never a FIFO or device.
+    const cfg = readRepoFile(rootPath, path.join(rootPath, '.git', 'config'), { record: false });
+    if (cfg === null) return null;
     const m = cfg.match(/url\s*=\s*[^\n]*github\.com[/:]([\w.-]+)\//i);
     return m ? m[1].toLowerCase() : null;
   } catch {

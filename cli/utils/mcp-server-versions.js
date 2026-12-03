@@ -25,8 +25,8 @@
  * from the config text and from lockfiles on disk.
  */
 
-import fs from 'fs';
 import path from 'path';
+import { readRegularFile } from './fs-boundary.js';
 
 import { loadAdvisoryTable, isAffected } from './agent-advisories.js';
 
@@ -291,12 +291,13 @@ export function packagesInArgv(argv) {
 // LOCKFILES
 // =============================================================================
 
+/**
+ * Lockfiles sit at fixed names in the repository. Never through a final
+ * symlink, never a FIFO or device (which would hang or read forever).
+ */
 function readText(file) {
-  try {
-    return fs.readFileSync(file, 'utf8');
-  } catch {
-    return null;
-  }
+  const result = readRegularFile(file);
+  return result.error ? null : result.content;
 }
 
 /** The hoisted version of an npm package from package-lock.json or npm-shrinkwrap.json. */

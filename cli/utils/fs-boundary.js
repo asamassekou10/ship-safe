@@ -326,13 +326,162 @@ export function readStateFile(root, filePath) {
   const target = path.resolve(filePath);
   const verdict = classifyPath(realRoot(root), target);
   if (!verdict.ok || verdict.link !== undefined) return null;
+  const result = readRegularFile(target, { maxBytes: MAX_REPO_READ_BYTES });
+  return result.error ? null : result.content;
+}
+
+// =============================================================================
+// READS THAT NEVER LEAVE THE ROOT AND NEVER BLOCK
+// =============================================================================
+
+const O_NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
+
+/** Default ceiling for one fixed-name read. Discovery caps files at 1 MB. */
+export const MAX_REPO_READ_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Read a regular file without blocking on a FIFO or device and without
+ * following a symlink at the final component.
+ *
+ * The open is non-blocking, so a FIFO (or a link to one) returns at once
+ * instead of waiting for a writer, and the descriptor is checked with fstat
+ * before a byte is read, so /dev/zero and friends are refused rather than read
+ * forever. With `followFinal: true` a symlink at the final component is
+ * allowed, for files that belong to the person running the scan (their own
+ * `~/.claude/settings.json` may well be a dotfile-manager link); the
+ * non-regular-file and size checks still apply to whatever it points at.
+ *
+ * Returns the content (a string, or a Buffer when `encoding` is null), or
+ * `{ error }` describing why nothing was read.
+ */
+export function readRegularFile(filePath, {
+  encoding = 'utf8', maxBytes = MAX_REPO_READ_BYTES, followFinal = false,
+} = {}) {
+  const flags = fs.constants.O_RDONLY | O_NONBLOCK | (followFinal ? 0 : O_NOFOLLOW);
+  if (!followFinal && !O_NOFOLLOW) {
+    // No O_NOFOLLOW on this platform (Windows): fall back to lstat.
+    try {
+      if (fs.lstatSync(filePath).isSymbolicLink()) return { error: 'symlink' };
+    } catch { return { error: 'missing' }; }
+  }
+  let fd;
   try {
-    const st = fs.lstatSync(target);
-    if (!st.isFile()) return null;
-    return fs.readFileSync(target, 'utf8');
+    fd = fs.openSync(filePath, flags);
+  } catch (err) {
+    if (err?.code === 'ELOOP' || err?.code === 'EMLINK') return { error: 'symlink' };
+    return { error: err?.code === 'ENOENT' ? 'missing' : 'unreadable' };
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return { error: 'special-file' };
+    if (st.size > maxBytes) return { error: 'too-large' };
+    const buf = Buffer.alloc(st.size);
+    let off = 0;
+    while (off < st.size) {
+      const n = fs.readSync(fd, buf, off, st.size - off, off);
+      if (n === 0) break;
+      off += n;
+    }
+    const data = off === st.size ? buf : buf.subarray(0, off);
+    return { content: encoding ? data.toString(encoding) : data };
   } catch {
+    return { error: 'unreadable' };
+  } finally {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+  }
+}
+
+/**
+ * Decide whether a fixed-name path inside a scanned repository may be read.
+ *
+ * Like `classifyPath`, but takes the scan root as given (not its real path)
+ * and records anything other than a missing file in the skipped-coverage
+ * ledger, so a config that was not read because it is a symlink out of the
+ * root, a FIFO or a device shows up in the report instead of passing quietly.
+ *
+ * @returns {{ ok: true, real: string, link?: string } | { ok: false, reason: string, link?: string }}
+ */
+export function checkRepoPath(rootPath, filePath, { record = true } = {}) {
+  const root = path.resolve(rootPath);
+  const abs = path.resolve(root, filePath);
+  if (!isInside(root, abs)) {
+    return { ok: false, reason: 'outside-root' };
+  }
+  const verdict = classifyPath(realRoot(root), abs);
+  if (!verdict.ok && record && verdict.reason !== 'missing' && verdict.reason !== 'directory') {
+    recordSkipped(root, { path: abs, reason: verdict.reason, ...(verdict.link !== undefined ? { link: verdict.link } : {}) });
+  }
+  return verdict;
+}
+
+/**
+ * Read a file at a fixed name inside the scanned repository (`package.json`,
+ * `.mcp.json`, `.claude/settings.json`, a workflow, a hook script...).
+ *
+ * A symlink is followed only when its real target is a regular file inside the
+ * root; a link out of the root, to a FIFO, a device or a directory, a loop, or
+ * a regular file reached through a symlinked parent directory that leaves the
+ * root is never opened. Returns the content, or null.
+ */
+export function readRepoFile(rootPath, filePath, {
+  encoding = 'utf8', maxBytes = MAX_REPO_READ_BYTES, record = true,
+} = {}) {
+  const verdict = checkRepoPath(rootPath, filePath, { record });
+  if (!verdict.ok) return null;
+  // Open the resolved location with O_NOFOLLOW, so a swap between the check
+  // and the open cannot redirect the read through a new final symlink.
+  const result = readRegularFile(verdict.real, { encoding, maxBytes });
+  if (result.error) {
+    if (record && (result.error === 'special-file' || result.error === 'too-large')) {
+      recordSkipped(rootPath, { path: path.resolve(rootPath, filePath), reason: result.error });
+    }
     return null;
   }
+  return result.content;
+}
+
+/** Whether a fixed-name path is a directory whose real location is inside the root. */
+export function isRepoDirectory(rootPath, dirPath) {
+  const root = path.resolve(rootPath);
+  const abs = path.resolve(root, dirPath);
+  if (!isInside(root, abs)) return false;
+  try {
+    if (!fs.statSync(abs).isDirectory()) return false;
+    return isInside(realRoot(root), fs.realpathSync.native(abs));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Drop-in for `fs.existsSync` on a fixed name inside the scanned repository:
+ * true for a regular file or directory whose real location is inside the
+ * root, false for anything else (a link out of the root is recorded as
+ * skipped coverage).
+ */
+export function repoPathExists(rootPath, filePath) {
+  const verdict = checkRepoPath(rootPath, filePath, { record: false });
+  if (verdict.ok) return true;
+  if ((verdict.reason === 'directory' || verdict.reason === 'symlink-to-non-file')
+      && isRepoDirectory(rootPath, filePath)) return true;
+  if (verdict.reason !== 'missing' && verdict.reason !== 'directory') {
+    recordSkipped(path.resolve(rootPath), {
+      path: path.resolve(rootPath, filePath), reason: verdict.reason,
+      ...(verdict.link !== undefined ? { link: verdict.link } : {}),
+    });
+  }
+  return false;
+}
+
+/**
+ * Drop-in for `fs.readFileSync(file, 'utf8')` on a fixed name inside the
+ * scanned repository, for callers that already handle a throw: same rules as
+ * `readRepoFile`, but throws instead of returning null.
+ */
+export function readRepoFileStrict(rootPath, filePath, opts) {
+  const text = readRepoFile(rootPath, filePath, opts);
+  if (text === null) throw new Error(`Not read: ${path.basename(String(filePath))} is not a regular file inside the scan root`);
+  return text;
 }
 
 export default {
@@ -349,5 +498,11 @@ export default {
   ensureDirNoFollow,
   writeFileNoFollow,
   readStateFile,
+  readRegularFile,
+  readRepoFile,
+  checkRepoPath,
+  isRepoDirectory,
+  repoPathExists,
+  readRepoFileStrict,
   printable,
 };

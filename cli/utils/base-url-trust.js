@@ -44,7 +44,7 @@
  * override at `info` and only a user-scope entry removes it.
  */
 
-import fs from 'fs';
+import { readRegularFile, readRepoFile } from './fs-boundary.js';
 import os from 'os';
 import path from 'path';
 
@@ -134,10 +134,20 @@ export function redactBaseUrl(url) {
   return shown.length > 120 ? `${shown.slice(0, 117)}...` : shown;
 }
 
-function readTrustedList(file) {
+function readTrustedList(file, rootPath = null) {
+  // The project file is repository content: read only a regular file inside
+  // the root. The user file is theirs and may be a dotfile-manager symlink.
+  let text;
+  if (rootPath) {
+    text = readRepoFile(rootPath, file);
+  } else {
+    const result = readRegularFile(file, { followFinal: true });
+    text = result.error ? null : result.content;
+  }
+  if (text === null) return [];
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    parsed = JSON.parse(text);
   } catch {
     return [];
   }
@@ -156,7 +166,7 @@ export function loadTrustedBaseUrls({ rootPath = null, homeDir = null } = {}) {
   const home = homeDir || os.homedir();
   return {
     user: home ? readTrustedList(path.join(home, USER_CONFIG_RELATIVE)) : [],
-    project: rootPath ? readTrustedList(path.join(rootPath, PROJECT_CONFIG_FILE)) : [],
+    project: rootPath ? readTrustedList(path.join(rootPath, PROJECT_CONFIG_FILE), rootPath) : [],
   };
 }
 

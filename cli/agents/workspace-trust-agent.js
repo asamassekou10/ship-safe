@@ -45,6 +45,7 @@ import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config.js';
 import { claudeHookNetworkForm } from './agent-config-scanner.js';
+import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 
 // =============================================================================
 // BENIGN CONFIGURATIONS
@@ -588,7 +589,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
 
     if (gitDir) {
       const configPath = path.join(gitDir, 'config');
-      const entries = this._readConfig(configPath);
+      const entries = this._readConfig(configPath, rootPath);
       const commonDir = this._resolveCommonDir(gitDir);
       const gitBoundary = commonDir ?? gitDir;
 
@@ -662,14 +663,22 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _resolveGitDir(rootPath) {
     const candidate = path.join(rootPath, '.git');
 
+    // lstat: a `.git` that is a symlink is only accepted when it resolves to a
+    // directory inside the scanned root. A link out of it would have this
+    // agent parse, and quote, some other repository's (or file's) contents.
     let stat;
-    try { stat = fs.statSync(candidate); } catch { return null; }
+    try { stat = fs.lstatSync(candidate); } catch { return null; }
 
     if (stat.isDirectory()) return candidate;
+    if (stat.isSymbolicLink()) {
+      if (isRepoDirectory(rootPath, candidate)) return candidate;
+      checkRepoPath(rootPath, candidate);
+      return null;
+    }
     if (!stat.isFile()) return null;
 
-    let pointer;
-    try { pointer = fs.readFileSync(candidate, 'utf8'); } catch { return null; }
+    const pointer = readRepoFile(rootPath, candidate, { maxBytes: 64 * 1024 });
+    if (pointer === null) return null;
 
     const match = pointer.match(/^\s*gitdir:\s*(.+?)\s*$/m);
     if (!match) return null;
@@ -680,9 +689,22 @@ export class WorkspaceTrustAgent extends BaseAgent {
     } catch { return null; }
   }
 
-  _readConfig(configPath) {
+  _readConfig(configPath, rootPath) {
+    // Inside the scanned folder the config is repository content: read only a
+    // regular file whose real location is inside the root (a `.git/config`
+    // linked out of it is recorded as skipped, not parsed). A gitdir outside
+    // the root (submodule, linked worktree) is read without following a
+    // final symlink. Either way the read never blocks on a FIFO or device.
+    let text;
+    if (rootPath && isInside(path.resolve(rootPath), path.resolve(configPath))) {
+      text = readRepoFile(rootPath, configPath);
+    } else {
+      const result = readRegularFile(configPath);
+      text = result.error ? null : result.content;
+    }
+    if (text === null) return null;
     try {
-      return parseGitConfig(fs.readFileSync(configPath, 'utf8'));
+      return parseGitConfig(text);
     } catch { return null; }
   }
 
@@ -692,9 +714,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * in bulk; following links there would let it point the scan anywhere.
    */
   _readConfigNoFollow(configPath) {
+    const result = readRegularFile(configPath);
+    if (result.error) return null;
     try {
-      if (!fs.lstatSync(configPath).isFile()) return null;
-      return parseGitConfig(fs.readFileSync(configPath, 'utf8'));
+      return parseGitConfig(result.content);
     } catch { return null; }
   }
 
@@ -709,11 +732,9 @@ export class WorkspaceTrustAgent extends BaseAgent {
    */
   _resolveCommonDir(gitDir) {
     const pointer = path.join(gitDir, 'commondir');
-    let text;
-    try {
-      if (!fs.lstatSync(pointer).isFile()) return null;
-      text = fs.readFileSync(pointer, 'utf8').trim();
-    } catch { return null; }
+    const result = readRegularFile(pointer, { maxBytes: 64 * 1024 });
+    if (result.error) return null;
+    const text = result.content.trim();
     if (!text) return null;
     const target = path.resolve(gitDir, text);
     if (target === path.resolve(gitDir)) return null;
@@ -1316,7 +1337,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       }));
     }
 
-    const hasSubmodules = this._isFile(path.join(rootPath, '.gitmodules')) || this._isDirectory(path.join(gitDir, 'modules'));
+    const hasSubmodules = this._isFile(rootPath, path.join(rootPath, '.gitmodules')) || this._isDirectory(path.join(gitDir, 'modules'));
     if (hasSubmodules) {
       for (const entry of findEntries(entries, 'diff', 'submodule')) {
         if (entry.subsection !== null) continue;
@@ -1457,10 +1478,12 @@ export class WorkspaceTrustAgent extends BaseAgent {
     for (const name of names.sort()) {
       if (name.endsWith('.sample')) continue;
 
+      // A hook script is never followed: a symlinked hook is reported as
+      // present without its target being stat'd or read, wherever it points.
       const scriptPath = path.join(hooksDir, name);
       let stat;
-      try { stat = noFollow ? fs.lstatSync(scriptPath) : fs.statSync(scriptPath); } catch { continue; }
-      const linked = noFollow && stat.isSymbolicLink();
+      try { stat = fs.lstatSync(scriptPath); } catch { continue; }
+      const linked = stat.isSymbolicLink();
       if (!linked && !stat.isFile()) continue;
       if (!linked && !this._isExecutable(stat)) continue;
 
@@ -1506,7 +1529,12 @@ export class WorkspaceTrustAgent extends BaseAgent {
 
     if (!last) {
       const dir = path.join(gitDir, 'hooks');
-      return isDir(dir) ? dir : null;
+      // `.git/hooks` linked out of the root must not be listed: the names of
+      // whatever directory it points at would land in the report.
+      if (isInside(path.resolve(rootPath), path.resolve(dir))) {
+        return isRepoDirectory(rootPath, dir) && isDir(dir) ? dir : null;
+      }
+      return this._isRealDirectory(dir) ? dir : null;
     }
 
     const resolved = path.resolve(rootPath, last.value);
@@ -1514,6 +1542,15 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const insideTree = relative && !relative.startsWith('..') && !path.isAbsolute(relative);
     if (!insideTree) return null;
 
+    // Lexically inside is not enough: `hooks -> /usr/local/bin` committed in
+    // the tree is inside by name and outside in fact. The directory is only
+    // listed when its real location is inside the scanned root.
+    if (!isRepoDirectory(rootPath, resolved)) {
+      if (this._isDirectory(resolved)) {
+        recordSkipped(rootPath, { path: resolved, reason: 'symlink-outside-root' });
+      }
+      return null;
+    }
     return isDir(resolved) ? resolved : null;
   }
 
@@ -1562,7 +1599,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkTaskAutorun(rootPath) {
     const findings = [];
     const file = path.join(rootPath, '.vscode', 'tasks.json');
-    const parsed = this._readJsonc(file);
+    const parsed = this._readJsonc(file, rootPath);
     if (!parsed) return findings;
 
     const tasks = Array.isArray(parsed.json?.tasks) ? parsed.json.tasks : [];
@@ -1620,7 +1657,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const findings = [];
 
     for (const file of this._devcontainerFiles(rootPath)) {
-      const parsed = this._readJsonc(file);
+      const parsed = this._readJsonc(file, rootPath);
       if (!parsed?.json) continue;
 
       for (const [key, hostSide] of Object.entries(DEVCONTAINER_HOOKS)) {
@@ -1672,8 +1709,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkEnvrc(rootPath) {
     const file = path.join(rootPath, '.envrc');
 
-    let content;
-    try { content = fs.readFileSync(file, 'utf8'); } catch { return []; }
+    const content = readRepoFile(rootPath, file);
+    if (content === null) return [];
 
     const lines = content.split(/\r?\n/);
 
@@ -1739,7 +1776,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
 
     for (const rel of AGENT_HOOK_CONFIGS) {
       const file = path.join(rootPath, rel);
-      const parsed = this._readJsonc(file);
+      const parsed = this._readJsonc(file, rootPath);
       if (!parsed?.json) continue;
 
       const hooks = parsed.json.hooks;
@@ -1793,26 +1830,28 @@ export class WorkspaceTrustAgent extends BaseAgent {
       path.join(rootPath, '.devcontainer.json'),
       path.join(root, 'devcontainer.json'),
     ]) {
-      if (this._isFile(candidate)) files.push(candidate);
+      if (this._isFile(rootPath, candidate)) files.push(candidate);
     }
 
     // .devcontainer/<name>/devcontainer.json, the multi-container layout.
     let subdirs = [];
     try {
+      if (!isRepoDirectory(rootPath, root)) throw new Error('outside');
       subdirs = fs.readdirSync(root, { withFileTypes: true })
         .filter((e) => e.isDirectory())
         .map((e) => path.join(root, e.name, 'devcontainer.json'));
     } catch { /* no .devcontainer directory */ }
 
     for (const candidate of subdirs) {
-      if (this._isFile(candidate)) files.push(candidate);
+      if (this._isFile(rootPath, candidate)) files.push(candidate);
     }
 
     return files;
   }
 
-  _isFile(candidate) {
-    try { return fs.statSync(candidate).isFile(); } catch { return false; }
+  /** A regular file whose real location is inside the root (never a link out of it). */
+  _isFile(rootPath, candidate) {
+    return checkRepoPath(rootPath, candidate).ok;
   }
 
   /**
@@ -1822,9 +1861,9 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * routinely written with them. A strict parse would silently skip the
    * commented files, which are the majority.
    */
-  _readJsonc(file) {
-    let text;
-    try { text = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  _readJsonc(file, rootPath) {
+    const text = readRepoFile(rootPath, file);
+    if (text === null) return null;
 
     const stripped = text
       .replace(/^\s*\/\/.*$/gm, '')

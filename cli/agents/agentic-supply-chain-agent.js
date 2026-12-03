@@ -13,7 +13,6 @@
  *   5. Native binary payloads inside agent skill/plugin folders (TrojanPony)
  */
 
-import fs from 'fs';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { scanSkillBinaries, loadBinaryAllowlist, LIMITS as SKILL_BINARY_LIMITS } from '../utils/skill-binaries.js';
@@ -256,11 +255,13 @@ export class AgenticSupplyChainAgent extends BaseAgent {
     // vercel.json / .vercel/project.json
     for (const vercelConfig of ['vercel.json', '.vercel/project.json']) {
       const p = path.join(rootPath, vercelConfig);
-      if (!fs.existsSync(p)) continue;
+      // Fixed names are read only inside the root, never through a symlink
+      // out of it or from a FIFO/device.
+      const cfg = this.readRepoJson(rootPath, p);
+      if (!cfg) continue;
       try {
-        const cfg = JSON.parse(fs.readFileSync(p, 'utf-8'));
         this._auditVercelIntegrations(p, cfg, findings);
-      } catch { /* skip parse errors */ }
+      } catch { /* skip malformed config */ }
     }
 
     // GitHub App manifests (app.yml, .github/app.yml, github-app.yml)
@@ -270,13 +271,13 @@ export class AgenticSupplyChainAgent extends BaseAgent {
       'github-app.yml', 'github-app.yaml',
     ]) {
       const p = path.join(rootPath, appManifest);
-      if (!fs.existsSync(p)) continue;
+      if (!this.isRepoFile(rootPath, p)) continue;
       this._auditGitHubAppManifest(p, findings);
     }
 
     // netlify.toml
     const netlifyPath = path.join(rootPath, 'netlify.toml');
-    if (fs.existsSync(netlifyPath)) {
+    if (this.isRepoFile(rootPath, netlifyPath)) {
       this._auditNetlify(netlifyPath, findings);
     }
 

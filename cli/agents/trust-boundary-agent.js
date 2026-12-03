@@ -24,6 +24,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { readRepoFileStrict } from '../utils/fs-boundary.js';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { isTestFile, SKIP_DIRS } from '../utils/patterns.js';
 
@@ -160,8 +161,8 @@ export class TrustBoundaryAgent extends BaseAgent {
     const hosts = new Set();
     try {
       const pkgPath = path.join(rootPath, 'package.json');
-      if (fs.existsSync(pkgPath)) {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (this.isRepoFile(rootPath, pkgPath)) {
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const urls = [
           pkg.homepage,
           typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url,

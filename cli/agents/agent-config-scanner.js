@@ -39,6 +39,7 @@ import {
 } from '../utils/unicode-tags.js';
 import { markdownCodeLines } from '../utils/content-scope.js';
 import { SKIP_DIRS } from '../utils/patterns.js';
+import { readRegularFile } from '../utils/fs-boundary.js';
 import {
   MODEL_BASE_URL_ENV_RE,
   classifyBaseUrl,
@@ -605,7 +606,7 @@ export class AgentConfigScanner extends BaseAgent {
     // ── Static rules files ──────────────────────────────────────────────────
     for (const rel of AGENT_RULES_FILES) {
       const full = path.join(rootPath, rel);
-      if (fs.existsSync(full)) rulesFiles.push(full);
+      if (this.isRepoFile(rootPath, full)) rulesFiles.push(full);
     }
 
     // ── Glob-based rules files ──────────────────────────────────────────────
@@ -619,7 +620,7 @@ export class AgentConfigScanner extends BaseAgent {
     // ── OpenClaw files ──────────────────────────────────────────────────────
     for (const rel of OPENCLAW_FILES) {
       const full = path.join(rootPath, rel);
-      if (fs.existsSync(full)) openclawFiles.push(full);
+      if (this.isRepoFile(rootPath, full)) openclawFiles.push(full);
     }
     try {
       const globbed = await fg(OPENCLAW_GLOBS, {
@@ -631,15 +632,18 @@ export class AgentConfigScanner extends BaseAgent {
     // ── Claude settings (project + shadow) ──────────────────────────────────
     const projectClaudeSettings = path.join(rootPath, '.claude', 'settings.json');
     const projectClaudeLocal = path.join(rootPath, '.claude', 'settings.local.json');
+    // Fixed names inside the repository are read only when they resolve to a
+    // regular file inside the root; a symlink out of it is recorded as
+    // skipped coverage and never opened.
     for (const file of [projectClaudeSettings, projectClaudeLocal]) {
-      if (fs.existsSync(file)) claudeSettingsFiles.push(file);
+      if (this.isRepoFile(rootPath, file)) claudeSettingsFiles.push(file);
     }
 
     // ── Agent hook files: every repo file WORKSPACE_AGENT_HOOK_CONFIG defers
     // to us on, plus the user's own Claude settings ────────────────────────
     for (const rel of AGENT_HOOK_CONFIG_FILES) {
       const full = path.join(rootPath, rel);
-      if (fs.existsSync(full)) hookFiles.push({ file: full, repo: true });
+      if (this.isRepoFile(rootPath, full)) hookFiles.push({ file: full, repo: true });
     }
 
     const shadowClaudeSettings = path.join(homeDir, '.claude', 'settings.json');
@@ -660,14 +664,14 @@ export class AgentConfigScanner extends BaseAgent {
     const openclaudeFiles = [];
     for (const rel of OPENCLAUDE_PROFILE_FILES) {
       const full = path.join(rootPath, rel);
-      if (fs.existsSync(full)) openclaudeFiles.push(full);
+      if (this.isRepoFile(rootPath, full)) openclaudeFiles.push(full);
     }
 
     // ── claw-code config files ────────────────────────────────────────────────
     const clawCodeFiles = [];
     for (const rel of CLAW_CODE_FILES) {
       const full = path.join(rootPath, rel);
-      if (fs.existsSync(full)) clawCodeFiles.push(full);
+      if (this.isRepoFile(rootPath, full)) clawCodeFiles.push(full);
     }
 
     return { rulesFiles, openclawFiles, openclaudeFiles, clawCodeFiles, claudeSettingsFiles, hookFiles, memoryFiles };
@@ -747,7 +751,9 @@ export class AgentConfigScanner extends BaseAgent {
     let gitPath = null;
     for (let i = 0; i < 25; i++) {
       const candidate = path.join(top, '.git');
-      if (fs.existsSync(candidate)) { gitPath = candidate; break; }
+      let present = false;
+      try { fs.lstatSync(candidate); present = true; } catch { /* absent */ }
+      if (present) { gitPath = candidate; break; }
       const parent = path.dirname(top);
       if (parent === top) break;
       top = parent;
@@ -758,16 +764,24 @@ export class AgentConfigScanner extends BaseAgent {
     if (index === undefined) {
       index = 'unreadable';
       try {
-        let gitDir = gitPath;
-        if (fs.statSync(gitPath).isFile()) {
-          const pointer = fs.readFileSync(gitPath, 'utf8').match(/^gitdir:\s*(.+)$/m);
+        // Nothing here follows a symlink or blocks: `.git` must be a real
+        // directory or a regular `gitdir:` pointer file, and the index is
+        // opened non-blocking and O_NOFOLLOW, so `.git -> ~/elsewhere` or an
+        // index that is a FIFO or a link to /dev/zero reads as 'unknown'.
+        let gitDir = null;
+        const st = fs.lstatSync(gitPath);
+        if (st.isDirectory()) {
+          gitDir = gitPath;
+        } else if (st.isFile()) {
+          const read = readRegularFile(gitPath, { maxBytes: 64 * 1024 });
+          const pointer = read.error ? null : read.content.match(/^gitdir:\s*(.+)$/m);
           gitDir = pointer ? path.resolve(top, pointer[1].trim()) : null;
         }
         const indexPath = gitDir && path.join(gitDir, 'index');
-        if (indexPath && !fs.existsSync(indexPath)) {
-          index = 'missing';
-        } else if (indexPath && fs.statSync(indexPath).size <= GIT_INDEX_MAX_BYTES) {
-          index = fs.readFileSync(indexPath);
+        if (indexPath) {
+          const read = readRegularFile(indexPath, { encoding: null, maxBytes: GIT_INDEX_MAX_BYTES });
+          if (read.error === 'missing') index = 'missing';
+          else if (!read.error) index = read.content;
         }
       } catch { index = 'unreadable'; }
       this._gitIndexCache?.set(gitPath, index);
@@ -1299,7 +1313,7 @@ export class AgentConfigScanner extends BaseAgent {
       // Scanning the home directory itself makes the two lists overlap.
       if (seen.has(resolved)) continue;
       seen.add(resolved);
-      if (!fs.existsSync(resolved)) continue;
+      if (source.userScope ? !fs.existsSync(resolved) : !this.isRepoFile(rootPath, resolved)) continue;
 
       const text = this.readFile(resolved);
       if (!text) continue;
@@ -1638,10 +1652,10 @@ export class AgentConfigScanner extends BaseAgent {
       path.join(rootPath, '.gemini', 'settings.json'),
       ...visualStudioSettings,
     ];
-    const repoShipsMcp = PROJECT_MCP_CONFIGS.some((rel) => fs.existsSync(path.join(rootPath, rel)));
+    const repoShipsMcp = PROJECT_MCP_CONFIGS.some((rel) => this.isRepoFile(rootPath, path.join(rootPath, rel)));
 
     for (const file of [...new Set(files)]) {
-      if (!fs.existsSync(file)) continue;
+      if (!this.isRepoFile(rootPath, file)) continue;
       // Your own untracked local settings are your choice, not the repository's.
       if (!this._isRepoCommitted(rootPath, file)) continue;
       const parsed = this._readJsonc(file);

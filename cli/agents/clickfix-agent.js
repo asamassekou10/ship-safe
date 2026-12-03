@@ -18,7 +18,6 @@
  *          Class: Supply Chain.
  */
 
-import fs from 'fs';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 
@@ -94,9 +93,8 @@ export class ClickFixAgent extends BaseAgent {
 
   _scanPackageScripts(rootPath) {
     const pkgPath = path.join(rootPath, 'package.json');
-    if (!fs.existsSync(pkgPath)) return [];
-    let pkg;
-    try { pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')); } catch { return []; }
+    const pkg = this.readRepoJson(rootPath, pkgPath);
+    if (!pkg) return [];
     const scripts = pkg.scripts || {};
     const findings = [];
 

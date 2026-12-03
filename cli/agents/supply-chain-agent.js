@@ -8,8 +8,8 @@
  * EPSS scoring, and KEV flagging.
  */
 
-import fs from 'fs';
 import path from 'path';
+import { repoPathExists, readRepoFileStrict } from '../utils/fs-boundary.js';
 import { BaseAgent, createFinding } from './base-agent.js';
 
 // =============================================================================
@@ -79,9 +79,9 @@ export class SupplyChainAudit extends BaseAgent {
 
     // ── 1. Check package.json ─────────────────────────────────────────────────
     const pkgPath = path.join(rootPath, 'package.json');
-    if (fs.existsSync(pkgPath)) {
+    if (repoPathExists(rootPath, pkgPath)) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const allDeps = {
           ...(pkg.dependencies || {}),
           ...(pkg.devDependencies || {}),
@@ -182,9 +182,9 @@ export class SupplyChainAudit extends BaseAgent {
     }
 
     // ── 2. Dependency confusion detection ─────────────────────────────────────
-    if (fs.existsSync(pkgPath)) {
+    if (repoPathExists(rootPath, pkgPath)) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const allDeps = {
           ...(pkg.dependencies || {}),
           ...(pkg.devDependencies || {}),
@@ -197,7 +197,7 @@ export class SupplyChainAudit extends BaseAgent {
           const yarnrcPath = path.join(rootPath, '.yarnrc');
           const yarnrcYmlPath = path.join(rootPath, '.yarnrc.yml');
           const hasRegistryConfig = [npmrcPath, yarnrcPath, yarnrcYmlPath].some(p => {
-            if (!fs.existsSync(p)) return false;
+            if (!repoPathExists(rootPath, p)) return false;
             const content = this.readFile(p) || '';
             // Check if any scope is pinned to a registry
             return /@[^:]+:registry/i.test(content) || /npmRegistryServer/i.test(content);
@@ -233,12 +233,12 @@ export class SupplyChainAudit extends BaseAgent {
 
         // Check for suspicious install scripts in dependencies
         const nodeModulesPath = path.join(rootPath, 'node_modules');
-        if (fs.existsSync(nodeModulesPath)) {
+        if (repoPathExists(rootPath, nodeModulesPath)) {
           for (const depName of Object.keys(allDeps).slice(0, 50)) {
             const depPkgPath = path.join(nodeModulesPath, depName, 'package.json');
-            if (!fs.existsSync(depPkgPath)) continue;
+            if (!repoPathExists(rootPath, depPkgPath)) continue;
             try {
-              const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf-8'));
+              const depPkg = JSON.parse(readRepoFileStrict(rootPath, depPkgPath));
               const scripts = depPkg.scripts || {};
               for (const hook of ['preinstall', 'install', 'postinstall']) {
                 const cmd = scripts[hook];
@@ -271,11 +271,11 @@ export class SupplyChainAudit extends BaseAgent {
       { file: 'bun.lockb', manager: 'bun' },
     ];
 
-    const hasPackageJson = fs.existsSync(pkgPath);
+    const hasPackageJson = repoPathExists(rootPath, pkgPath);
     let hasLockfile = false;
 
     for (const { file, manager } of lockFiles) {
-      if (fs.existsSync(path.join(rootPath, file))) {
+      if (repoPathExists(rootPath, path.join(rootPath, file))) {
         hasLockfile = true;
       }
     }
@@ -296,7 +296,7 @@ export class SupplyChainAudit extends BaseAgent {
 
     // ── 4. Check .npmrc for security settings ─────────────────────────────────
     const npmrcPath = path.join(rootPath, '.npmrc');
-    if (fs.existsSync(npmrcPath)) {
+    if (repoPathExists(rootPath, npmrcPath)) {
       const content = this.readFile(npmrcPath) || '';
       if (content.includes('ignore-scripts=true')) {
         // Good — scripts are disabled
@@ -318,9 +318,9 @@ export class SupplyChainAudit extends BaseAgent {
     }
 
     // ── 5. Package behavioral signals (Socket-style) ─────────────────────────
-    if (fs.existsSync(pkgPath)) {
+    if (repoPathExists(rootPath, pkgPath)) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const allDeps = {
           ...(pkg.dependencies || {}),
           ...(pkg.devDependencies || {}),
@@ -328,13 +328,13 @@ export class SupplyChainAudit extends BaseAgent {
 
         // Scan node_modules for behavioral red flags
         const nodeModulesPath = path.join(rootPath, 'node_modules');
-        if (fs.existsSync(nodeModulesPath)) {
+        if (repoPathExists(rootPath, nodeModulesPath)) {
           for (const depName of Object.keys(allDeps).slice(0, 50)) {
             const depDir = path.join(nodeModulesPath, depName);
             const depPkgPath = path.join(depDir, 'package.json');
-            if (!fs.existsSync(depPkgPath)) continue;
+            if (!repoPathExists(rootPath, depPkgPath)) continue;
             try {
-              const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf-8'));
+              const depPkg = JSON.parse(readRepoFileStrict(rootPath, depPkgPath));
 
               // Check for postinstall scripts with network/eval calls
               const scripts = depPkg.scripts || {};
@@ -469,7 +469,7 @@ export class SupplyChainAudit extends BaseAgent {
     }
 
     // ── 6. npm token scope in .npmrc ──────────────────────────────────────────
-    if (fs.existsSync(npmrcPath)) {
+    if (repoPathExists(rootPath, npmrcPath)) {
       const content = this.readFile(npmrcPath) || '';
       // Detect auth tokens stored in .npmrc — a prerequisite for worm spread
       const tokenLines = content.split('\n').filter(l => /_authToken\s*=/.test(l));
@@ -492,7 +492,7 @@ export class SupplyChainAudit extends BaseAgent {
 
     // ── 7. Check Python requirements ──────────────────────────────────────────
     const reqPath = path.join(rootPath, 'requirements.txt');
-    if (fs.existsSync(reqPath)) {
+    if (repoPathExists(rootPath, reqPath)) {
       const content = this.readFile(reqPath) || '';
       const lines = content.split('\n');
       for (let i = 0; i < lines.length; i++) {
@@ -535,9 +535,9 @@ export class SupplyChainAudit extends BaseAgent {
     const iocSources = [];
 
     // npm packages
-    if (fs.existsSync(pkgPath)) {
+    if (repoPathExists(rootPath, pkgPath)) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const allDeps = {
           ...(pkg.dependencies || {}),
           ...(pkg.devDependencies || {}),
@@ -557,7 +557,7 @@ export class SupplyChainAudit extends BaseAgent {
     }
 
     // Python requirements.txt
-    if (fs.existsSync(path.join(rootPath, 'requirements.txt'))) {
+    if (repoPathExists(rootPath, path.join(rootPath, 'requirements.txt'))) {
       const lines = (this.readFile(path.join(rootPath, 'requirements.txt')) || '').split('\n');
       for (const line of lines) {
         const m = line.trim().match(/^([\w-]+)==([\d.]+)/);
@@ -586,9 +586,9 @@ export class SupplyChainAudit extends BaseAgent {
 
     // ── 9. Trojanized package behavioral signatures ───────────────────────────
     //    Patterns from Axios 1.8.2, LiteLLM 1.82.7, TeamPCP campaign (Mar 2026)
-    if (fs.existsSync(path.join(rootPath, 'node_modules'))) {
+    if (repoPathExists(rootPath, path.join(rootPath, 'node_modules'))) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const allDeps = {
           ...(pkg.dependencies || {}),
           ...(pkg.devDependencies || {}),
@@ -597,10 +597,10 @@ export class SupplyChainAudit extends BaseAgent {
         for (const depName of Object.keys(allDeps).slice(0, 80)) {
           const depDir = path.join(rootPath, 'node_modules', depName);
           const depPkgPath = path.join(depDir, 'package.json');
-          if (!fs.existsSync(depPkgPath)) continue;
+          if (!repoPathExists(rootPath, depPkgPath)) continue;
 
           try {
-            const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf-8'));
+            const depPkg = JSON.parse(readRepoFileStrict(rootPath, depPkgPath));
 
             // 9a. Hidden dependencies added by attacker
             //     Axios 1.8.2 injected a hidden malicious dep that wasn't in the legitimate version.
@@ -665,9 +665,9 @@ export class SupplyChainAudit extends BaseAgent {
             // 9c. Scan actual JS entry files for runtime exfiltration patterns
             const main = depPkg.main || 'index.js';
             const entryPath = path.join(depDir, main);
-            if (fs.existsSync(entryPath)) {
+            if (repoPathExists(rootPath, entryPath)) {
               try {
-                const entryContent = fs.readFileSync(entryPath, 'utf-8');
+                const entryContent = readRepoFileStrict(rootPath, entryPath);
                 if (entryContent.length < 500_000) {
                   // DNS-based exfiltration (encode data in subdomain)
                   if (/dns\.resolve|dns\.lookup/i.test(entryContent) &&
@@ -711,18 +711,18 @@ export class SupplyChainAudit extends BaseAgent {
     }
 
     // ── 10. Blockchain C2 indicators (CanisterWorm / ICP) ────────────────────
-    if (fs.existsSync(path.join(rootPath, 'node_modules'))) {
+    if (repoPathExists(rootPath, path.join(rootPath, 'node_modules'))) {
       try {
-        const pkg2 = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+        const pkg2 = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const allDeps2 = {
           ...(pkg2.dependencies || {}),
           ...(pkg2.devDependencies || {}),
         };
         for (const depName of Object.keys(allDeps2)) {
           const depPkgPath = path.join(rootPath, 'node_modules', depName, 'package.json');
-          if (!fs.existsSync(depPkgPath)) continue;
+          if (!repoPathExists(rootPath, depPkgPath)) continue;
           try {
-            const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf-8'));
+            const depPkg = JSON.parse(readRepoFileStrict(rootPath, depPkgPath));
             const depDeps = {
               ...(depPkg.dependencies || {}),
               ...(depPkg.devDependencies || {}),

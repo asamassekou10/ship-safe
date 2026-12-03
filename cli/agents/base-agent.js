@@ -20,7 +20,9 @@ import path from 'path';
 import { commentMask } from '../utils/source-context.js';
 import fg from '../utils/glob.js';
 import { SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE, loadGitignorePatterns } from '../utils/patterns.js';
-import { censusSymlinks, recordSkipped } from '../utils/fs-boundary.js';
+import {
+  censusSymlinks, recordSkipped, readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory,
+} from '../utils/fs-boundary.js';
 import { isDocumentationFile, markdownCodeLines } from '../utils/content-scope.js';
 import { emptyEvidence } from '../utils/evidence.js';
 
@@ -445,8 +447,9 @@ export class BaseAgent {
   _loadIgnorePatterns(rootPath) {
     const ignorePath = path.join(rootPath, '.ship-safeignore');
     try {
-      if (!fs.existsSync(ignorePath)) return [];
-      return fs.readFileSync(ignorePath, 'utf-8')
+      const text = readRepoFile(rootPath, ignorePath);
+      if (text === null) return [];
+      return text
         .split('\n')
         .map(l => l.trim())
         .filter(l => l && !l.startsWith('#'));
@@ -466,13 +469,44 @@ export class BaseAgent {
 
   /**
    * Read a file safely, returning null on failure.
+   *
+   * Never blocks and never reads anything but a regular file: a FIFO, socket
+   * or device (or a symlink to one) returns null instead of hanging the scan
+   * or reading /dev/zero forever. Paths from discovery are already regular
+   * files inside the root. A file at a fixed name inside the repository must
+   * go through `readRepoFile`, which also keeps the read inside the root.
+   * This method still follows a final symlink because agents also use it for
+   * the user's own configuration under their home directory.
    */
   readFile(filePath) {
-    try {
-      return fs.readFileSync(filePath, 'utf-8');
-    } catch {
-      return null;
-    }
+    const result = readRegularFile(filePath, { followFinal: true });
+    return result.error ? null : result.content;
+  }
+
+  /**
+   * Read a file at a fixed name inside the scanned repository. A symlink out
+   * of the root, a FIFO or a device is never opened; the skip is recorded in
+   * the skipped-coverage ledger so the report says what was not read.
+   */
+  readRepoFile(rootPath, filePath, opts) {
+    return readRepoFile(rootPath, filePath, opts);
+  }
+
+  /** Whether a fixed-name path inside the root is a readable regular file (recording it if not). */
+  isRepoFile(rootPath, filePath) {
+    return checkRepoPath(rootPath, filePath).ok;
+  }
+
+  /** Whether a fixed-name path is a directory whose real location is inside the root. */
+  isRepoDirectory(rootPath, dirPath) {
+    return isRepoDirectory(rootPath, dirPath);
+  }
+
+  /** Parse JSON from a fixed-name file inside the root, or null. */
+  readRepoJson(rootPath, filePath) {
+    const text = readRepoFile(rootPath, filePath);
+    if (text === null) return null;
+    try { return JSON.parse(text); } catch { return null; }
   }
 
   /**
