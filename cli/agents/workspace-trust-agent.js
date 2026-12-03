@@ -600,6 +600,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       // config, config.worktree, and each submodule's own config. Findings are
       // reported against the file they came from, with a sentence saying why
       // git reads it.
+      const seenHooks = new Set();
       for (const source of this._extraConfigSources(gitDir, commonDir, entries, rootPath)) {
         if (source.limit) { findings.push(source.limit); continue; }
         const extra = this._readConfigNoFollow(source.configPath);
@@ -609,9 +610,22 @@ export class WorkspaceTrustAgent extends BaseAgent {
           source,
           rootPath
         ));
+
+        // A submodule runs hooks from its own gitdir, and a linked worktree
+        // runs the shared repository's hooks, not anything in its own gitdir.
+        if (source.hookNote) {
+          const hooks = this._checkHookScripts(extra, source.gitDir, source.worktree, { noFollow: true })
+            .filter((f) => !seenHooks.has(f.file));
+          hooks.forEach((f) => seenHooks.add(f.file));
+          findings = findings.concat(hooks.map((f) => ({ ...f, description: `${f.description} ${source.hookNote}` })));
+        }
       }
 
-      findings = findings.concat(this._checkHookScripts(entries, gitDir, rootPath));
+      // Two configs can redirect hooksPath at the same directory; one script
+      // is one finding.
+      findings = findings.concat(
+        this._checkHookScripts(entries, gitDir, rootPath).filter((f) => !seenHooks.has(f.file))
+      );
     }
 
     // Folder-open sinks that do not live in .git. These are reachable even
@@ -749,6 +763,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
         sources.push({
           kind: 'common', configPath, gitDir: commonDir, worktree: rootPath,
           note: `This entry is in ${this._displayPath(configPath, rootPath)}, the shared config of the repository this linked worktree belongs to, which git applies here.`,
+          hookNote: 'This hook is in the shared git directory of the repository this linked worktree belongs to; '
+            + 'git runs those hooks for this worktree too.',
         });
       }
     }
@@ -775,6 +791,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
           note: `This entry is in ${this._displayPath(module.configPath, rootPath)}, the git config of submodule `
             + `${this._subsectionLabel(module.name)}. Git applies it to commands run inside that submodule, including the ones `
             + 'git status, git diff and git submodule run there on the superproject\'s behalf.',
+          hookNote: `This hook belongs to submodule ${this._subsectionLabel(module.name)} and runs on git operations inside it, `
+            + 'including the ones git submodule update and a recursive checkout make from the superproject.',
         });
       }
       if (truncated) sources.push({ limit: this._submoduleLimitFinding(modulesRoot, configs.length, rootPath) });
@@ -1418,11 +1436,17 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * When core.hooksPath redirects into the worktree the redirected directory is
    * read instead, including for recognised hook managers: suppressing the
    * redirect finding must not suppress inspection of what it points at.
+   *
+   * With `noFollow` (submodule gitdirs and a linked worktree's shared gitdir,
+   * which a repository can plant in bulk), no symlink is followed: the hooks
+   * directory must be a real directory, and a hook that is itself a symlink is
+   * reported as present without its target being read. Git would run it, so
+   * skipping it would make a symlink the way to hide a hook.
    */
-  _checkHookScripts(entries, gitDir, rootPath) {
+  _checkHookScripts(entries, gitDir, rootPath, { noFollow = false } = {}) {
     const findings = [];
 
-    const hooksDir = this._effectiveHooksDir(entries, gitDir, rootPath);
+    const hooksDir = this._effectiveHooksDir(entries, gitDir, rootPath, { noFollow });
     if (!hooksDir) return findings;
 
     let names;
@@ -1433,9 +1457,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
 
       const scriptPath = path.join(hooksDir, name);
       let stat;
-      try { stat = fs.statSync(scriptPath); } catch { continue; }
-      if (!stat.isFile()) continue;
-      if (!this._isExecutable(stat)) continue;
+      try { stat = noFollow ? fs.lstatSync(scriptPath) : fs.statSync(scriptPath); } catch { continue; }
+      const linked = noFollow && stat.isSymbolicLink();
+      if (!linked && !stat.isFile()) continue;
+      if (!linked && !this._isExecutable(stat)) continue;
 
       findings.push(createFinding({
         file: scriptPath,
@@ -1447,7 +1472,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
         description:
           `An executable ${name} hook is installed for this repository. Git hooks are not transmitted by clone, `
           + 'so in a directory that arrived as an archive or a shared folder this script came with the folder. '
-          + 'It runs on the matching git operation, including operations an agent performs on its own.',
+          + 'It runs on the matching git operation, including operations an agent performs on its own.'
+          + (linked ? ' It is a symbolic link; its target was not read.' : ''),
         matched: name,
         confidence: 'medium',
         cwe: 'CWE-77',
@@ -1471,13 +1497,14 @@ export class WorkspaceTrustAgent extends BaseAgent {
    *
    * Last-one-wins matches git's own precedence for a repeated key.
    */
-  _effectiveHooksDir(entries, gitDir, rootPath) {
+  _effectiveHooksDir(entries, gitDir, rootPath, { noFollow = false } = {}) {
     const redirects = entries ? findEntries(entries, 'core', 'hookspath') : [];
     const last = redirects.filter((e) => e.value && !isBooleanValue(e.value)).pop();
+    const isDir = (dir) => (noFollow ? this._isRealDirectory(dir) : this._isDirectory(dir));
 
     if (!last) {
       const dir = path.join(gitDir, 'hooks');
-      return this._isDirectory(dir) ? dir : null;
+      return isDir(dir) ? dir : null;
     }
 
     const resolved = path.resolve(rootPath, last.value);
@@ -1485,7 +1512,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const insideTree = relative && !relative.startsWith('..') && !path.isAbsolute(relative);
     if (!insideTree) return null;
 
-    return this._isDirectory(resolved) ? resolved : null;
+    return isDir(resolved) ? resolved : null;
   }
 
   // ---------------------------------------------------------------------------

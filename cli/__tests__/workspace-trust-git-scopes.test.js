@@ -354,3 +354,129 @@ describe('WorkspaceTrustAgent — submodule walk safety', () => {
     } finally { cleanup(dir); }
   });
 });
+
+// =============================================================================
+// Hook scripts outside the main hooks directory
+// =============================================================================
+
+describe('WorkspaceTrustAgent — submodule and linked-worktree hooks', () => {
+  const HOOK = '#!/bin/sh\nexit 0\n';
+
+  function hookAt(file, mode = 0o755) {
+    write(file, HOOK);
+    fs.chmodSync(file, mode);
+    return file;
+  }
+
+  it('flags an executable hook in a submodule gitdir and names the submodule', async () => {
+    const dir = tmp();
+    try {
+      write(path.join(dir, '.git', 'config'), PLAIN);
+      write(path.join(dir, '.git', 'modules', 'lib', 'config'), PLAIN);
+      const hook = hookAt(path.join(dir, '.git', 'modules', 'lib', 'hooks', 'post-checkout'));
+
+      const hits = (await scan(dir)).filter((x) => x.rule === 'WORKSPACE_GIT_HOOK_PRESENT');
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0].file, hook);
+      assert.match(hits[0].description, /submodule lib/);
+    } finally { cleanup(dir); }
+  });
+
+  it('flags a hook in a nested submodule gitdir', async () => {
+    const dir = tmp();
+    try {
+      write(path.join(dir, '.git', 'config'), PLAIN);
+      write(path.join(dir, '.git', 'modules', 'outer', 'config'), PLAIN);
+      write(path.join(dir, '.git', 'modules', 'outer', 'modules', 'inner', 'config'), PLAIN);
+      hookAt(path.join(dir, '.git', 'modules', 'outer', 'modules', 'inner', 'hooks', 'pre-commit'));
+
+      const [hit] = (await scan(dir)).filter((x) => x.rule === 'WORKSPACE_GIT_HOOK_PRESENT');
+      assert.ok(hit);
+      assert.match(hit.description, /outer > inner/);
+    } finally { cleanup(dir); }
+  });
+
+  it('ignores sample and non-executable hooks in a submodule gitdir', async () => {
+    const dir = tmp();
+    try {
+      write(path.join(dir, '.git', 'config'), PLAIN);
+      write(path.join(dir, '.git', 'modules', 'lib', 'config'), PLAIN);
+      const hooks = path.join(dir, '.git', 'modules', 'lib', 'hooks');
+      hookAt(path.join(hooks, 'pre-commit.sample'));
+      hookAt(path.join(hooks, 'README'), 0o644);
+      assert.deepEqual(await scan(dir), []);
+    } finally { cleanup(dir); }
+  });
+
+  it('reads the hooksPath a submodule config redirects to, and not the stale default dir', async () => {
+    const dir = tmp();
+    try {
+      write(path.join(dir, '.git', 'config'), PLAIN);
+      write(path.join(dir, '.git', 'modules', 'lib', 'config'), '[core]\n\tworktree = ../../../lib\n\thooksPath = .hooks\n');
+      const hook = hookAt(path.join(dir, 'lib', '.hooks', 'post-merge'));
+      hookAt(path.join(dir, '.git', 'modules', 'lib', 'hooks', 'pre-commit'));
+
+      const hits = (await scan(dir)).filter((x) => x.rule === 'WORKSPACE_GIT_HOOK_PRESENT');
+      assert.deepEqual(hits.map((h) => h.file), [hook]);
+    } finally { cleanup(dir); }
+  });
+
+  it('does not follow a symlinked submodule hooks directory', async (t) => {
+    const dir = tmp();
+    const outside = tmp();
+    try {
+      write(path.join(dir, '.git', 'config'), PLAIN);
+      write(path.join(dir, '.git', 'modules', 'lib', 'config'), PLAIN);
+      hookAt(path.join(outside, 'post-checkout'));
+      if (!trySymlink(outside, path.join(dir, '.git', 'modules', 'lib', 'hooks'), t)) return;
+      assert.deepEqual(await scan(dir), []);
+    } finally { cleanup(dir); cleanup(outside); }
+  });
+
+  it('reports a symlinked hook as present without reading its target', async (t) => {
+    const dir = tmp();
+    const outside = tmp();
+    try {
+      write(path.join(dir, '.git', 'config'), PLAIN);
+      write(path.join(dir, '.git', 'modules', 'lib', 'config'), PLAIN);
+      fs.mkdirSync(path.join(dir, '.git', 'modules', 'lib', 'hooks'), { recursive: true });
+      hookAt(path.join(outside, 'payload'));
+      const link = path.join(dir, '.git', 'modules', 'lib', 'hooks', 'post-checkout');
+      if (!trySymlink(path.join(outside, 'payload'), link, t)) return;
+
+      const [hit] = (await scan(dir)).filter((x) => x.rule === 'WORKSPACE_GIT_HOOK_PRESENT');
+      assert.ok(hit);
+      assert.equal(hit.file, link);
+      assert.match(hit.description, /symbolic link/);
+    } finally { cleanup(dir); cleanup(outside); }
+  });
+
+  it('flags a hook in the shared hooks dir of a linked worktree', async () => {
+    const main = tmp();
+    const wt = tmp();
+    try {
+      const wtGitDir = path.join(main, '.git', 'worktrees', 'feature');
+      write(path.join(main, '.git', 'config'), PLAIN);
+      write(path.join(wtGitDir, 'commondir'), '../..\n');
+      write(path.join(wt, '.git'), `gitdir: ${wtGitDir}\n`);
+      const hook = hookAt(path.join(main, '.git', 'hooks', 'post-checkout'));
+
+      const hits = (await scan(wt)).filter((x) => x.rule === 'WORKSPACE_GIT_HOOK_PRESENT');
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0].file, hook);
+      assert.match(hits[0].description, /linked worktree/);
+    } finally { cleanup(main); cleanup(wt); }
+  });
+
+  it('reports one finding when the main and a submodule config redirect to the same hooks dir', async () => {
+    const dir = tmp();
+    try {
+      write(path.join(dir, '.git', 'config'), '[core]\n\thooksPath = .githooks\n');
+      write(path.join(dir, '.git', 'modules', 'lib', 'config'), '[core]\n\thooksPath = .githooks\n');
+      hookAt(path.join(dir, '.githooks', 'pre-commit'));
+
+      const hits = (await scan(dir)).filter((x) => x.rule === 'WORKSPACE_GIT_HOOK_PRESENT');
+      assert.equal(hits.length, 1);
+    } finally { cleanup(dir); }
+  });
+});
