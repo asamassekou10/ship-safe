@@ -20,6 +20,7 @@ import path from 'path';
 import { commentMask } from '../utils/source-context.js';
 import fg from '../utils/glob.js';
 import { SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE, loadGitignorePatterns } from '../utils/patterns.js';
+import { censusSymlinks, recordSkipped } from '../utils/fs-boundary.js';
 import { isDocumentationFile, markdownCodeLines } from '../utils/content-scope.js';
 import { emptyEvidence } from '../utils/evidence.js';
 
@@ -402,6 +403,10 @@ export class BaseAgent {
       }
     }
 
+    // The glob wrapper never follows or returns symlinks. The census records
+    // the ones it passed over, so the report can say what was not read.
+    censusSymlinks(rootPath, { skipDirs: SKIP_DIRS });
+
     const allFiles = await fg(extraGlobs, {
       cwd: rootPath,
       absolute: true,
@@ -417,8 +422,16 @@ export class BaseAgent {
       if (SKIP_FILENAMES.has(basename)) return false;
       if (basename.endsWith('.min.js') || basename.endsWith('.min.css')) return false;
       try {
-        const stats = fs.statSync(file);
-        if (stats.size > MAX_FILE_SIZE) return false;
+        // lstat, not stat: a path that is not a regular file is never read.
+        const stats = fs.lstatSync(file);
+        if (!stats.isFile()) {
+          recordSkipped(rootPath, { path: file, reason: stats.isSymbolicLink() ? 'symlink-in-root' : 'special-file' });
+          return false;
+        }
+        if (stats.size > MAX_FILE_SIZE) {
+          recordSkipped(rootPath, { path: file, reason: 'too-large' });
+          return false;
+        }
       } catch {
         return false;
       }

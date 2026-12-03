@@ -12,6 +12,7 @@
 import fs from 'fs';
 import { normalizeFindingMetadata, postureFindings, projectFindings } from './base-agent.js';
 import path from 'path';
+import { writeFileNoFollow } from '../utils/fs-boundary.js';
 import { getComplianceSummary, getAgenticSummary, enrichAgenticRisk } from '../utils/compliance-map.js';
 
 // =============================================================================
@@ -293,10 +294,6 @@ export class ScoringEngine {
     const historyFile = path.join(historyDir, 'history.json');
 
     try {
-      if (!fs.existsSync(historyDir)) {
-        fs.mkdirSync(historyDir, { recursive: true });
-      }
-
       let history = [];
       if (fs.existsSync(historyFile)) {
         try {
@@ -324,7 +321,8 @@ export class ScoringEngine {
       // Keep last 100 entries
       if (history.length > 100) history = history.slice(-100);
 
-      fs.writeFileSync(historyFile, JSON.stringify(history, null, 2));
+      // The scanned folder controls .ship-safe/; never write through a link there.
+      writeFileNoFollow(historyFile, JSON.stringify(history, null, 2), { root: rootPath });
     } catch {
       // Don't fail if history save fails
     }

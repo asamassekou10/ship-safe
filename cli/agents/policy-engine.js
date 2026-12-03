@@ -13,6 +13,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { writeFileNoFollow } from '../utils/fs-boundary.js';
 
 const DEFAULT_POLICY = {
   minimumScore: 0,
@@ -141,7 +142,7 @@ export class PolicyEngine {
     };
 
     const policyPath = path.join(rootPath, '.ship-safe.policy.json');
-    fs.writeFileSync(policyPath, JSON.stringify(template, null, 2));
+    writeFileNoFollow(policyPath, JSON.stringify(template, null, 2), { root: rootPath });
     return policyPath;
   }
 }
