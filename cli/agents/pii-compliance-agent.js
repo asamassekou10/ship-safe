@@ -37,7 +37,7 @@ const PATTERNS = [
     // finding because the message says EMAIL — a log line reporting the
     // *absence* of an address, read as one being logged. And `dob` had no
     // boundary, so `console.log("adobe upload finished")` reported too.
-    regex: /console\.(?:log|info|warn|error|debug)\s*\((?:[\s\S]{0,100}[.\[{(,]\s*)?['"`]?(?:email|password|ssn|social_?security|credit_?card|phone_?number|date_?of_?birth|dob|passport|national_?id|driver_?license)\b/gi,
+    regex: /console\.(?:log|info|warn|error|debug)\s*\((?:[\s\S]{0,100}[.[{(,]\s*)?['"`]?(?:email|password|ssn|social_?security|credit_?card|phone_?number|date_?of_?birth|dob|passport|national_?id|driver_?license)\b/gi,
     severity: 'high',
     cwe: 'CWE-532',
     owasp: 'A09:2021',

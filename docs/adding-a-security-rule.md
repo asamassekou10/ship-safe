@@ -87,7 +87,10 @@ A rule that fires on healthy repositories is worse than no rule, because it teac
 | Rule | Benign form that must stay silent |
 |------|-----------------------------------|
 | `WORKSPACE_GIT_FSMONITOR_EXEC` | `core.fsmonitor = true`, which selects git's built-in daemon |
-| `WORKSPACE_GIT_FILTER_PROCESS` | Git LFS `clean` / `smudge` / `process` commands |
+| `WORKSPACE_GIT_FILTER_PROCESS` | Git LFS `clean` / `smudge` / `process` commands, and git-crypt by absolute path |
+| `WORKSPACE_GIT_EXEC_KEY` | toolchain commands such as `core.pager = delta`, `diff.external = difft`, `core.sshCommand = ssh -i ~/.ssh/key`, `core.editor = code --wait`, `credential.helper = osxkeychain` (see `KNOWN_COMMANDS`) |
+| `WORKSPACE_GIT_INCLUDE` | none: presence is the finding, because the included file is never read. An include outside the folder is `low` |
+| `WORKSPACE_GIT_LAZY_FETCH` | a plain `git clone --filter=blob:none`; `diff.submodule = log`; `diff.submodule = diff` with no submodules |
 | `WORKSPACE_GIT_HOOKS_PATH` | husky and lefthook, which redirect hooks by design |
 | `WORKSPACE_GIT_HOOK_PRESENT` | git's shipped `*.sample` hooks |
 | `WORKSPACE_TASK_AUTORUN` | any task without `runOptions.runOn: folderOpen` |
@@ -108,6 +111,7 @@ Two of these rules carry a severity split rather than a fixed level, and both sp
 
 - `WORKSPACE_TASK_AUTORUN` is high when the task reveals a terminal panel and critical when `presentation.reveal` is `silent`. A visible panel is a real chance to notice and close the window.
 - `WORKSPACE_DEVCONTAINER_INIT` is high for `initializeCommand`, which runs on the host before the container exists, and medium for every other lifecycle hook, which runs inside it.
+- `WORKSPACE_GIT_EXEC_KEY` is medium for an unrecognised command on a key git runs from operations an agent performs itself (diff, log, fetch, merge, gc), and low for keys that need a terminal or a human step (pagers, editors). It goes up one level only when the command itself shows an escalation signal: it runs a file inside the folder, invokes a shell or inline interpreter code, uses command substitution, chains commands, or reaches the network. Recognised toolchain commands are not reported at all.
 
 ## What to Avoid
 
