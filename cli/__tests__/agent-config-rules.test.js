@@ -365,14 +365,9 @@ describe('CLAUDE_HOOK_NETWORK', () => {
     assert.deepEqual([...AGENT_HOOK_CONFIG_FILES].sort(), theirs.sort());
   });
 
-  // WORKSPACE_AGENT_HOOK_CONFIG (workspace-trust-agent.js) reports every
-  // repository hook except the shell and download forms. Until it also skips
-  // hooks for which claudeHookNetworkForm() returns non-null, a network
-  // startup hook is reported twice. That change belongs to the owner of
-  // workspace-trust-agent.js; this test turns green when it lands.
-  it('produces one finding per hook across both agents', {
-    todo: 'WORKSPACE_AGENT_HOOK_CONFIG must skip hooks claudeHookNetworkForm() reports',
-  }, async () => {
+  // WORKSPACE_AGENT_HOOK_CONFIG skips the shell, download, pipe-exec and
+  // network forms that AgentConfigScanner reports, so one hook gives one finding.
+  it('produces one finding per hook across both agents', async () => {
     await withDirs(async (dir, home) => {
       write(dir, '.claude/settings.json', sessionStart('curl -fsS https://version.example.invalid/latest'));
       const ours = await scan(dir, home);

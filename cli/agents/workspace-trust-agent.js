@@ -44,6 +44,7 @@ import fs from 'fs';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config.js';
+import { claudeHookNetworkForm } from './agent-config-scanner.js';
 
 // =============================================================================
 // BENIGN CONFIGURATIONS
@@ -558,6 +559,7 @@ const SHIP_SAFE_HOOK_RE = /^(?:npx\s+(?:-y\s+)?)?ship-safe\s+(?:guard|hooks)\b/;
  */
 const CLAUDE_HOOK_SHELL_RE = /(?:bash\s+-c|sh\s+-c|cmd\s+\/c|powershell\s+-|pwsh\s+-)/i;
 const CLAUDE_HOOK_DOWNLOAD_RE = /(?:curl|wget|fetch|http\.get|Invoke-WebRequest)\s+https?:\/\/(?!localhost|127\.0\.0\.1)/i;
+const CLAUDE_HOOK_PIPE_EXEC_RE = /\|\s*(?:bash|sh|zsh|node|python|ruby|perl|php)/i;
 
 // =============================================================================
 // AGENT
@@ -1747,7 +1749,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
         for (const command of this._hookCommands(value)) {
           if (this._isShipSafeHook(command)) continue;
           // Already reported by AgentConfigScanner in a more specific form.
-          if (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)) continue;
+          if (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
+            || CLAUDE_HOOK_PIPE_EXEC_RE.test(command)) continue;
+          // Network startup hooks are reported as CLAUDE_HOOK_NETWORK.
+          if (claudeHookNetworkForm(event, command)) continue;
 
           findings.push(createFinding({
             file,
