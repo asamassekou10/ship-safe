@@ -1,6 +1,8 @@
 # Custom Agent Plugins
 
-Ship Safe can load project-local security agents without publishing a package. Drop a file in `.ship-safe/agents/` and it runs alongside the built-in agents on every scan.
+Ship Safe can load project-local security agents without publishing a package. Drop a file in `.ship-safe/agents/` and run with `--allow-plugins`, and it runs alongside the built-in agents.
+
+Plugins are code from the folder being scanned, so they never load by default (since 11.1). Ship Safe is routinely pointed at repositories nobody has reviewed yet; loading `.ship-safe/agents/` automatically meant any repository could run code on the machine scanning it. Opt in with `--allow-plugins` on `audit`, `red-team`, `watch` and `investigate`, or set `SHIP_SAFE_ALLOW_PLUGINS=1` for your own projects. Nothing inside the scanned folder can turn this on. When plugins are present but not loaded, `audit` says so on stderr.
 
 Use a plugin for a check that only makes sense for your codebase or company, such as an internal API convention or an in-house secret format. For a check general enough to help every Ship Safe user, contribute it upstream instead — see [Add an Agent](./adding-an-agent.md).
 
@@ -63,7 +65,7 @@ That writes a template to `.ship-safe/agents/no-console-token.js` with the requi
 
 ## How Ship Safe Loads It
 
-`cli/utils/plugin-loader.js` scans `.ship-safe/agents/*.js` on startup. Each file must have a default export that is a class extending `BaseAgent` and implementing `async analyze(context)`. Files that fail validation are skipped with a warning; they do not stop the rest of the scan.
+When plugins are allowed, `cli/utils/plugin-loader.js` scans `.ship-safe/agents/*.js` on startup. Each file must have a default export that is a class extending `BaseAgent` and implementing `async analyze(context)`. Files that fail validation are skipped with a warning; they do not stop the rest of the scan.
 
 Loaded plugins register on the same orchestrator as the built-in agents and receive the same `context` object: `rootPath`, `files`, `recon`, and `options`.
 
@@ -71,10 +73,10 @@ Loaded plugins register on the same orchestrator as the built-in agents and rece
 
 ```bash
 npx ship-safe plugins list
-npx ship-safe audit .
+npx ship-safe audit . --allow-plugins
 ```
 
-`plugins list` confirms Ship Safe sees your file before you run a full scan. `audit` (or `scan`) runs it for real; findings from a plugin appear in the normal report, labeled with the agent name you set in the constructor.
+`plugins list` confirms Ship Safe sees your file before you run a full scan. `audit --allow-plugins` runs it for real; findings from a plugin appear in the normal report, labeled with the agent name you set in the constructor.
 
 ## Safety Guidance
 

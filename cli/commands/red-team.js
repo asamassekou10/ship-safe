@@ -96,7 +96,7 @@ export async function redTeamCommand(targetPath = '.', options = {}) {
       console.log();
     }
 
-    const orchestrator = await buildOrchestratorAsync(absolutePath, { quiet: true });
+    const orchestrator = await buildOrchestratorAsync(absolutePath, { quiet: true, allowPlugins: options.allowPlugins === true });
     if (options.gptRed) {
       orchestrator.register(createGPTRedAgent());
     }

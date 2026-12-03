@@ -48,6 +48,9 @@ import { SecretsVerifier } from '../utils/secrets-verifier.js';
 import { applyInlineAnnotations } from './autofix.js';
 import { hasEvidence, summarizeEvidence } from '../utils/evidence.js';
 import { STDOUT_WRITE_TIMEOUT_MS, writeStdout } from '../utils/stdout.js';
+import { describeSkipReason, resetBoundaryState, skippedCoverage, summarizeSkipped } from '../utils/fs-boundary.js';
+import { redactLocalPaths } from '../utils/path-redaction.js';
+import { listPluginFiles } from '../utils/plugin-loader.js';
 
 const PACKAGE_VERSION = JSON.parse(
   fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
@@ -110,6 +113,7 @@ export async function auditCommand(targetPath = '.', options = {}) {
   if (!machineOutput) {
     printBanner();
   }
+  resetBoundaryState(absolutePath);
 
   // ── Cache Layer ──────────────────────────────────────────────────────────
   const useCache = options.cache !== false;
@@ -205,7 +209,15 @@ export async function auditCommand(targetPath = '.', options = {}) {
   }
 
   // ── Phase 2: Agent Scan ───────────────────────────────────────────────────
-  const orchestrator = await buildOrchestratorAsync(absolutePath, { quiet: true });
+  // Plugins are code from the scanned folder. They load only when the person
+  // running the scan asked for it; the folder cannot opt itself in.
+  const orchestrator = await buildOrchestratorAsync(absolutePath, { quiet: true, allowPlugins: options.allowPlugins === true });
+  if (options.allowPlugins !== true && !options._agenticInner) {
+    const pluginCount = listPluginFiles(absolutePath).length;
+    if (pluginCount > 0) {
+      console.error(chalk.yellow(`  ${pluginCount} custom agent plugin(s) in .ship-safe/agents/ were not loaded. Plugins are code from the scanned folder; pass --allow-plugins if you wrote or reviewed them.`));
+    }
+  }
 
   // --hermes-only: filter to llm + supply-chain category agents only
   if (options.hermesOnly && orchestrator.agents) {
@@ -773,6 +785,17 @@ function printReport(scoreResult, findings, depVulns, recon, plan, rootPath, fil
   console.log(chalk.cyan('  ' + '═'.repeat(56)));
   console.log();
 
+  // ── Skipped coverage ────────────────────────────────────────────────────
+  const coverage = skippedCoverage(rootPath);
+  const skippedLine = summarizeSkipped(coverage);
+  if (skippedLine) {
+    console.log(chalk.gray(`  ${skippedLine}`));
+    for (const entry of coverage.entries.filter(e => e.reason === 'symlink-outside-root').slice(0, 5)) {
+      console.log(chalk.yellow(`    ${entry.path} -> ${entry.link} (${describeSkipReason(entry.reason)})`));
+    }
+    console.log();
+  }
+
   // ── Category Breakdown ────────────────────────────────────────────────────
   console.log(chalk.white.bold('  Category Breakdown'));
   console.log(chalk.gray('  ' + '─'.repeat(56)));
@@ -913,6 +936,9 @@ async function outputJSON(scoreResult, findings, depVulns, recon, agentResults, 
     remediationPlan,
     recon,
     agents: agentResults,
+    // Paths the scan deliberately did not read, so a clean result is not
+    // mistaken for full coverage.
+    skippedCoverage: redactLocalPaths(skippedCoverage(rootPath), rootPath),
   };
   if (scoreResult.compliance) output.compliance = scoreResult.compliance;
   if (suppressions) output.suppressions = suppressions;
