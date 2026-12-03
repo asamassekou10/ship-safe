@@ -12,9 +12,9 @@ needs a false-positive story before it is considered finished.
 
 ---
 
-## Now — 11.1, repository-borne execution
+## Just shipped — 11.1.0, repository-borne execution
 
-Release candidate, targeting about 18 December. A scanner that reads hostile
+A scanner that reads hostile
 repositories has to be one that a hostile repository cannot drive, so 11.1
 closes the ways a scanned folder could run code or hide findings during a
 scan: repository plugins are opt-in, dependency audits run in an isolated
@@ -43,7 +43,7 @@ incident. Full detail in the [changelog](CHANGELOG.md).
 
 ---
 
-## Just shipped — 11.0.0, Untrusted Inputs
+## Before that — 11.0.0, Untrusted Inputs
 
 This major release raises the runtime floor to Node.js 22.13+ on the 22.x line
 or Node.js 24+, and improves evidence quality across the scanner: versioned

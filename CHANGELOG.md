@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [11.1.0] - Unreleased
+## [11.1.0] - 2026-12-03
 
 ### Security
 These fix scanner behaviour in 11.0.0 and earlier that let a scanned
