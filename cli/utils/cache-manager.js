@@ -7,6 +7,12 @@
  *
  * Cache location: .ship-safe/context.json
  *
+ * The cache can make a scan reuse an earlier (possibly empty) finding set, and
+ * it lives in a folder the scanned repository controls. It is therefore
+ * authenticated with a per-user HMAC (see state-auth.js); a cache that does
+ * not verify, is future-dated, or was written for another root is ignored and
+ * rebuilt. The same applies to each entry of the LLM classification cache.
+ *
  * USAGE:
  *   import { CacheManager } from './cache-manager.js';
  *   const cache = new CacheManager(rootPath);
@@ -17,7 +23,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import { writeFileNoFollow } from './fs-boundary.js';
+import { writeFileNoFollow, readStateFile } from './fs-boundary.js';
+import { signState, verifyState, isPlausibleTimestamp } from './state-auth.js';
 import { redactMatched } from './finding-redaction.js';
 import crypto from 'crypto';
 import { readFileSync } from 'fs';
@@ -48,13 +55,23 @@ export class CacheManager {
    */
   load() {
     try {
-      if (!fs.existsSync(this.cachePath)) return null;
+      // Never through a symlink, never a FIFO or device.
+      const raw = readStateFile(this.rootPath, this.cachePath);
+      if (raw === null) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
 
-      const raw = fs.readFileSync(this.cachePath, 'utf-8');
-      const cache = JSON.parse(raw);
+      // Only a cache this user wrote for this root is trusted. An unsigned
+      // cache (an older version, or one committed to the repository) is
+      // rebuilt, never reused.
+      const { auth, ...cache } = parsed;
+      if (!auth || !verifyState('context', this.rootPath, cache, auth.mac)) return null;
 
       // Version mismatch — patterns may have changed
       if (cache.version !== PACKAGE_VERSION) return null;
+
+      // A timestamp in the future would keep a cache alive past its TTL.
+      if (!isPlausibleTimestamp(cache.generatedAt)) return null;
 
       // TTL expired
       const age = Date.now() - new Date(cache.generatedAt).getTime();
@@ -235,8 +252,13 @@ export class CacheManager {
         },
       };
 
+      // Authenticate it so a later run can tell it from one the repository
+      // supplied. Without a key the cache is written unsigned and not reused.
+      const tag = signState('context', this.rootPath, cache);
+      const stored = tag ? { ...cache, auth: { v: 1, alg: 'HMAC-SHA256', mac: tag } } : cache;
+
       // Never through a symlink: the scanned folder controls .ship-safe/.
-      writeFileNoFollow(this.cachePath, JSON.stringify(cache, null, 2), { root: this.rootPath });
+      writeFileNoFollow(this.cachePath, JSON.stringify(stored, null, 2), { root: this.rootPath });
     } catch {
       // Silent failure — caching should never break a scan
     }
@@ -277,11 +299,19 @@ export class CacheManager {
   loadLLMClassifications() {
     const LLM_CACHE_TTL = 7 * 24 * 60 * 60 * 1000; // 7 days
     try {
-      if (!fs.existsSync(this.llmCachePath)) return {};
-      const raw = JSON.parse(fs.readFileSync(this.llmCachePath, 'utf-8'));
+      const text = readStateFile(this.rootPath, this.llmCachePath);
+      if (text === null) return {};
+      const raw = JSON.parse(text);
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
       const now = Date.now();
       const valid = {};
-      for (const [key, entry] of Object.entries(raw)) {
+      for (const [key, stored] of Object.entries(raw)) {
+        if (!stored || typeof stored !== 'object') continue;
+        // Each entry is authenticated: a classification the repository
+        // supplied ("FALSE_POSITIVE") must not label a real finding.
+        const { mac, ...entry } = stored;
+        if (!verifyState('llm-cache', this.rootPath, { key, entry }, mac)) continue;
+        if (!isPlausibleTimestamp(entry.cachedAt, now)) continue;
         if (now - new Date(entry.cachedAt).getTime() < LLM_CACHE_TTL) {
           valid[key] = entry;
         }
@@ -298,7 +328,11 @@ export class CacheManager {
   saveLLMClassifications(classifications) {
     try {
       const existing = this.loadLLMClassifications();
-      const merged = { ...existing, ...classifications };
+      const merged = {};
+      for (const [key, entry] of Object.entries({ ...existing, ...classifications })) {
+        const mac = signState('llm-cache', this.rootPath, { key, entry });
+        merged[key] = mac ? { ...entry, mac } : entry;
+      }
       writeFileNoFollow(this.llmCachePath, JSON.stringify(merged, null, 2), { root: this.rootPath });
     } catch {
       // Silent

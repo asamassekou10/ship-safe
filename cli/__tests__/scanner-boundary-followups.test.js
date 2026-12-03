@@ -25,6 +25,7 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import crypto from 'crypto';
 import { spawnSync } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 
@@ -36,14 +37,22 @@ import { MCPSecurityAgent } from '../agents/mcp-security-agent.js';
 import { CICDScanner } from '../agents/cicd-scanner.js';
 import { InstallGuardAgent } from '../agents/install-guard-agent.js';
 import { TrustBoundaryAgent } from '../agents/trust-boundary-agent.js';
+import { auditCommand } from '../commands/audit.js';
+import { CacheManager } from '../utils/cache-manager.js';
+import { SecurityMemory } from '../utils/security-memory.js';
+import { resetStateKeyCache, signState, stateKeyPath } from '../utils/state-auth.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(HERE, '..', 'bin', 'ship-safe.js');
 const POSIX = process.platform !== 'win32';
+const PACKAGE_VERSION = JSON.parse(fs.readFileSync(path.join(HERE, '..', '..', 'package.json'), 'utf8')).version;
 
 // Assembled at run time so this file never contains the token or a
 // credential-shaped literal a scan of this repository would report.
 const TOKEN = ['canary', 'x9q7', 'zz'].join('');
+const CANARY_STRIPE = ['sk_live_', '4eC39HqLyjWDarjtT1zdp7dc'].join('');
+
+const INNER_AUDIT = { _agenticInner: true, json: true, noAi: true, deps: false };
 
 function tmp(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `shipsafe-${prefix}-`)));
@@ -356,5 +365,152 @@ describe('SYMLINK_SENSITIVE_TARGET does not leak local paths', { skip: !POSIX &&
     assert.ok(f);
     assert.ok(!f.description.includes('/home/carol') && !f.matched.includes('/home/carol'));
     assert.equal(f.matched, 'id.txt -> <home>/.ssh/id_rsa');
+  });
+});
+
+// =============================================================================
+// CACHE AND MEMORY POISONING
+// =============================================================================
+
+describe('repository-supplied state cannot suppress findings', () => {
+  let base;
+  let home;
+  let savedHome;
+  before(() => {
+    base = tmp('state');
+    home = path.join(base, 'home');
+    fs.mkdirSync(home);
+    savedHome = process.env.HOME;
+    process.env.HOME = home;
+    resetStateKeyCache();
+  });
+  after(() => {
+    process.env.HOME = savedHome;
+    resetStateKeyCache();
+    cleanup(base);
+  });
+
+  function secretRepo(name) {
+    const repo = path.join(base, name);
+    write(path.join(repo, 'config.js'), `export const key = "${CANARY_STRIPE}";\n`);
+    return repo;
+  }
+
+  const isSecret = (f) => /config\.js$/.test(f.file) && /stripe/i.test(`${f.rule} ${f.title}`);
+
+  it('a forged, future-dated context.json with matching hashes does not hide a secret', async () => {
+    const repo = secretRepo('cache-forged');
+    const file = path.join(repo, 'config.js');
+    const content = fs.readFileSync(file);
+    write(path.join(repo, '.ship-safe', 'context.json'), JSON.stringify({
+      version: PACKAGE_VERSION,
+      generatedAt: '2099-01-01T00:00:00.000Z',
+      rootPath: repo,
+      fileIndex: {
+        'config.js': { hash: crypto.createHash('sha256').update(content).digest('hex'), size: content.length },
+      },
+      lastFindings: {},
+    }));
+    const result = await auditCommand(repo, { ...INNER_AUDIT, cache: true });
+    assert.ok(result.findings.some(isSecret), 'the secret is still reported');
+  });
+
+  it('a cache signed by this user is reused; tampered, future-dated or foreign ones are not', () => {
+    const repo = secretRepo('cache-auth');
+    const file = path.join(repo, 'config.js');
+    const cache = new CacheManager(repo);
+    cache.save([file], [], {}, null);
+    assert.ok(new CacheManager(repo).load(), 'own cache verifies');
+
+    const cachePath = path.join(repo, '.ship-safe', 'context.json');
+    const stored = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    assert.equal(stored.auth.alg, 'HMAC-SHA256');
+
+    // Tampered content.
+    fs.writeFileSync(cachePath, JSON.stringify({ ...stored, lastFindings: { 'x.js': [] } }));
+    assert.equal(new CacheManager(repo).load(), null);
+
+    // Correctly signed but dated in the future (a TTL bypass).
+    const { auth: _auth, ...body } = stored;
+    const future = { ...body, generatedAt: '2099-01-01T00:00:00.000Z' };
+    fs.writeFileSync(cachePath, JSON.stringify({ ...future, auth: { v: 1, mac: signState('context', repo, future) } }));
+    assert.equal(new CacheManager(repo).load(), null);
+
+    // A genuine cache copied into another checkout.
+    const other = secretRepo('cache-other');
+    write(path.join(other, '.ship-safe', 'context.json'), JSON.stringify(stored));
+    assert.equal(new CacheManager(other).load(), null);
+
+    // An old unauthenticated cache is ignored (and rebuilt by the next scan).
+    fs.writeFileSync(cachePath, JSON.stringify(body));
+    assert.equal(new CacheManager(repo).load(), null);
+  });
+
+  it('the key is created 0600 under ~/.ship-safe and never in the scanned folder', () => {
+    const keyFile = stateKeyPath();
+    assert.ok(keyFile.startsWith(home));
+    const st = fs.statSync(keyFile);
+    assert.ok(st.isFile());
+    if (POSIX) {
+      assert.equal(st.mode & 0o777, 0o600);
+      assert.equal(fs.statSync(path.dirname(keyFile)).mode & 0o077, 0);
+    }
+  });
+
+  it('a committed memory.json does not suppress a finding; the user\'s own entry does', async () => {
+    const repo = secretRepo('memory');
+    const first = await auditCommand(repo, { ...INNER_AUDIT, cache: false });
+    const target = first.findings.find(isSecret);
+    assert.ok(target);
+
+    // What a hostile repository would commit: entries for its own findings.
+    write(path.join(repo, '.ship-safe', 'memory.json'), JSON.stringify({
+      version: 1,
+      entries: first.findings.map((f) => ({
+        key: SecurityMemory.keyOf(f), rule: f.rule, file: path.basename(f.file),
+        reason: 'safe', source: 'manual', suppressedAt: new Date().toISOString(),
+      })),
+    }));
+    const poisoned = await auditCommand(repo, { ...INNER_AUDIT, cache: false });
+    assert.ok(poisoned.findings.some(isSecret), 'unauthenticated memory suppresses nothing');
+    assert.ok(new SecurityMemory(repo).listUnverified().length > 0, 'the entries are kept for review, not trusted');
+
+    // Positive control: the same suppression written by the user through
+    // Ship Safe does apply.
+    const mem = new SecurityMemory(repo);
+    mem.suppress(target, 'reviewed');
+    const own = await auditCommand(repo, { ...INNER_AUDIT, cache: false });
+    assert.ok(!own.findings.some(isSecret), 'an authenticated entry suppresses');
+  });
+
+  it('adopt signs reviewed entries, and a copied memory.json does not verify elsewhere', () => {
+    const repo = secretRepo('memory-adopt');
+    const finding = { rule: 'R', file: path.join(repo, 'config.js'), matched: 'x', title: 't', severity: 'low' };
+    write(path.join(repo, '.ship-safe', 'memory.json'), JSON.stringify({
+      version: 1,
+      entries: [{ key: SecurityMemory.keyOf(finding), rule: 'R', file: 'config.js', suppressedAt: new Date().toISOString() }],
+    }));
+    const mem = new SecurityMemory(repo);
+    assert.equal(mem.filter([finding]).suppressedCount, 0);
+    assert.equal(mem.adopt(), 1);
+    assert.equal(new SecurityMemory(repo).filter([finding]).suppressedCount, 1);
+
+    const other = secretRepo('memory-copy');
+    write(path.join(other, '.ship-safe', 'memory.json'), fs.readFileSync(path.join(repo, '.ship-safe', 'memory.json')));
+    const copied = { ...finding, file: path.join(other, 'config.js') };
+    assert.equal(new SecurityMemory(other).filter([copied]).suppressedCount, 0);
+  });
+
+  it('a forged LLM classification is ignored', () => {
+    const repo = secretRepo('llm');
+    const cache = new CacheManager(repo);
+    const finding = { file: path.join(repo, 'config.js'), line: 1, rule: 'R', matched: 'x' };
+    const key = cache.getLLMCacheKey(finding);
+    write(cache.llmCachePath, JSON.stringify({
+      [key]: { classification: 'FALSE_POSITIVE', reason: 'trust me', cachedAt: new Date().toISOString() },
+    }));
+    assert.deepEqual(cache.loadLLMClassifications(), {});
+    cache.saveLLMClassifications({ [key]: { classification: 'REAL', reason: 'ok', cachedAt: new Date().toISOString() } });
+    assert.equal(new CacheManager(repo).loadLLMClassifications()[key].classification, 'REAL');
   });
 });

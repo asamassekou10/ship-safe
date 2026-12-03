@@ -669,11 +669,15 @@ program
 Subcommands:
   list           Show all suppressed findings in memory (default)
   forget <key>   Remove a specific entry by key
+  adopt          Re-activate unverified entries after reviewing them
   clear          Wipe all memory entries
 
 How it works:
   When --deep analysis confirms a finding is a false positive, it is added to
   .ship-safe/memory.json and suppressed automatically on all future scans.
+  Entries are signed with a per-user key in ~/.ship-safe/state-key; entries
+  committed to the repository or written by older versions suppress nothing
+  until adopted.
 `)
   .argument('[args...]')
   .action((subcommand, args, options) => memoryCommand(subcommand, args, options));
