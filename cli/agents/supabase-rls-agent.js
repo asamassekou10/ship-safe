@@ -334,8 +334,13 @@ export class SupabaseRLSAgent extends BaseAgent {
         let reason;
         if (writes.length) {
           severity = 'high';
-          // A public sign-up or contact form legitimately inserts as anon.
-          if (writes.length === 1 && writes[0] === 'INSERT') confidence = 'medium';
+          // A public sign-up, waitlist or contact form legitimately inserts as
+          // anon, and an insert-only policy exposes no existing rows. An open
+          // insert on storage.objects is different: anyone can upload files.
+          if (writes.length === 1 && writes[0] === 'INSERT') {
+            confidence = 'medium';
+            if (t.schema !== 'storage') severity = 'medium';
+          }
           reason = `lets anonymous callers ${writes.join(', ')}${open.includes('SELECT') ? ' and read' : ''} any row with no condition`;
         } else if (t.created && pii.length) {
           severity = 'high';

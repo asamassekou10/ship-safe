@@ -322,7 +322,7 @@ describe('SUPABASE_PERMISSIVE_ANON_POLICY', () => {
     assert.equal(rule(f, 'SUPABASE_PERMISSIVE_ANON_POLICY').length, 0);
   });
 
-  it('is high for ALL, INSERT, UPDATE and DELETE with a true condition', async () => {
+  it('is high for ALL, UPDATE and DELETE and medium for INSERT-only with a true condition', async () => {
     const f = await scan({
       [M(NEW)]: base([
         `create policy p_all on public.items for all using (true) with check (true);`,
@@ -333,8 +333,10 @@ describe('SUPABASE_PERMISSIVE_ANON_POLICY', () => {
     });
     const r = rule(f, 'SUPABASE_PERMISSIVE_ANON_POLICY');
     assert.equal(r.length, 4);
-    assert.ok(r.every((x) => x.severity === 'high'));
-    assert.equal(r.find((x) => /p_ins/.test(x.title)).confidence, 'medium', 'a public form may legitimately insert');
+    assert.ok(r.filter((x) => !/p_ins/.test(x.title)).every((x) => x.severity === 'high'));
+    const ins = r.find((x) => /p_ins/.test(x.title));
+    assert.equal(ins.severity, 'medium', 'a public form may legitimately insert');
+    assert.equal(ins.confidence, 'medium');
     assert.equal(r.find((x) => /p_all/.test(x.title)).confidence, 'high');
   });
 
