@@ -16,10 +16,10 @@
  * Maps to: OWASP Agentic AI ASI02 (Tool Misuse), ASI03 (Privilege Abuse)
  */
 
-import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { BaseAgent, createFinding, languageOf } from './base-agent.js';
+import { assessMcpConfig } from '../utils/mcp-server-versions.js';
 
 // =============================================================================
 // MCP SECURITY PATTERNS
@@ -1071,6 +1071,7 @@ export class MCPSecurityAgent extends BaseAgent {
       findings = findings.concat(this._checkAutoLaunchOnTrust(file, rootPath));
       findings = findings.concat(this._checkEnvSecretPassthrough(file, rootPath));
       findings = findings.concat(this._checkAllowlistBypass(file, rootPath));
+      findings = findings.concat(this._checkKnownVulnServers(file, rootPath));
     }
 
     // ── 5. Detect shadow MCP configs (not in version control) ───────────
@@ -1823,6 +1824,99 @@ export class MCPSecurityAgent extends BaseAgent {
   }
 
   /**
+   * Flag reference MCP servers launched at a version a published advisory
+   * covers (MCP_SERVER_KNOWN_VULN).
+   *
+   * Only a version resolved from an exact pin or the project's lockfile can
+   * make this fire as affected. An unpinned `npx pkg` / `uvx pkg` / `@latest`
+   * reports as unresolved at low severity, because the registry decides what
+   * runs and that is most likely the newest, patched release. A resolved
+   * version outside every advisory reports nothing. See
+   * cli/utils/mcp-server-versions.js for the version schemes.
+   */
+  _checkKnownVulnServers(filePath, rootPath) {
+    const content = this.readFile(filePath);
+    if (!content) return [];
+    let config;
+    try { config = JSON.parse(content); } catch { return []; }
+
+    // The directory the client launches servers from, which is where a
+    // lockfile governs an unpinned npx. Claude Desktop's config is not tied to
+    // a project, so a lockfile beside it says nothing about what runs.
+    const rel = path.relative(rootPath, filePath).replace(/\\/g, '/');
+    const base = path.basename(filePath);
+    let projectDir = null;
+    if (base === '.mcp.json' || base === 'mcp.json') {
+      projectDir = rel.endsWith('.cursor/mcp.json') || rel.endsWith('.vscode/mcp.json')
+        ? path.dirname(path.dirname(filePath))
+        : path.dirname(filePath);
+    }
+
+    const lines = content.split('\n');
+    const lineOf = (serverName) => {
+      const needle = JSON.stringify(serverName);
+      const index = lines.findIndex((l) => l.includes(`${needle}:`) || l.includes(`${needle} :`));
+      return index === -1 ? 1 : index + 1;
+    };
+
+    const findings = [];
+    for (const result of assessMcpConfig(config, { projectDir })) {
+      const line = lineOf(result.server);
+
+      if (result.state === 'reachable') {
+        if (this.isSuppressed(lines[line - 1] ?? '', result.severity)) continue;
+        const ids = result.advisories.map((a) => a.ghsa);
+        const shown = ids.slice(0, 4).join(', ') + (ids.length > 4 ? ` and ${ids.length - 4} more` : '');
+        const from = result.versionSource === 'lockfile' ? ` (resolved from ${result.lockfile})` : '';
+        const finding = createFinding({
+          file: filePath, line, column: 0,
+          severity: result.severity,
+          category: this.category,
+          rule: 'MCP_SERVER_KNOWN_VULN',
+          title: `MCP: Server "${result.server}" runs ${result.package} ${result.version}, which has published advisories`,
+          description: `${result.package} ${result.version}${from} is covered by ${ids.length} GitHub Security Advisor${ids.length === 1 ? 'y' : 'ies'}: ${shown}.`,
+          matched: result.invocation.slice(0, 160),
+          confidence: result.versionSource === 'pin' ? 'high' : 'medium',
+          cwe: 'CWE-1395',
+          owasp: 'A06:2021',
+          fix: `Pin ${result.package} to ${result.patchedIn} or later${result.versionSource === 'lockfile' ? ` and update ${result.lockfile}` : ''}.`,
+          reachability: 'reachable',
+        });
+        findings.push(Object.assign(finding, {
+          resolvedVersion: result.version,
+          versionSource: result.versionSource,
+          advisories: result.advisories,
+        }));
+        continue;
+      }
+
+      if (result.state === 'unresolved') {
+        if (this.isSuppressed(lines[line - 1] ?? '', 'low')) continue;
+        const finding = createFinding({
+          file: filePath, line, column: 0,
+          severity: 'low',
+          category: this.category,
+          rule: 'MCP_SERVER_KNOWN_VULN',
+          title: `MCP: Server "${result.server}" runs ${result.package} at an unresolved version`,
+          description: `${result.reason} ${result.package} has ${result.knownAdvisories} published advisories, fixed by ${result.patchedIn}, and Ship Safe could not check this server against them. This is not a report that it is vulnerable.`,
+          matched: result.invocation.slice(0, 160),
+          confidence: 'low',
+          cwe: 'CWE-1395',
+          owasp: 'A06:2021',
+          fix: `Pin an exact version, ${result.patchedIn} or later, so the server that runs is the one you reviewed.`,
+          reachability: 'unresolved',
+        });
+        findings.push(Object.assign(finding, {
+          resolvedVersion: result.version,
+          versionSource: result.versionSource,
+        }));
+      }
+    }
+
+    return findings;
+  }
+
+  /**
    * Detect possible typosquatted MCP server names in config.
    */
   _checkMcpTyposquatting(filePath) {
@@ -1929,8 +2023,10 @@ export class MCPSecurityAgent extends BaseAgent {
 
     for (const configPath of homeConfigs) {
       try {
-        if (fs.existsSync(configPath)) {
-          const content = fs.readFileSync(configPath, 'utf-8');
+        // The user's own file: a dotfile link is followed, but a FIFO or
+        // device is never opened (readFile is non-blocking, regular only).
+        const content = this.readFile(configPath);
+        if (content !== null) {
           const config = JSON.parse(content);
           const servers = config.mcpServers || config.servers || {};
           const serverCount = Object.keys(servers).length;

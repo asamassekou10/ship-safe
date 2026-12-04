@@ -87,12 +87,20 @@ A rule that fires on healthy repositories is worse than no rule, because it teac
 | Rule | Benign form that must stay silent |
 |------|-----------------------------------|
 | `WORKSPACE_GIT_FSMONITOR_EXEC` | `core.fsmonitor = true`, which selects git's built-in daemon |
-| `WORKSPACE_GIT_FILTER_PROCESS` | Git LFS `clean` / `smudge` / `process` commands |
+| `WORKSPACE_GIT_FILTER_PROCESS` | Git LFS `clean` / `smudge` / `process` commands, and git-crypt by absolute path |
+| `WORKSPACE_GIT_EXEC_KEY` | toolchain commands such as `core.pager = delta`, `diff.external = difft`, `core.sshCommand = ssh -i ~/.ssh/key`, `core.editor = code --wait`, `credential.helper = osxkeychain` (see `KNOWN_COMMANDS`) |
+| `WORKSPACE_GIT_INCLUDE` | none: presence is the finding, because the included file is never read. An include outside the folder is `low` |
+| `WORKSPACE_GIT_LAZY_FETCH` | a plain `git clone --filter=blob:none`; `diff.submodule = log`; `diff.submodule = diff` with no submodules |
 | `WORKSPACE_GIT_HOOKS_PATH` | husky and lefthook, which redirect hooks by design |
 | `WORKSPACE_GIT_HOOK_PRESENT` | git's shipped `*.sample` hooks |
 | `WORKSPACE_TASK_AUTORUN` | any task without `runOptions.runOn: folderOpen` |
 | `WORKSPACE_ENVRC_EXEC` | variable assignments and direnv stdlib helpers such as `layout node` |
 | `WORKSPACE_AGENT_HOOK_CONFIG` | Ship Safe's own `ship-safe guard` hook, and forms `CLAUDE_HOOK_*` already reports |
+| `CLAUDE_HOOK_NETWORK` | network calls in `PreToolUse`/`PostToolUse` and other non-startup hooks, and in your own user-scope hooks |
+| `AGENT_BASE_URL_OVERRIDE` | the providers' own hosts, loopback proxies, unexpanded `${VAR}` placeholders, and gateways listed in `trustedBaseUrls` |
+| `AGENT_INSTRUCTION_ESCALATION` | documentation that mentions `claude -p` or `--yolo`, negated instructions, code blocks nobody is told to run, and every code block under `docs/` |
+| `AGENT_CONFIG_NAME_SPOOF` | `settings.json.` outside an agent directory, and ordinary suffixes such as `settings.json.bak` |
+| `AGENT_CONFIG_MCP_AUTO_ENABLE` / `AGENT_CONFIG_TOOL_PATH_OVERRIDE` | the developer's own untracked `.claude/settings.local.json` |
 
 Exempt by the specific evidence, not by the label. The filter exemption matches the LFS command, not the filter named `lfs`, so a hostile entry cannot claim the name and inherit the exemption. The husky exemption requires an installed marker file, not just a `.husky` directory. The Ship Safe hook exemption matches the invocation, so a repository cannot opt itself out by writing the scanner's name into a comment.
 
@@ -102,12 +110,27 @@ Exempt by the specific evidence, not by the label. The filter exemption matches 
 
 When a rule overlaps an existing one, decide which owns the overlap and make the other silent there. Do it with an explicit check that names the other rule, so the next person can find both ends of the arrangement.
 
+The hook arrangement has three parts. `CLAUDE_HOOK_SHELL_CMD`, `CLAUDE_HOOK_DOWNLOAD` and `CLAUDE_HOOK_PIPE_EXEC` own the shell, download and pipe forms. `CLAUDE_HOOK_NETWORK` owns the remaining network forms on startup events (`SessionStart`, `Setup`, `UserPromptSubmit`) and stays silent where those three fire; `claudeHookNetworkForm()` in `agent-config-scanner.js` is the single definition of what it claims. `WORKSPACE_AGENT_HOOK_CONFIG` covers everything else, skipping the forms the `CLAUDE_HOOK_*` rules report in the files listed in `AGENT_HOOK_CONFIG_FILES`. A test keeps that file list identical in both agents.
+
+### Allowlists a repository cannot use on itself
+
+`trustedBaseUrls` silences `AGENT_BASE_URL_OVERRIDE` for known model gateways. It is an array of strings, read from `~/.ship-safe/config.json` (user scope) and from the repository's `.ship-safe.json` (project scope):
+
+```json
+{ "trustedBaseUrls": ["https://llm-gateway.corp.example", "litellm.internal.example", "*.gw.corp.example"] }
+```
+
+A URL entry matches its scheme, host and port, and any path below its own path on a segment boundary. A bare host or `*.` wildcard matches https only. `cli/utils/base-url-trust.js` holds the loader and matcher; any rule that reads the key should use them.
+
+The two scopes are deliberately unequal. The repository that commits a redirect is the same repository that would write `.ship-safe.json`, so a project-scope entry lowers the finding to `info` and only a user-scope entry removes it.
+
 ### Severity should track what the victim can notice or reach
 
 Two of these rules carry a severity split rather than a fixed level, and both splits are about blast radius rather than about how clever the attack is:
 
 - `WORKSPACE_TASK_AUTORUN` is high when the task reveals a terminal panel and critical when `presentation.reveal` is `silent`. A visible panel is a real chance to notice and close the window.
 - `WORKSPACE_DEVCONTAINER_INIT` is high for `initializeCommand`, which runs on the host before the container exists, and medium for every other lifecycle hook, which runs inside it.
+- `WORKSPACE_GIT_EXEC_KEY` is medium for an unrecognised command on a key git runs from operations an agent performs itself (diff, log, fetch, merge, gc), and low for keys that need a terminal or a human step (pagers, editors). It goes up one level only when the command itself shows an escalation signal: it runs a file inside the folder, invokes a shell or inline interpreter code, uses command substitution, chains commands, or reaches the network. Recognised toolchain commands are not reported at all.
 
 ## What to Avoid
 

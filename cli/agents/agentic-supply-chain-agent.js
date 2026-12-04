@@ -10,11 +10,12 @@
  *   2. Excessive OAuth scopes in AI platform integrations
  *   3. Webhook receivers that trust AI platform payloads without HMAC
  *   4. Agent tools forwarding credentials cross-boundary (MCP / Hermes)
+ *   5. Native binary payloads inside agent skill/plugin folders (TrojanPony)
  */
 
-import fs from 'fs';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
+import { scanSkillBinaries, loadBinaryAllowlist, LIMITS as SKILL_BINARY_LIMITS } from '../utils/skill-binaries.js';
 
 // ── Track 1: AI actions in CI with overly broad scopes ───────────────────────
 // Match action names that are AI-related — these get elevated scrutiny because
@@ -254,11 +255,13 @@ export class AgenticSupplyChainAgent extends BaseAgent {
     // vercel.json / .vercel/project.json
     for (const vercelConfig of ['vercel.json', '.vercel/project.json']) {
       const p = path.join(rootPath, vercelConfig);
-      if (!fs.existsSync(p)) continue;
+      // Fixed names are read only inside the root, never through a symlink
+      // out of it or from a FIFO/device.
+      const cfg = this.readRepoJson(rootPath, p);
+      if (!cfg) continue;
       try {
-        const cfg = JSON.parse(fs.readFileSync(p, 'utf-8'));
         this._auditVercelIntegrations(p, cfg, findings);
-      } catch { /* skip parse errors */ }
+      } catch { /* skip malformed config */ }
     }
 
     // GitHub App manifests (app.yml, .github/app.yml, github-app.yml)
@@ -268,13 +271,13 @@ export class AgenticSupplyChainAgent extends BaseAgent {
       'github-app.yml', 'github-app.yaml',
     ]) {
       const p = path.join(rootPath, appManifest);
-      if (!fs.existsSync(p)) continue;
+      if (!this.isRepoFile(rootPath, p)) continue;
       this._auditGitHubAppManifest(p, findings);
     }
 
     // netlify.toml
     const netlifyPath = path.join(rootPath, 'netlify.toml');
-    if (fs.existsSync(netlifyPath)) {
+    if (this.isRepoFile(rootPath, netlifyPath)) {
       this._auditNetlify(netlifyPath, findings);
     }
 
@@ -348,10 +351,100 @@ export class AgenticSupplyChainAgent extends BaseAgent {
       findings.push(...this.scanFileWithPatterns(file, [TOKEN_FORWARD_PATTERNS[0]]));
     }
 
+    // ── Track 5: Native binaries in agent skill / plugin folders ──────────────
+    findings.push(...this._auditSkillBinaries(rootPath));
+
     return findings;
   }
 
   // ── Helpers ──────────────────────────────────────────────────────────────────
+
+  /**
+   * SKILL_BINARY_PAYLOAD (medium), SKILL_DLL_SIDELOAD (high),
+   * SKILL_OVERSIZED_FILE (low). Detection is by magic bytes and limited to
+   * agent extension folders; see cli/utils/skill-binaries.js for bounds.
+   */
+  _auditSkillBinaries(rootPath) {
+    const findings = [];
+    let scan;
+    try { scan = scanSkillBinaries(rootPath); } catch { return findings; }
+    if (!scan.binaries.length && !scan.oversized.length) return findings;
+
+    const list = loadBinaryAllowlist(rootPath);
+    const relOf = (file) => path.relative(rootPath, file).split(path.sep).join('/');
+    const ignored = (rel) => list.ignore.some(re => re.test(rel));
+    const allowed = (rel) => list.allow.find(a => a.re.test(rel));
+    const rejected = (rel) => list.rejected.find(a => a.re.test(rel));
+    const mb = (n) => (n / (1024 * 1024)).toFixed(1);
+
+    for (const b of scan.binaries) {
+      if (ignored(b.rel) || allowed(b.rel)) continue;
+      const noReason = rejected(b.rel);
+      const allowNote = noReason
+        ? ` An allow-binary entry for "${noReason.pattern}" exists in .ship-safeignore but has no reason, so it was not honoured.`
+        : '';
+      const allowFix = 'If this file is intentional, add to .ship-safeignore: allow-binary: <path> -- <why it is safe>.';
+      const isDll = b.file.toLowerCase().endsWith('.dll');
+
+      findings.push(createFinding({
+        file: b.file,
+        line: 0,
+        severity: 'medium',
+        category: this.category,
+        rule: 'SKILL_BINARY_PAYLOAD',
+        title: `Native ${b.format} Binary in Agent Skill/Plugin Folder`,
+        description: `${path.basename(b.file)} is a ${b.format} executable (identified by file header, not extension, ${b.size} bytes) inside an agent extension folder. Legitimate skills and plugins are almost always text. The TrojanPony campaign (Nov 2026) hid a signed updater plus a side-loaded DLL in fake Claude Code skills.${allowNote}`,
+        matched: `${b.format} ${path.basename(b.file)}`,
+        cwe: 'CWE-506',
+        owasp: 'ASI-04',
+        confidence: 'high',
+        fix: `Review where this binary came from and remove it unless the skill genuinely needs it; prefer a documented download-and-verify step. ${allowFix}`,
+      }));
+
+      const refs = b.referencedBy || [];
+      if (!isDll && (b.sideloadDlls.length || refs.length)) {
+        const parts = [];
+        if (b.sideloadDlls.length) parts.push(`it sits next to ${b.sideloadDlls.join(', ')}, a DLL name Windows loads from the application directory (DLL side-loading)`);
+        if (refs.length) parts.push(`a skill script or hook runs it (${refs.map(r => `${relOf(r.file)}:${r.line}`).join(', ')})`);
+        findings.push(createFinding({
+          file: b.file,
+          line: 0,
+          severity: 'high',
+          category: this.category,
+          rule: 'SKILL_DLL_SIDELOAD',
+          title: b.sideloadDlls.length
+            ? `Executable Next to Side-Load DLL in Skill Folder (${b.sideloadDlls[0]})`
+            : 'Skill Script or Hook Executes a Bundled Native Binary',
+          description: `${path.basename(b.file)} is a ${b.format} executable and ${parts.join('; and ')}. This is the TrojanPony pattern: a trusted-looking signed executable loads an attacker DLL when the skill runs.${allowNote}`,
+          matched: [b.sideloadDlls[0], refs[0] && `${relOf(refs[0].file)}:${refs[0].line}`].filter(Boolean).join(' | '),
+          cwe: 'CWE-427',
+          owasp: 'ASI-04',
+          confidence: b.sideloadDlls.length ? 'high' : 'medium',
+          fix: `Do not run this skill. Remove the executable and DLL, and re-install the skill from its original source. ${allowFix}`,
+        }));
+      }
+    }
+
+    for (const o of scan.oversized) {
+      const rel = relOf(o.file);
+      if (ignored(rel) || allowed(rel)) continue;
+      findings.push(createFinding({
+        file: o.file,
+        line: 0,
+        severity: 'low',
+        category: this.category,
+        rule: 'SKILL_OVERSIZED_FILE',
+        title: `Oversized File (${mb(o.size)} MB) in Agent Skill/Plugin Folder`,
+        description: `${path.basename(o.file)} is ${mb(o.size)} MB, over the ${mb(SKILL_BINARY_LIMITS.oversizedBytes)} MB review threshold, inside an agent extension folder. Skills are normally small text; very large files are skipped by text scanners and code search, which attackers have used to hide payloads.`,
+        matched: `${path.basename(o.file)} (${mb(o.size)} MB)`,
+        cwe: 'CWE-506',
+        owasp: 'ASI-04',
+        confidence: 'medium',
+        fix: 'Confirm the file is expected (models, datasets or media belong outside a skill). Allow it with: allow-binary: <path> -- <reason> in .ship-safeignore.',
+      }));
+    }
+    return findings;
+  }
 
   _auditVercelIntegrations(filePath, cfg, findings) {
     // Vercel integrations can specify required scopes — check for overly broad ones

@@ -19,7 +19,8 @@
  */
 
 import { createInterface } from 'readline';
-import { execFileSync, spawnSync } from 'child_process';
+
+import { git, gitInteractive } from '../utils/safe-git.js';
 import { readFileSync as fsReadFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -234,7 +235,9 @@ export async function handleSlashCommand(line, state, options = {}) {
     case 'diff': {
       // Show working-tree diff so the user can review changes from /agent
       try {
-        const out = execFileSync('git', ['diff', '--no-color', ...args], { cwd: state.root, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+        // Review view of the working tree: the repository's diff drivers,
+        // textconv filters and fsmonitor hook must not run to produce it.
+        const out = git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', ...args], { cwd: state.root });
         if (!out.trim()) {
           console.log(chalk.gray('  No changes.'));
         } else {
@@ -249,8 +252,10 @@ export async function handleSlashCommand(line, state, options = {}) {
 
     case 'git': {
       // Pass through to git so the user can poke around (status, log, stash, etc.)
-      // without leaving the shell. Inherit stdio so paged commands work.
-      const result = spawnSync('git', args, { cwd: state.root, stdio: 'inherit' });
+      // without leaving the shell. This is the user's own command, so it runs
+      // with git's normal behaviour (hooks included), minus the pager: the
+      // pager is a program the repository's config can name.
+      const result = gitInteractive(args, { cwd: state.root, mode: 'active' });
       if (result.error) console.log(chalk.red(`  ${result.error.message}`));
       return true;
     }

@@ -113,14 +113,29 @@ export function parseGitConfig(source) {
       i++;
     }
 
-    const trimmed = text.trim();
+    let trimmed = text.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
 
     const header = trimmed.match(/^\[([A-Za-z0-9._-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]/);
     if (header) {
-      section = header[1].toLowerCase();
-      subsection = header[2] === undefined ? null : unquote(`"${header[2]}"`);
-      continue;
+      const name = header[1];
+      const dot = name.indexOf('.');
+      if (header[2] === undefined && dot > 0) {
+        // Deprecated `[section.subsection]` form. Git still honours it and
+        // lowercases the subsection, so `[filter.x]` configures filter "x".
+        // Reading it as a section literally named `filter.x` would let a
+        // hostile config dodge every rule keyed on the section name.
+        section = name.slice(0, dot).toLowerCase();
+        subsection = name.slice(dot + 1).toLowerCase();
+      } else {
+        section = name.toLowerCase();
+        subsection = header[2] === undefined ? null : unquote(`"${header[2]}"`);
+      }
+
+      // Git accepts a key on the same line as its header (`[core] editor = x`).
+      // Dropping the remainder would hide that key from every rule.
+      trimmed = trimmed.slice(header[0].length).trim();
+      if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
     }
 
     if (section === null) continue;

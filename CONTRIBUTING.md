@@ -81,7 +81,7 @@ Have an idea? Open an issue with:
    ```bash
    npm install
    npm test
-   node cli/bin/ship-safe.js scan . --no-ai
+   node cli/bin/ship-safe.js audit . --no-ai
    ```
 4. **Update documentation** if needed
 5. **Open a PR** with a clear description
@@ -101,7 +101,7 @@ Before opening a PR, please confirm:
 
 - [ ] The change is scoped to one problem
 - [ ] `npm test` passes
-- [ ] `node cli/bin/ship-safe.js scan . --no-ai` runs
+- [ ] `node cli/bin/ship-safe.js audit . --no-ai` runs
 - [ ] New detector behavior has a test or fixture when practical
 - [ ] Documentation changed if the user-facing behavior changed
 - [ ] No real secrets, tokens, customer data, or private repo URLs were added

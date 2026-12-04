@@ -139,11 +139,12 @@ export function buildOrchestrator() {
 }
 
 /**
- * Async build — loads built-in agents + any plugins from .ship-safe/agents/.
- * Preferred over buildOrchestrator() when rootPath is available.
+ * Async build — loads built-in agents, plus plugins from .ship-safe/agents/
+ * when the caller passes allowPlugins (or SHIP_SAFE_ALLOW_PLUGINS=1 is set).
+ * Plugins are code from the scanned folder, so they never load by default.
  *
  * @param {string} rootPath — project root (for plugin discovery)
- * @param {object} options  — { verbose, quiet }
+ * @param {object} options  — { verbose, quiet, allowPlugins }
  */
 export async function buildOrchestratorAsync(rootPath, options = {}) {
   const orchestrator = new OrchestratorClass();

@@ -34,7 +34,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { createInterface } from 'readline';
-import { execSync, execFileSync } from 'child_process';
+import { git } from '../utils/safe-git.js';
 import chalk from 'chalk';
 import ora from 'ora';
 import pkg from 'write-file-atomic';
@@ -402,7 +402,7 @@ function updateEnvExample(rootPath, envVars) {
 
 function checkPublicRepo(rootPath) {
   try {
-    const remotes = execSync('git remote -v', { cwd: rootPath, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'] }); // ship-safe-ignore
+    const remotes = git(['remote', '-v'], { cwd: rootPath, timeout: 10_000 });
     if (remotes.includes('github.com') || remotes.includes('gitlab.com')) {
       // We can't easily check visibility without an API call, so warn if it looks like a hosted repo
       console.log();
@@ -420,7 +420,7 @@ function checkPublicRepo(rootPath) {
 function stageFiles(files, rootPath) {
   if (files.length === 0) return;
   try {
-    execFileSync('git', ['add', ...files], { cwd: rootPath, stdio: 'inherit' }); // ship-safe-ignore
+    git(['add', '--', ...files], { cwd: rootPath, mode: 'active', stdio: ['ignore', 'inherit', 'inherit'] });
     output.success(`Staged ${files.length} file(s) with git add`);
   } catch {
     output.warning('Could not stage files — run git add manually.');

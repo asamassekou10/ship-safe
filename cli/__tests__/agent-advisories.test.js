@@ -20,11 +20,14 @@ import path from 'path';
 import {
   loadAdvisoryTable,
   resolveReachability,
+  resolveAgentAdvisories,
   detectAgentVersion,
   compareVersions,
+  currentPlatform,
   isAffected,
   tableAgeDays,
 } from '../utils/agent-advisories.js';
+import { comparatorFor } from '../utils/mcp-server-versions.js';
 
 /** A table with one entry, for tests that should not depend on the real one. */
 const TABLE = {
@@ -100,6 +103,27 @@ describe('isAffected', () => {
     assert.equal(isAffected('nightly-build', { lt: '1.44.0' }), null);
     assert.equal(isAffected(null, { lt: '1.0.0' }), null);
   });
+
+  it('reads a list of ranges as any-of, the way an advisory states one range per release line', () => {
+    const ranges = [{ gte: '1.0.0', lt: '2.0.1' }, { exact: ['0.9.0'] }];
+    assert.equal(isAffected('1.5.0', ranges), true);
+    assert.equal(isAffected('0.9.0', ranges), true);
+    assert.equal(isAffected('2.0.1', ranges), false);
+    assert.equal(isAffected('0.8.0', ranges), false);
+  });
+
+  it('withholds "not affected" when any range in a list could not be evaluated', () => {
+    const picky = (a, b) => (a === '3.0.0' && b === '9.9.9' ? null : compareVersions(a, b));
+    assert.equal(isAffected('3.0.0', [{ lt: '2.0.0' }, { lt: '9.9.9' }], picky), null);
+    assert.equal(isAffected('1.0.0', [{ lt: '2.0.0' }, { lt: '9.9.9' }], picky), true,
+      'a definite hit still counts');
+    assert.equal(isAffected('1.0.0', []), null, 'an empty list assessed nothing');
+  });
+
+  it('uses the comparator it is given', () => {
+    const reversed = (a, b) => -compareVersions(a, b);
+    assert.equal(isAffected('3.0.0', { lt: '2.0.0' }, reversed), true);
+  });
 });
 
 // =============================================================================
@@ -167,6 +191,69 @@ describe('resolveReachability', () => {
     assert.equal(r.state, 'configured',
       'a table that failed to load must not behave like one that cleared the finding');
   });
+
+  it('treats an entry outside its documented platforms as not covering the install', () => {
+    const table = { ...TABLE, entries: [{ ...TABLE.entries[0], platforms: ['win32', 'wsl'] }] };
+    const onMac = resolveReachability('WORKSPACE_GIT_FSMONITOR_EXEC', {
+      table, detect: detector({ demo: '1.9.0' }), platform: 'darwin',
+    });
+    assert.equal(onMac.state, 'configured');
+    assert.deepEqual(onMac.installed[0].outsidePlatforms, ['win32', 'wsl']);
+
+    const onWsl = resolveReachability('WORKSPACE_GIT_FSMONITOR_EXEC', {
+      table, detect: detector({ demo: '1.9.0' }), platform: 'wsl',
+    });
+    assert.equal(onWsl.state, 'reachable');
+  });
+});
+
+describe('currentPlatform', () => {
+  it('reports WSL separately from native Linux', () => {
+    assert.equal(currentPlatform({ platform: 'linux', release: '5.15.153.1-microsoft-standard-WSL2', env: {} }), 'wsl');
+    assert.equal(currentPlatform({ platform: 'linux', release: '6.8.0-45-generic', env: { WSL_DISTRO_NAME: 'Ubuntu' } }), 'wsl');
+    assert.equal(currentPlatform({ platform: 'linux', release: '6.8.0-45-generic', env: {} }), 'linux');
+    assert.equal(currentPlatform({ platform: 'win32', release: '10.0.26100', env: {} }), 'win32');
+  });
+});
+
+describe('resolveAgentAdvisories', () => {
+  const table = {
+    ...TABLE,
+    entries: [
+      ...TABLE.entries,
+      {
+        id: 'demo-windows', agent: 'demo-win', displayName: 'Demo Win', binaries: ['demowin'],
+        sinks: [], exposure: 'demo', platforms: ['win32', 'wsl'],
+        affected: { gte: '1.0.0', lte: '1.5.0' }, patchedIn: '1.5.1', cve: null,
+        source: 'https://example.invalid/writeup', recordedAt: '2026-12-03',
+      },
+    ],
+  };
+
+  it('resolves an entry that names no sink, which resolveReachability never consults', () => {
+    const [entry] = resolveAgentAdvisories({ table, ids: ['demo-windows'], detect: detector({ demowin: '1.2.0' }), platform: 'win32' });
+    assert.equal(entry.state, 'reachable');
+  });
+
+  it('keeps an undetected agent unresolved rather than clear', () => {
+    const [entry] = resolveAgentAdvisories({ table, ids: ['demo-windows'], detect: () => null, platform: 'win32' });
+    assert.equal(entry.state, 'unresolved');
+  });
+
+  it('keeps an unreadable version unresolved', () => {
+    const [entry] = resolveAgentAdvisories({ table, ids: ['demo-windows'], detect: detector({ demowin: 'dev' }), platform: 'win32' });
+    assert.equal(entry.state, 'unresolved');
+  });
+
+  it('says a patched or off-platform install is outside the entry, not safe', () => {
+    const [patched] = resolveAgentAdvisories({ table, ids: ['demo-windows'], detect: detector({ demowin: '1.5.1' }), platform: 'win32' });
+    assert.equal(patched.state, 'configured');
+    assert.match(patched.reason, /not the same as safe/);
+
+    const [mac] = resolveAgentAdvisories({ table, ids: ['demo-windows'], detect: detector({ demowin: '1.2.0' }), platform: 'darwin' });
+    assert.equal(mac.state, 'configured');
+    assert.match(mac.reason, /platforms/);
+  });
 });
 
 // =============================================================================
@@ -233,9 +320,76 @@ describe('the shipped advisory table', () => {
       assert.ok(entry.source, `${entry.id} must cite where the claim came from`);
       assert.match(entry.source, /^https:\/\//, `${entry.id} source must be a URL`);
       assert.match(entry.recordedAt, /^\d{4}-\d{2}-\d{2}$/, `${entry.id} must record when`);
-      assert.ok(entry.sinks?.length, `${entry.id} must name the sinks it covers`);
+      assert.ok(Array.isArray(entry.sinks), `${entry.id} must list the sinks it covers, even if none`);
+      if (entry.sinks.length === 0) {
+        // An entry whose precondition is not a repository file names the
+        // exposure instead, and promotes no trust finding.
+        assert.ok(entry.exposure, `${entry.id} names no sink, so it must name its exposure`);
+      }
       assert.ok(entry.binaries?.length, `${entry.id} must name how to detect it`);
       assert.ok(entry.affected, `${entry.id} must state which versions are affected`);
+      assert.equal(typeof entry.affected, 'object', `${entry.id} affected must be structured, never a range string`);
+    }
+  });
+
+  it('only names platforms the resolver can report', () => {
+    for (const entry of table.entries) {
+      for (const platform of entry.platforms ?? []) {
+        assert.ok(['win32', 'wsl', 'linux', 'darwin'].includes(platform), `${entry.id} names unknown platform ${platform}`);
+      }
+    }
+  });
+
+  it('records the opencode and Docker Sandboxes entries from their primary sources', () => {
+    const opencode = table.entries.find((e) => e.id === 'opencode-mcp-oauth-open');
+    assert.ok(opencode);
+    assert.deepEqual(opencode.affected, { gte: '1.0.137', lte: '1.18.32' });
+    assert.equal(opencode.patchedIn, '1.18.33');
+    assert.equal(opencode.cve, null, 'Anomaly published no CVE; do not invent one');
+    assert.deepEqual(opencode.platforms, ['win32', 'wsl']);
+    assert.match(opencode.source, /^https:\/\/www\.pillar\.security\//);
+
+    const sbx = table.entries.find((e) => e.id === 'docker-sandboxes-kit-credential-redirect');
+    assert.ok(sbx);
+    assert.deepEqual(sbx.binaries, ['sbx']);
+    assert.deepEqual(sbx.affected, { gte: '0.43.0', lt: '0.55.0' });
+    assert.equal(sbx.cve, 'CVE-2026-136998');
+    assert.equal(sbx.ghsa, 'GHSA-h7m7-wfj3-cprf');
+    assert.equal(sbx.source, 'https://nvd.nist.gov/vuln/detail/CVE-2026-136998');
+  });
+
+  it('does not carry the unconfirmed LM Studio CVE', () => {
+    const text = JSON.stringify(table);
+    assert.ok(!text.includes('CVE-2026-133995'), 'no NVD, MITRE or GHSA record existed on 2026-12-03');
+  });
+
+  it('cites a GitHub Security Advisory for every MCP server row', () => {
+    const packages = new Set((table.mcpServerPackages ?? []).map((p) => p.package));
+    assert.ok(table.mcpServerAdvisories.length > 0);
+    const ids = new Set();
+    for (const row of table.mcpServerAdvisories) {
+      assert.ok(!ids.has(row.id), `${row.id} is duplicated`);
+      ids.add(row.id);
+      assert.ok(packages.has(row.package), `${row.id} names a package with no version scheme`);
+      assert.match(row.ghsa, /^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/);
+      assert.ok(row.source.endsWith(row.ghsa), `${row.id} must link its own advisory`);
+      assert.match(row.source, /^https:\/\/github\.com\/(?:modelcontextprotocol\/servers\/security\/)?advisories\//);
+      assert.match(row.recordedAt, /^\d{4}-\d{2}-\d{2}$/);
+      assert.ok(['low', 'medium', 'high', 'critical'].includes(row.severity));
+      assert.ok(Array.isArray(row.affected) && row.affected.length > 0, `${row.id} affected must be a list of structured ranges`);
+      for (const range of row.affected) {
+        assert.equal(typeof range, 'object');
+        for (const key of Object.keys(range)) assert.ok(['lt', 'lte', 'gt', 'gte', 'exact'].includes(key), `${row.id}: ${key}`);
+      }
+    }
+  });
+
+  it('does not let any MCP server row cover its own patched version', () => {
+    const schemes = new Map(table.mcpServerPackages.map((p) => [p.package, comparatorFor(p.versionScheme)]));
+    for (const row of table.mcpServerAdvisories) {
+      const compare = schemes.get(row.package);
+      assert.ok(compare, `${row.package} has a known scheme`);
+      assert.equal(isAffected(row.patchedIn, row.affected, compare), false, `${row.id} covers ${row.patchedIn}`);
     }
   });
 

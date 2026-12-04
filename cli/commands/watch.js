@@ -14,6 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import chalk from 'chalk';
 import { execFileSync } from 'child_process';
+import { childToolEnv, git } from '../utils/safe-git.js';
 import { findingFingerprint, fingerprintMarker, extractFingerprint } from '../utils/finding-fingerprint.js';
 import { SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, SECRET_PATTERNS, SECURITY_PATTERNS } from '../utils/patterns.js';
 import { isHighEntropyMatch, getConfidence } from '../utils/entropy.js';
@@ -472,7 +473,7 @@ async function watchDeep(absolutePath, options = {}) {
     console.log(chalk.gray(`  [${timestamp}] ${files.length} file(s) changed — deep scanning...`));
 
     try {
-      const orchestrator = await buildOrchestratorAsync(absolutePath, { quiet: true });
+      const orchestrator = await buildOrchestratorAsync(absolutePath, { quiet: true, allowPlugins: options.allowPlugins === true });
       const context = {
         rootPath: absolutePath,
         files,
@@ -650,7 +651,7 @@ export async function postPRComments(findings, rootPath, source = 'watch') {
   let prNumber;
   try {
     const prJson = execFileSync('gh', ['pr', 'view', '--json', 'number'], {
-      cwd: rootPath, encoding: 'utf-8', stdio: 'pipe',
+      cwd: rootPath, encoding: 'utf-8', stdio: 'pipe', env: childToolEnv(),
     });
     prNumber = JSON.parse(prJson).number;
   } catch {
@@ -660,8 +661,8 @@ export async function postPRComments(findings, rootPath, source = 'watch') {
   // Get current commit SHA
   let sha;
   try {
-    sha = execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: rootPath, encoding: 'utf-8', stdio: 'pipe',
+    sha = git(['rev-parse', '--verify', '--end-of-options', 'HEAD'], {
+      cwd: rootPath, timeout: 10_000,
     }).trim();
   } catch {
     return;
@@ -674,7 +675,7 @@ export async function postPRComments(findings, rootPath, source = 'watch') {
     const commentsJson = execFileSync('gh', [
       'api', `repos/{owner}/{repo}/pulls/${prNumber}/comments`,
       '--paginate', '--slurp',
-    ], { cwd: rootPath, encoding: 'utf-8', stdio: 'pipe' });
+    ], { cwd: rootPath, encoding: 'utf-8', stdio: 'pipe', env: childToolEnv() });
     const pages = JSON.parse(commentsJson || '[]');
     for (const comment of pages.flat()) {
       const fingerprint = extractFingerprint(comment.body);
@@ -715,7 +716,7 @@ export async function postPRComments(findings, rootPath, source = 'watch') {
         '--field', `path=${relFile}`,
         '--field', `line=${f.line}`,
         '--field', 'side=RIGHT',
-      ], { cwd: rootPath, stdio: 'pipe' });
+      ], { cwd: rootPath, stdio: 'pipe', env: childToolEnv() });
       existingFingerprints.add(fingerprint);
     } catch { /* individual comment failure is non-fatal */ }
   }
@@ -749,8 +750,7 @@ async function scanConfigFiles(files, rootPath) {
 
     // Git blame (best-effort)
     try {
-      const { execFileSync } = await import('child_process');
-      const blame = execFileSync('git', ['log', '-1', '--format=%an (%ar)', '--', filePath], { cwd: rootPath, encoding: 'utf-8', timeout: 5000 }).trim();
+      const blame = git(['log', '-1', '--no-ext-diff', '--no-textconv', '--format=%an (%ar)', '--', filePath], { cwd: rootPath, timeout: 5000 }).trim();
       if (blame) console.log(chalk.gray(`    Last modified by: ${blame}`));
     } catch { /* not a git repo or git not available */ }
 

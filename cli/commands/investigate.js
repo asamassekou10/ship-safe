@@ -57,7 +57,7 @@ export async function investigateCommand(targetPath = '.', options = {}) {
   }
 
   const quiet = Boolean(options.json);
-  const orchestrator = await buildOrchestratorAsync(rootPath, { quiet: true });
+  const orchestrator = await buildOrchestratorAsync(rootPath, { quiet: true, allowPlugins: options.allowPlugins === true });
 
   const spinner = quiet ? null : ora({ text: 'Scanning and investigating...', color: 'cyan' }).start();
   let findings = [];

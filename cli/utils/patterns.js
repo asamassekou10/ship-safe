@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { readRegularFile, readRepoFile } from './fs-boundary.js';
 import { createJwtClaimMatcher } from './jwt.js';
 
 /**
@@ -938,7 +939,10 @@ export function loadShipSafeIgnorePatterns(rootPath) {
   if (!ignorePath) return [];
   try {
     const globs = [];
-    const patterns = fs.readFileSync(ignorePath, 'utf-8')
+    // Non-blocking and regular files only; the file may sit above the root.
+    const read = readRegularFile(ignorePath);
+    if (read.error) return [];
+    const patterns = read.content
       .split('\n')
       .map(l => l.trim())
       .filter(l => l && !l.startsWith('#'));
@@ -959,8 +963,9 @@ export function loadShipSafeIgnorePatterns(rootPath) {
 export function loadGitignorePatterns(rootPath) {
   const gitignorePath = path.join(rootPath, '.gitignore');
   try {
-    if (!fs.existsSync(gitignorePath)) return [];
-    return fs.readFileSync(gitignorePath, 'utf-8')
+    const text = readRepoFile(rootPath, gitignorePath, { record: false });
+    if (text === null) return [];
+    return text
       .split('\n')
       .map(l => l.trim())
       .filter(l => l && !l.startsWith('#') && !l.startsWith('!'))

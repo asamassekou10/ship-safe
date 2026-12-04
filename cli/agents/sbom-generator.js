@@ -8,6 +8,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { repoPathExists, readRepoFileStrict } from '../utils/fs-boundary.js';
 
 export class SBOMGenerator {
   /**
@@ -21,9 +22,9 @@ export class SBOMGenerator {
 
     // ── npm/yarn/pnpm ─────────────────────────────────────────────────────────
     const pkgPath = path.join(rootPath, 'package.json');
-    if (fs.existsSync(pkgPath)) {
+    if (repoPathExists(rootPath, pkgPath)) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
 
         for (const [name, version] of Object.entries(allDeps)) {
@@ -40,9 +41,9 @@ export class SBOMGenerator {
 
     // ── Python requirements.txt ───────────────────────────────────────────────
     const reqPath = path.join(rootPath, 'requirements.txt');
-    if (fs.existsSync(reqPath)) {
+    if (repoPathExists(rootPath, reqPath)) {
       try {
-        const lines = fs.readFileSync(reqPath, 'utf-8').split('\n');
+        const lines = readRepoFileStrict(rootPath, reqPath).split('\n');
         for (const line of lines) {
           const trimmed = line.trim();
           if (!trimmed || trimmed.startsWith('#')) continue;
@@ -62,9 +63,9 @@ export class SBOMGenerator {
 
     // ── Go modules ────────────────────────────────────────────────────────────
     const goModPath = path.join(rootPath, 'go.mod');
-    if (fs.existsSync(goModPath)) {
+    if (repoPathExists(rootPath, goModPath)) {
       try {
-        const content = fs.readFileSync(goModPath, 'utf-8');
+        const content = readRepoFileStrict(rootPath, goModPath);
         const requireBlock = content.match(/require\s*\(([\s\S]*?)\)/);
         if (requireBlock) {
           const lines = requireBlock[1].split('\n');
@@ -86,9 +87,9 @@ export class SBOMGenerator {
 
     // ── Rust Cargo.toml ───────────────────────────────────────────────────────
     const cargoPath = path.join(rootPath, 'Cargo.toml');
-    if (fs.existsSync(cargoPath)) {
+    if (repoPathExists(rootPath, cargoPath)) {
       try {
-        const content = fs.readFileSync(cargoPath, 'utf-8');
+        const content = readRepoFileStrict(rootPath, cargoPath);
         const depsSection = content.match(/\[dependencies\]([\s\S]*?)(?:\[|$)/);
         if (depsSection) {
           const lines = depsSection[1].split('\n');
@@ -187,8 +188,8 @@ export class SBOMGenerator {
   getProjectMetadata(rootPath) {
     const pkgPath = path.join(rootPath, 'package.json');
     try {
-      if (fs.existsSync(pkgPath)) {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (repoPathExists(rootPath, pkgPath)) {
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         return {
           type: 'application',
           name: pkg.name || path.basename(rootPath),
@@ -209,8 +210,8 @@ export class SBOMGenerator {
   _getSupplier(rootPath) {
     const pkgPath = path.join(rootPath, 'package.json');
     try {
-      if (fs.existsSync(pkgPath)) {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (repoPathExists(rootPath, pkgPath)) {
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const author = typeof pkg.author === 'string' ? pkg.author
           : pkg.author?.name || pkg.author?.email || null;
         if (author) {
@@ -230,17 +231,17 @@ export class SBOMGenerator {
     const nodeModules = path.join(rootPath, 'node_modules');
     const pkgPath = path.join(rootPath, 'package.json');
 
-    if (!fs.existsSync(pkgPath)) return licenses;
+    if (!repoPathExists(rootPath, pkgPath)) return licenses;
 
     try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
       const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
 
       for (const name of Object.keys(allDeps)) {
         const depPkgPath = path.join(nodeModules, name, 'package.json');
         try {
-          if (fs.existsSync(depPkgPath)) {
-            const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf-8'));
+          if (repoPathExists(rootPath, depPkgPath)) {
+            const depPkg = JSON.parse(readRepoFileStrict(rootPath, depPkgPath));
             if (depPkg.license) {
               licenses[name] = typeof depPkg.license === 'string'
                 ? depPkg.license

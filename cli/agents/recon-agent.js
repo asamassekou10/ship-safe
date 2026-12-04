@@ -7,8 +7,8 @@
  * cloud providers, and frontend exposure.
  */
 
-import fs from 'fs';
 import path from 'path';
+import { readRepoFileStrict } from '../utils/fs-boundary.js';
 import { BaseAgent } from './base-agent.js';
 
 export class ReconAgent extends BaseAgent {
@@ -143,9 +143,9 @@ export class ReconAgent extends BaseAgent {
 
     // ── Detect frontend exposure from package.json ────────────────────────────
     const pkgPath = path.join(rootPath, 'package.json');
-    if (fs.existsSync(pkgPath)) {
+    if (this.isRepoFile(rootPath, pkgPath)) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
 
         if (allDeps['express']) recon.frameworks.push('express');

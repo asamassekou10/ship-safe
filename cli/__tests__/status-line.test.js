@@ -25,7 +25,7 @@ test('Claude status line stays inactive until both hooks are registered', () => 
       statusLine: { command: `node "${path.join(home, '.ship-safe', 'hooks', 'status-line.js')}"` },
     }));
 
-    assert.match(runStatusLine(home), /Ship Safe inactive/);
+    assert.match(runStatusLine(home), /Ship Safe hooks off/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -51,7 +51,28 @@ test('Claude status line shows protection only for a complete hook installation'
       statusLine: { command: `node "${status}"` },
     }));
 
-    assert.match(runStatusLine(home), /Protected by Ship Safe/);
+    assert.match(runStatusLine(home), /Ship Safe hooks active/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('Claude status line says incomplete when only one hook is ready', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-safe-statusline-'));
+  const hookDir = path.join(home, '.ship-safe', 'hooks');
+
+  try {
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    fs.mkdirSync(hookDir, { recursive: true });
+    const pre = path.join(hookDir, 'pre-tool-use.js');
+    fs.writeFileSync(pre, '');
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({
+      hooks: { PreToolUse: [{ hooks: [{ command: `node "${pre}"` }] }], PostToolUse: [] },
+    }));
+
+    const out = runStatusLine(home);
+    assert.match(out, /Ship Safe hooks incomplete/);
+    assert.doesNotMatch(out, /Protected/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

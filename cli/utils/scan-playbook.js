@@ -36,6 +36,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { writeFileNoFollow } from './fs-boundary.js';
 
 const PLAYBOOK_DIR  = '.ship-safe';
 const PLAYBOOK_FILE = 'playbook.md';
@@ -66,9 +67,6 @@ export class ScanPlaybook {
    */
   update(recon, scoreResult, findings = [], suppressedRules = []) {
     // Ensure dir exists
-    if (!fs.existsSync(this.playbookDir)) {
-      fs.mkdirSync(this.playbookDir, { recursive: true });
-    }
 
     // Update scan history
     const history = this._loadHistory();
@@ -89,7 +87,7 @@ export class ScanPlaybook {
     const existingNotes = this._extractCustomNotes();
 
     const content = this._buildPlaybook(recon, history, findings, suppressedRules, existingNotes);
-    fs.writeFileSync(this.playbookPath, content, 'utf-8');
+    writeFileNoFollow(this.playbookPath, content, { root: this.rootPath });
   }
 
   // ===========================================================================
@@ -149,7 +147,7 @@ export class ScanPlaybook {
     const noteSection = existing.includes('## Custom Notes')
       ? existing.replace('## Custom Notes', `## Custom Notes\n\n- [${timestamp}] ${text}`)
       : existing + `\n\n## Custom Notes\n\n- [${timestamp}] ${text}\n`;
-    fs.writeFileSync(this.playbookPath, noteSection, 'utf-8');
+    writeFileNoFollow(this.playbookPath, noteSection, { root: this.rootPath });
     console.log('  Note added to playbook.');
   }
 
@@ -168,7 +166,7 @@ export class ScanPlaybook {
 
   _saveHistory(history) {
     try {
-      fs.writeFileSync(this.historyPath, JSON.stringify(history, null, 2), 'utf-8');
+      writeFileNoFollow(this.historyPath, JSON.stringify(history, null, 2), { root: this.rootPath });
     } catch { /* non-fatal */ }
   }
 

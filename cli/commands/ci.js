@@ -53,6 +53,10 @@ import { postPRComments } from './watch.js';
 import { compareFindingSets, snapshotFinding } from '../utils/finding-delta.js';
 import fg from '../utils/glob.js';
 import { STDOUT_WRITE_TIMEOUT_MS, writeStdout } from '../utils/stdout.js';
+import { resetBoundaryState, skippedCoverage, summarizeSkipped, writeFileNoFollow } from '../utils/fs-boundary.js';
+import { redactLocalPaths } from '../utils/path-redaction.js';
+import { childToolEnv } from '../utils/safe-git.js';
+import { redactMatched } from '../utils/finding-redaction.js';
 
 const PACKAGE_VERSION = JSON.parse(
   fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
@@ -80,6 +84,7 @@ export async function ciCommand(targetPath = '.', options = {}) {
   }
 
   const startTime = Date.now();
+  resetBoundaryState(absolutePath);
 
   // ── Secret Scan ──────────────────────────────────────────────────────────
   // A pipeline cannot act on the runner's home directory, so environment
@@ -194,7 +199,9 @@ export async function ciCommand(targetPath = '.', options = {}) {
       findingSnapshots,
     };
     fs.mkdirSync(path.dirname(baselineReportPath), { recursive: true });
-    fs.writeFileSync(baselineReportPath, `${JSON.stringify(baselineReport, null, 2)}\n`);
+    // Output paths often sit inside the scanned checkout; never write through
+    // a symlink the checkout planted there.
+    writeFileNoFollow(baselineReportPath, `${JSON.stringify(baselineReport, null, 2)}\n`);
   }
 
   const duration = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -208,7 +215,7 @@ export async function ciCommand(targetPath = '.', options = {}) {
     // the environment in scope. A flag that ran a check and then discarded its
     // result would be worse than no flag.
     const sarif = buildSARIF(checkGlobalAgents ? allFindings : projectFindings(allFindings), absolutePath);
-    fs.writeFileSync(sarifPath, JSON.stringify(sarif, null, 2));
+    writeFileNoFollow(sarifPath, JSON.stringify(sarif, null, 2));
   }
 
   // ── JSON Output ──────────────────────────────────────────────────────────
@@ -250,6 +257,10 @@ export async function ciCommand(targetPath = '.', options = {}) {
         // evidence rather than on a severity label alone.
         verdicts: countVerdicts(allFindings),
         findings: portableFindings(projectFindings(allFindings), absolutePath, options),
+        // Paths the scan deliberately did not read (symlinks out of the root,
+        // special files, oversized files), so a clean result is not mistaken
+        // for full coverage.
+        skippedCoverage: redactLocalPaths(skippedCoverage(absolutePath), absolutePath),
         threshold,
         pass: determinePass(gateScoreResult, introducedFindings, threshold, failOn, options.includeTests, options),
         duration: `${duration}s`,
@@ -285,6 +296,9 @@ export async function ciCommand(targetPath = '.', options = {}) {
         console.log(`  - ${f.rule} at ${rel}:${f.line}`);
       }
     }
+
+    const skippedLine = summarizeSkipped(skippedCoverage(absolutePath));
+    if (skippedLine) console.log(`[ship-safe] ${skippedLine}`);
 
     if (sarifPath) {
       console.log(`[ship-safe] SARIF: ${sarifPath}`);
@@ -396,6 +410,9 @@ function countVerdicts(findings) {
 function portableFindings(findings, rootPath, options = {}) {
   return findings.map(finding => ({
     ...finding,
+    // CI JSON is captured in logs and artifacts. A secret finding's matched
+    // text is the credential itself, so it leaves masked.
+    ...(finding.matched ? { matched: redactMatched(finding) } : {}),
     file: options.absolutePaths || !path.isAbsolute(finding.file)
       ? finding.file
       : path.relative(rootPath, finding.file).replace(/\\/g, '/'),
@@ -523,7 +540,7 @@ function postPRComment(scoreResult, findings, depVulns, rootPath, duration, incl
     // Try gh pr view to get current PR
     try {
       const prJson = execFileSync('gh', ['pr', 'view', '--json', 'number'], { // ship-safe-ignore — execFileSync, not MCP
-        cwd: rootPath, stdio: ['pipe', 'pipe', 'pipe'], // ship-safe-ignore
+        cwd: rootPath, stdio: ['pipe', 'pipe', 'pipe'], env: childToolEnv(), // ship-safe-ignore
       }).toString();
       const parsed = JSON.parse(prJson);
       prNumber = String(parsed.number);
@@ -590,6 +607,7 @@ function postPRComment(scoreResult, findings, depVulns, rootPath, duration, incl
   // Post comment via gh CLI
   execFileSync('gh', ['pr', 'comment', prNumber, '--body', body], { // ship-safe-ignore — execFileSync, not MCP
     cwd: rootPath,
+    env: childToolEnv(),
     stdio: ['pipe', 'pipe', 'pipe'], // ship-safe-ignore
   });
 

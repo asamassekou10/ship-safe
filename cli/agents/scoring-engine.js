@@ -9,9 +9,9 @@
  * Each category has a weight and max deduction cap.
  */
 
-import fs from 'fs';
 import { normalizeFindingMetadata, postureFindings, projectFindings } from './base-agent.js';
 import path from 'path';
+import { writeFileNoFollow, readStateFile } from '../utils/fs-boundary.js';
 import { getComplianceSummary, getAgenticSummary, enrichAgenticRisk } from '../utils/compliance-map.js';
 
 // =============================================================================
@@ -293,14 +293,12 @@ export class ScoringEngine {
     const historyFile = path.join(historyDir, 'history.json');
 
     try {
-      if (!fs.existsSync(historyDir)) {
-        fs.mkdirSync(historyDir, { recursive: true });
-      }
-
       let history = [];
-      if (fs.existsSync(historyFile)) {
+      const existing = readStateFile(rootPath, historyFile);
+      if (existing !== null) {
         try {
-          history = JSON.parse(fs.readFileSync(historyFile, 'utf-8'));
+          history = JSON.parse(existing);
+          if (!Array.isArray(history)) history = [];
         } catch { history = []; }
       }
 
@@ -324,7 +322,8 @@ export class ScoringEngine {
       // Keep last 100 entries
       if (history.length > 100) history = history.slice(-100);
 
-      fs.writeFileSync(historyFile, JSON.stringify(history, null, 2));
+      // The scanned folder controls .ship-safe/; never write through a link there.
+      writeFileNoFollow(historyFile, JSON.stringify(history, null, 2), { root: rootPath });
     } catch {
       // Don't fail if history save fails
     }
@@ -336,8 +335,10 @@ export class ScoringEngine {
   loadHistory(rootPath) {
     const historyFile = path.join(rootPath, '.ship-safe', 'history.json');
     try {
-      if (fs.existsSync(historyFile)) {
-        return JSON.parse(fs.readFileSync(historyFile, 'utf-8'));
+      const text = readStateFile(rootPath, historyFile);
+      if (text !== null) {
+        const history = JSON.parse(text);
+        return Array.isArray(history) ? history : [];
       }
     } catch { /* ignore */ }
     return [];

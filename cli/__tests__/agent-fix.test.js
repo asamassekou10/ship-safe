@@ -97,7 +97,8 @@ describe('verification boundaries', () => {
           async analyze() { throw new Error('fixture failure'); }
         }
       `);
-      const partial = await auditCommand(root, options);
+      // Plugins are code from the scanned folder and load only on opt-in.
+      const partial = await auditCommand(root, { ...options, allowPlugins: true });
       assert.ok(Array.isArray(partial.findings));
       assert.equal(partial.scanCompletion.complete, false);
       assert.equal(partial.scanCompletion.failedAgents, 1);

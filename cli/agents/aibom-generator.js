@@ -16,6 +16,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { repoPathExists, readRepoFileStrict } from '../utils/fs-boundary.js';
 import fg from '../utils/glob.js';
 import { SKIP_DIRS } from '../utils/patterns.js';
 
@@ -81,9 +82,9 @@ export class AIBOMGenerator {
     // ── MCP servers ──────────────────────────────────────────────────────────
     for (const rel of MCP_CONFIG_FILES) {
       const full = path.join(rootPath, rel);
-      if (!fs.existsSync(full)) continue;
+      if (!repoPathExists(rootPath, full)) continue;
       try {
-        const data = JSON.parse(fs.readFileSync(full, 'utf-8'));
+        const data = JSON.parse(readRepoFileStrict(rootPath, full));
         const servers = data.mcpServers || data.servers || {};
         for (const [name, cfg] of Object.entries(servers)) {
           components.push({
@@ -103,7 +104,7 @@ export class AIBOMGenerator {
     // ── Agent instruction files ──────────────────────────────────────────────
     for (const rel of AGENT_CONFIG_FILES) {
       const full = path.join(rootPath, rel);
-      if (!fs.existsSync(full)) continue;
+      if (!repoPathExists(rootPath, full)) continue;
       components.push({
         'bom-ref': ref(), type: 'data',
         name: rel, version: this._mtime(full),
@@ -141,7 +142,7 @@ export class AIBOMGenerator {
     const has = (globs) => fg.sync(globs, { cwd: rootPath, ignore: Array.from(SKIP_DIRS).map((d) => `**/${d}/**`), caseSensitiveMatch: false }).length > 0;
     const grepAny = (globs, re) => {
       for (const f of fg.sync(globs, { cwd: rootPath, absolute: true, ignore: Array.from(SKIP_DIRS).map((d) => `**/${d}/**`) }).slice(0, 200)) {
-        try { if (re.test(fs.readFileSync(f, 'utf-8'))) return true; } catch { /* */ }
+        try { if (re.test(readRepoFileStrict(rootPath, f, { maxBytes: 1024 * 1024 }))) return true; } catch { /* */ }
       }
       return false;
     };
@@ -181,9 +182,9 @@ export class AIBOMGenerator {
   _detectDeps(rootPath) {
     const found = {};
     const pkgPath = path.join(rootPath, 'package.json');
-    if (fs.existsSync(pkgPath)) {
+    if (repoPathExists(rootPath, pkgPath)) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+        const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
         const deps = { ...pkg.dependencies, ...pkg.devDependencies };
         for (const [name, version] of Object.entries(deps)) {
           if (AI_SDKS[name]) found[name] = { label: AI_SDKS[name], version: String(version).replace(/^[^\d]*/, '') || 'unknown', ecosystem: 'npm' };
@@ -192,9 +193,9 @@ export class AIBOMGenerator {
     }
     for (const reqName of ['requirements.txt', 'pyproject.toml', 'Pipfile']) {
       const reqPath = path.join(rootPath, reqName);
-      if (!fs.existsSync(reqPath)) continue;
+      if (!repoPathExists(rootPath, reqPath)) continue;
       let text;
-      try { text = fs.readFileSync(reqPath, 'utf-8'); } catch { continue; }
+      try { text = readRepoFileStrict(rootPath, reqPath); } catch { continue; }
       for (const name of Object.keys(AI_SDKS)) {
         const re = new RegExp(`(^|[\\s"'\\[])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'im');
         if (re.test(text)) found[name] = { label: AI_SDKS[name], version: 'unknown', ecosystem: 'pypi' };

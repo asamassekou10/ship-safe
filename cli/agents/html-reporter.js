@@ -14,10 +14,12 @@
  *   - Print-friendly styles
  */
 
-import fs from 'fs';
 import path from 'path';
 import { getComplianceSummary } from '../utils/compliance-map.js';
 import { dependencyName } from '../commands/deps.js';
+import { writeFileNoFollow } from '../utils/fs-boundary.js';
+import { redactMatched } from '../utils/finding-redaction.js';
+import { redactForLLM } from '../utils/llm-redaction.js';
 
 export class HTMLReporter {
   /**
@@ -49,10 +51,10 @@ export class HTMLReporter {
       const relFile = path.relative(rootPath, f.file).replace(/\\/g, '/');
       return `<tr>
         <td><span class="sev sev-${f.severity}">${f.severity.toUpperCase()}</span></td>
-        <td><code>${relFile}:${f.line}</code></td>
-        <td><strong>${f.title || f.rule}</strong><br><small>${f.description?.slice(0, 120) || ''}</small></td>
-        <td><code>${(f.matched || '').slice(0, 60)}</code></td>
-        <td>${f.fix ? `<small>${f.fix.slice(0, 100)}</small>` : ''}</td>
+        <td><code>${this.esc(relFile)}:${f.line}</code></td>
+        <td><strong>${this.esc(f.title || f.rule)}</strong><br><small>${this.esc(f.description?.slice(0, 120) || '')}</small></td>
+        <td><code>${this.esc(String(redactMatched(f) || '').slice(0, 60))}</code></td>
+        <td>${f.fix ? `<small>${this.esc(f.fix.slice(0, 100))}</small>` : ''}</td>
       </tr>`;
     }).join('\n');
 
@@ -174,7 +176,7 @@ small{color:#64748b}
    */
   generateToFile(scoreResult, findings, recon, rootPath, outputPath) {
     const html = this.generate(scoreResult, findings, recon, rootPath);
-    fs.writeFileSync(outputPath, html);
+    writeFileNoFollow(outputPath, html);
     return outputPath;
   }
 
@@ -221,7 +223,7 @@ small{color:#64748b}
       let codeBlock = '';
       if (f.codeContext && f.codeContext.length > 0) {
         const codeLines = f.codeContext.map(c =>
-          `<span style="${c.highlight ? 'background:#dc262633;display:block;' : ''}">${String(c.line).padStart(4)} ${this.esc(c.text)}</span>`
+          `<span style="${c.highlight ? 'background:#dc262633;display:block;' : ''}">${String(c.line).padStart(4)} ${this.esc(redactForLLM(c.text))}</span>`
         ).join('');
         codeBlock = `<pre class="code-block"><code>${codeLines}</code></pre>`;
       }
@@ -239,7 +241,7 @@ small{color:#64748b}
             <button class="copy-btn" onclick="copyIgnore('${this.esc(ignoreAnnotation)}',this);event.stopPropagation()">Copy ignore annotation</button>
           </div>
         </td>
-        <td><code>${this.esc((f.matched || '').slice(0, 60))}</code></td>
+        <td><code>${this.esc(String(redactMatched(f) || '').slice(0, 60))}</code></td>
         <td>${f.fix ? `<small>${this.esc(f.fix.slice(0, 100))}</small>` : ''}</td>
       </tr>`;
     }).join('\n');
@@ -555,7 +557,9 @@ function copyIgnore(text, btn) {
 </body>
 </html>`;
 
-    fs.writeFileSync(outputPath, html);
+    // The default report path is inside the scanned checkout, which may have
+    // planted a symlink with this name.
+    writeFileNoFollow(outputPath, html);
     return outputPath;
   }
 

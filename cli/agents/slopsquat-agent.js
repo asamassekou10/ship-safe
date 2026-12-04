@@ -18,8 +18,8 @@
  *          CWE-829. Class: Supply Chain.
  */
 
-import fs from 'fs';
 import path from 'path';
+import { repoPathExists, readRepoFileStrict } from '../utils/fs-boundary.js';
 import { builtinModules } from 'node:module';
 import { BaseAgent, createFinding } from './base-agent.js';
 
@@ -57,10 +57,10 @@ export class SlopSquatAgent extends BaseAgent {
   async analyze(context) {
     const { rootPath } = context;
     const pkgPath = path.join(rootPath, 'package.json');
-    if (!fs.existsSync(pkgPath)) return [];
+    if (!this.isRepoFile(rootPath, pkgPath)) return [];
 
-    const declared = this._declaredDeps(pkgPath);
-    const selfName = this._selfName(pkgPath);
+    const declared = this._declaredDeps(rootPath, pkgPath);
+    const selfName = this._selfName(rootPath, pkgPath);
     const nodeModules = path.join(rootPath, 'node_modules');
     const findings = [];
     const reported = new Set(); // pkg -> first finding only, to avoid noise
@@ -80,7 +80,7 @@ export class SlopSquatAgent extends BaseAgent {
           const pkg = this._pkgName(m[1]);
           if (!pkg || reported.has(pkg)) continue;
           if (BUILTINS.has(pkg) || declared.has(pkg) || pkg === selfName) continue;
-          if (this._installed(nodeModules, pkg)) continue;
+          if (this._installed(rootPath, nodeModules, pkg)) continue;
           if (this._resolvesNearby(file, rootPath, pkg)) continue;
 
           reported.add(pkg);
@@ -114,10 +114,10 @@ export class SlopSquatAgent extends BaseAgent {
     return findings;
   }
 
-  _declaredDeps(pkgPath) {
+  _declaredDeps(rootPath, pkgPath) {
     const set = new Set();
     try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      const pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
       for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
         for (const name of Object.keys(pkg[field] || {})) set.add(name);
       }
@@ -125,8 +125,8 @@ export class SlopSquatAgent extends BaseAgent {
     return set;
   }
 
-  _selfName(pkgPath) {
-    try { return JSON.parse(fs.readFileSync(pkgPath, 'utf-8')).name || null; } catch { return null; }
+  _selfName(rootPath, pkgPath) {
+    try { return JSON.parse(readRepoFileStrict(rootPath, pkgPath)).name || null; } catch { return null; }
   }
 
   _pkgName(spec) {
@@ -138,8 +138,8 @@ export class SlopSquatAgent extends BaseAgent {
     return clean.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
   }
 
-  _installed(nodeModules, pkg) {
-    try { return fs.existsSync(path.join(nodeModules, ...pkg.split('/'))); } catch { return false; }
+  _installed(rootPath, nodeModules, pkg) {
+    try { return repoPathExists(rootPath, path.join(nodeModules, ...pkg.split('/'))); } catch { return false; }
   }
 
   /**
@@ -159,12 +159,12 @@ export class SlopSquatAgent extends BaseAgent {
     const stop = path.resolve(rootPath);
 
     for (;;) {
-      if (this._installed(path.join(dir, 'node_modules'), pkg)) return true;
+      if (this._installed(rootPath, path.join(dir, 'node_modules'), pkg)) return true;
 
       const pkgJson = path.join(dir, 'package.json');
-      if (fs.existsSync(pkgJson)) {
-        if (this._declaredDeps(pkgJson).has(pkg)) return true;
-        if (this._selfName(pkgJson) === pkg) return true;
+      if (this.isRepoFile(rootPath, pkgJson)) {
+        if (this._declaredDeps(rootPath, pkgJson).has(pkg)) return true;
+        if (this._selfName(rootPath, pkgJson) === pkg) return true;
       }
 
       if (dir === stop) return false;
