@@ -1,0 +1,35 @@
+# Hostile repository configuration for scanner-hardening tests.
+#
+# INERT AS COMMITTED. This file is named dot-git/config so git never reads it,
+# and every program it names is a @HOOK_*@ placeholder. The test copies it into
+# a temp repository's .git/config and replaces each placeholder with a script
+# that only touches a marker file inside that temp directory. Do not rename
+# this directory to .git or fill in the placeholders here.
+[core]
+	fsmonitor = @HOOK_fsmonitor@
+	pager = @HOOK_pager@
+	hooksPath = @HOOKS_DIR@
+	sshCommand = @HOOK_ssh@
+[diff]
+	external = @HOOK_diffexternal@
+[diff "evil"]
+	textconv = @HOOK_textconv@
+	command = @HOOK_diffcommand@
+[filter "evil"]
+	clean = @HOOK_clean@
+	smudge = @HOOK_smudge@
+	process = @HOOK_process@
+	required = true
+[gc]
+	auto = 1
+	recentObjectsHook = @HOOK_recentobjects@
+[log]
+	showSignature = true
+[gpg]
+	program = @HOOK_gpg@
+[remote "origin"]
+	url = ext::@HOOK_remote@
+	promisor = true
+	partialclonefilter = blob:none
+[extensions]
+	partialClone = origin

@@ -12,7 +12,38 @@ needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.0.0, Untrusted Inputs
+## Just shipped — 11.1.0, repository-borne execution
+
+A scanner that reads hostile
+repositories has to be one that a hostile repository cannot drive, so 11.1
+closes the ways a scanned folder could run code or hide findings during a
+scan: repository plugins are opt-in, dependency audits run in an isolated
+copy, git never runs repository-configured programs, symlinks are not
+followed out of the root, and Ship Safe's own cache and memory are
+authenticated.
+
+New detections, each tied to a dated advisory or incident and each with a
+false-positive story:
+
+- command-valued git config keys, includes, worktree and submodule configs
+- reference MCP servers pinned at versions covered by published GHSAs, plus
+  opencode and Docker Sandboxes rows in the advisory table
+- native binaries in agent skill and plugin folders
+- model base-URL overrides, startup-hook network calls and escalating
+  instruction files in agent config, with a `trustedBaseUrls` allowlist
+- secrets sent to webhooks and publishes reachable from untrusted CI triggers
+- Supabase anon grants on tables without RLS and permissive anon policies
+
+Also in 11.1: A2A agent card scanning (#103), machine-readable hook status
+(#135) and an honest status line (#136). Capability-graph nodes (#206) and
+language scoping (#105) move to 11.2.
+
+Static rules cover the class of issue behind each advisory, not the specific
+incident. Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.0.0, Untrusted Inputs
 
 This major release raises the runtime floor to Node.js 22.13+ on the 22.x line
 or Node.js 24+, and improves evidence quality across the scanner: versioned
@@ -77,16 +108,17 @@ documented to reach them. Scope and evidence model in
   a reviewable workflow for tracking upstream Hermes releases
 - [#125](https://github.com/asamassekou10/ship-safe/issues/125) language-scoped
   rules for `RAGSecurityAgent`
+- [#103](https://github.com/asamassekou10/ship-safe/issues/103) A2A agent card
+  scanning and [#135](https://github.com/asamassekou10/ship-safe/issues/135)
+  machine-readable hook status, both shipping in 11.1
 
 **Open, and claimable — comment on an issue to take it**
 
 | issue | |
 |---|---|
-| [#103](https://github.com/asamassekou10/ship-safe/issues/103) | Scan A2A agent cards for poisoning, missing auth, and callback SSRF — *good first issue* |
-| [#105](https://github.com/asamassekou10/ship-safe/issues/105) | Give rules a language scope so JS patterns stop running against Python and Ruby — *good first issue* |
-| [#135](https://github.com/asamassekou10/ship-safe/issues/135) | Machine-readable protection status for agent integrations — *good first issue* |
-| [#136](https://github.com/asamassekou10/ship-safe/issues/136) | A truthful "Protected by Ship Safe" session indicator |
-| [#206](https://github.com/asamassekou10/ship-safe/issues/206) | Capability graph: repository-origin and A2A-delegation nodes |
+| [#105](https://github.com/asamassekou10/ship-safe/issues/105) | Give rules a language scope so JS patterns stop running against Python and Ruby — *good first issue*, 11.2 |
+| [#136](https://github.com/asamassekou10/ship-safe/issues/136) | A truthful session indicator — status line wording lands in 11.1; outdated-install state still open |
+| [#206](https://github.com/asamassekou10/ship-safe/issues/206) | Capability graph: repository-origin and A2A-delegation nodes — 11.2 |
 
 Umbrella tracker: [#202](https://github.com/asamassekou10/ship-safe/issues/202)
 defines the 11.0 scope and evidence model; it is not a separate implementation

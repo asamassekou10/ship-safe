@@ -11,8 +11,8 @@
  *   const violations = policy.evaluate(scoreResult, findings);
  */
 
-import fs from 'fs';
 import path from 'path';
+import { writeFileNoFollow, readRepoFile } from '../utils/fs-boundary.js';
 
 const DEFAULT_POLICY = {
   minimumScore: 0,
@@ -38,12 +38,14 @@ export class PolicyEngine {
   static load(rootPath) {
     const policyPath = path.join(rootPath, '.ship-safe.policy.json');
 
-    if (!fs.existsSync(policyPath)) {
+    // Never through a symlink out of the root, never a FIFO or device.
+    const text = readRepoFile(rootPath, policyPath);
+    if (text === null) {
       return new PolicyEngine();
     }
 
     try {
-      const content = JSON.parse(fs.readFileSync(policyPath, 'utf-8'));
+      const content = JSON.parse(text);
       return new PolicyEngine(content);
     } catch (err) {
       console.warn(`Warning: Could not parse .ship-safe.policy.json: ${err.message}`);
@@ -141,7 +143,7 @@ export class PolicyEngine {
     };
 
     const policyPath = path.join(rootPath, '.ship-safe.policy.json');
-    fs.writeFileSync(policyPath, JSON.stringify(template, null, 2));
+    writeFileNoFollow(policyPath, JSON.stringify(template, null, 2), { root: rootPath });
     return policyPath;
   }
 }

@@ -19,8 +19,8 @@
  * Maps to: CWE-506 (Embedded Malicious Code), CWE-829, CWE-77. Class: Supply Chain.
  */
 
-import fs from 'fs';
 import path from 'path';
+import { checkRepoPath } from '../utils/fs-boundary.js';
 import fg from '../utils/glob.js';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { SKIP_DIRS } from '../utils/patterns.js';
@@ -73,9 +73,8 @@ export class InstallGuardAgent extends BaseAgent {
 
   _scanLifecycle(rootPath) {
     const pkgPath = path.join(rootPath, 'package.json');
-    if (!fs.existsSync(pkgPath)) return [];
-    let pkg;
-    try { pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')); } catch { return []; }
+    const pkg = this.readRepoJson(rootPath, pkgPath);
+    if (!pkg) return [];
     const scripts = pkg.scripts || {};
     const findings = [];
 
@@ -242,7 +241,7 @@ export class InstallGuardAgent extends BaseAgent {
         path.resolve(searchRoot, `${modulePath}.py`),
         path.resolve(searchRoot, modulePath, '__init__.py'),
       ]) {
-        if (this._isWithin(projectDir, candidate) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        if (this._isWithin(projectDir, candidate) && checkRepoPath(projectDir, candidate, { record: false }).ok) {
           resolved.push(candidate);
         }
       }

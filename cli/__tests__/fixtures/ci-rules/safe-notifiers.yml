@@ -1,0 +1,115 @@
+name: Deploy notifications
+on:
+  push:
+    branches: [main]
+
+env:
+  TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+  TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      # Telegram: the bot token is the destination's own credential and lives in
+      # the URL by design. chat_id is a routing field. The message is a status.
+      - name: Telegram status
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
+            -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
+            -d text="Deploy ${{ github.sha }} finished: ${{ job.status }}"
+
+      - name: Telegram status via env
+        run: |
+          curl -s "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+            --data-urlencode "text=Build ${GITHUB_RUN_ID} ok" \
+            -d "chat_id=${TG_CHAT}"
+
+      - name: Telegram GET with query routing
+        run: curl -s "https://api.telegram.org/bot$TG_TOKEN/sendMessage?chat_id=$TG_CHAT&text=done"
+
+      - name: Discord webhook held in a secret
+        run: |
+          curl -H "Content-Type: application/json" -d '{"content":"Deployed"}' "${{ secrets.DISCORD_WEBHOOK }}"
+
+      - name: Discord webhook assembled from secrets
+        run: |
+          curl -X POST https://discord.com/api/webhooks/${{ secrets.DISCORD_ID }}/${{ secrets.DISCORD_TOKEN }} \
+            -H "Content-Type: application/json" \
+            -d "{\"content\": \"Release ${{ github.ref_name }} is live\"}"
+
+      - name: Slack incoming webhook
+        run: |
+          curl -X POST -H 'Content-type: application/json' --data '{"text":"Release done"}' ${{ secrets.SLACK_WEBHOOK_URL }}
+
+      - name: Slack incoming webhook path credential
+        run: |
+          curl -X POST -H 'Content-type: application/json' \
+            --data '{"text":"Release done"}' \
+            https://hooks.slack.com/services/${{ secrets.SLACK_WEBHOOK_PATH }}
+
+      - name: Slack API with bearer header
+        run: |
+          curl -X POST \
+            -H "Authorization: Bearer ${{ secrets.SLACK_BOT_TOKEN }}" \
+            -H 'Content-type: application/json; charset=utf-8' \
+            --data '{"channel":"C0123456789","text":"Deploy finished"}' \
+            https://slack.com/api/chat.postMessage
+
+      - name: Slack API with routing field from a secret
+        run: |
+          curl -X POST -H "Authorization: Bearer $SLACK_TOKEN" \
+            -d "channel=${{ secrets.SLACK_CHANNEL_ID }}" -d "text=ok" https://slack.com/api/chat.postMessage
+        env:
+          SLACK_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+
+      - name: Teams webhook
+        run: |
+          curl -H 'Content-Type: application/json' -d '{"text":"Deployed"}' "${{ secrets.TEAMS_WEBHOOK_URL }}"
+
+      - name: wget notification
+        run: wget -qO- --post-data="text=deployed" --header="Authorization: Bearer ${{ secrets.NTFY_TOKEN }}" https://ntfy.sh/builds
+
+      - name: Message built from git metadata
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+            -d chat_id="${TG_CHAT}" \
+            -d text="$(git log -1 --pretty=%s)"
+
+      - name: Notifier actions need no curl at all
+        uses: 8398a7/action-slack@1111111111111111111111111111111111111111
+        with:
+          status: ${{ job.status }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+      - name: Telegram action
+        uses: appleboy/telegram-action@2222222222222222222222222222222222222222
+        with:
+          to: ${{ secrets.TELEGRAM_TO }}
+          token: ${{ secrets.TELEGRAM_TOKEN }}
+          message: Build finished
+
+      - name: Printing the environment is not sending it
+        run: |
+          env | sort > environment.txt
+          printenv GITHUB_SHA
+          set -euo pipefail
+
+      - name: Authenticated API call to a deploy endpoint
+        run: |
+          curl -fsS -H "Authorization: Bearer ${{ secrets.DEPLOY_TOKEN }}" https://api.example.invalid/deploy
+
+      - name: GitHub API call with token header and JSON body
+        run: |
+          curl -fsS -X POST -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -d '{"body":"hello"}' https://api.github.com/repos/o/r/issues/1/comments
+
+      - name: Coverage upload to a known service
+        run: curl -fsS -F "token=$CODECOV_TOKEN" -F "file=@coverage.xml" https://uploader.codecov.io/upload
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+      - name: Piping something harmless
+        run: |
+          git log -1 --pretty=%s | curl -X POST -d @- https://hooks.slack.com/services/${{ secrets.SLACK_WEBHOOK_PATH }}

@@ -20,8 +20,8 @@
  *   ship-safe audit . --include-legal
  */
 
-import fs from 'fs';
 import path from 'path';
+import { readRepoFileStrict } from '../utils/fs-boundary.js';
 import { BaseAgent, createFinding } from './base-agent.js';
 
 // =============================================================================
@@ -166,11 +166,11 @@ export class LegalRiskAgent extends BaseAgent {
   _scanNpm(rootPath) {
     const findings = [];
     const pkgPath = path.join(rootPath, 'package.json');
-    if (!fs.existsSync(pkgPath)) return findings;
+    if (!this.isRepoFile(rootPath, pkgPath)) return findings;
 
     let pkg;
     try {
-      pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      pkg = JSON.parse(readRepoFileStrict(rootPath, pkgPath));
     } catch {
       return findings;
     }
@@ -206,7 +206,7 @@ export class LegalRiskAgent extends BaseAgent {
   _scanPython(rootPath) {
     const findings = [];
     const reqPath = path.join(rootPath, 'requirements.txt');
-    if (!fs.existsSync(reqPath)) return findings;
+    if (!this.isRepoFile(rootPath, reqPath)) return findings;
 
     const lines = (this.readFile(reqPath) || '').split('\n');
     for (let i = 0; i < lines.length; i++) {
@@ -240,7 +240,7 @@ export class LegalRiskAgent extends BaseAgent {
   _scanCargo(rootPath) {
     const findings = [];
     const cargoPath = path.join(rootPath, 'Cargo.toml');
-    if (!fs.existsSync(cargoPath)) return findings;
+    if (!this.isRepoFile(rootPath, cargoPath)) return findings;
 
     const content = this.readFile(cargoPath) || '';
     // Match lines like: package-name = "1.2.3" or package-name = { version = "1.2.3" }
@@ -270,7 +270,7 @@ export class LegalRiskAgent extends BaseAgent {
   _scanGoMod(rootPath) {
     const findings = [];
     const goModPath = path.join(rootPath, 'go.mod');
-    if (!fs.existsSync(goModPath)) return findings;
+    if (!this.isRepoFile(rootPath, goModPath)) return findings;
 
     const lines = (this.readFile(goModPath) || '').split('\n');
     for (const line of lines) {

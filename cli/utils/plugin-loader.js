@@ -54,8 +54,12 @@
  *   A crashing or hanging plugin does not affect other agents.
  *
  * SECURITY NOTE:
- *   Plugins are arbitrary code executed from the local filesystem. Never install
- *   plugins from untrusted sources. ship-safe will warn if plugins are detected.
+ *   Plugins are arbitrary code from the folder being scanned, and Ship Safe is
+ *   routinely pointed at folders nobody has reviewed yet. Loading them by
+ *   default meant any repository could run code on the machine scanning it by
+ *   committing `.ship-safe/agents/x.js`. They now load only when the person
+ *   running the scan opts in (`--allow-plugins` or SHIP_SAFE_ALLOW_PLUGINS=1).
+ *   Nothing inside the scanned folder can turn this on.
  */
 
 import fs from 'fs';
@@ -65,13 +69,26 @@ import { pathToFileURL } from 'url';
 const PLUGIN_DIR = '.ship-safe/agents';
 
 /**
+ * Whether the user running Ship Safe opted in to loading plugins. Only the
+ * command line and the process environment count; repository files do not.
+ */
+export function pluginsAllowed(options = {}) {
+  if (options.allowPlugins === true) return true;
+  return process.env.SHIP_SAFE_ALLOW_PLUGINS === '1';
+}
+
+/**
  * Load custom agent plugins from .ship-safe/agents/*.js
  *
+ * Returns [] unless the caller opted in (see pluginsAllowed).
+ *
  * @param {string} rootPath — project root directory
- * @param {object} options  — { verbose, quiet }
+ * @param {object} options  — { verbose, quiet, allowPlugins }
  * @returns {Promise<object[]>} — array of instantiated agent objects
  */
 export async function loadPlugins(rootPath, options = {}) {
+  if (!pluginsAllowed(options)) return [];
+
   const pluginDir = path.join(rootPath, PLUGIN_DIR);
 
   if (!fs.existsSync(pluginDir)) return [];

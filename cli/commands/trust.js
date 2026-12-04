@@ -94,13 +94,23 @@ export async function trustCommand(targetPath = '.', options = {}) {
     renderHuman(absolutePath, findings, table, reachability);
   }
 
-  process.exitCode = findings.length > 0 ? 1 : 0;
+  // Low and info findings are context (a lazy-fetch remote, an include that
+  // points outside the folder). They are printed, but only medium and above
+  // mean "do not open this folder yet" and fail the command.
+  process.exitCode = findings.some(isBlocking) ? 1 : 0;
   return findings;
 }
 
 // =============================================================================
 // OUTPUT
 // =============================================================================
+
+const BLOCKING_SEVERITIES = new Set(['critical', 'high', 'medium']);
+
+/** Whether a finding should fail `ship-safe trust` (medium and above). */
+export function isBlocking(finding) {
+  return BLOCKING_SEVERITIES.has(finding.severity);
+}
 
 /**
  * The machine-readable report.
@@ -133,7 +143,10 @@ function buildReport(rootPath, findings, table, reachability) {
     },
     checked: [
       '.git/config',
+      '.git/config.worktree',
       '.git/hooks/',
+      '.git/modules/*/config',
+      '.git/modules/*/hooks/',
       '.vscode/tasks.json',
       '.devcontainer/',
       '.envrc',
@@ -141,6 +154,7 @@ function buildReport(rootPath, findings, table, reachability) {
     ],
     summary: {
       total: findings.length,
+      blocking: findings.filter(isBlocking).length,
       bySeverity: counts,
       verdict: findings.length === 0 ? 'no-sinks-found' : 'sinks-found',
     },
@@ -207,7 +221,9 @@ function renderHuman(rootPath, findings, table, reachability) {
 
   out.write(`${chalk.bold(critical > 0 ? chalk.red(summary) : summary)}\n`);
   out.write(
-    `${chalk.gray('Do not open this folder with a coding agent or editor until these are resolved.')}\n`
+    `${chalk.gray(findings.some(isBlocking)
+      ? 'Do not open this folder with a coding agent or editor until these are resolved.'
+      : 'These are low-severity context only; review them, but nothing here blocks opening the folder.')}\n`
   );
   out.write(`${chalk.gray(tableFooter(table))}\n\n`);
 }

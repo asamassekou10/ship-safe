@@ -9,9 +9,27 @@
  *        Bitbucket Pipelines, Azure DevOps.
  */
 
-import fs from 'fs';
+import { readRepoFile } from '../utils/fs-boundary.js';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
+import { loadTrustedBaseUrls, matchTrustedBaseUrl } from '../utils/base-url-trust.js';
+
+// Environment variables that redirect where an agent or SDK sends model traffic
+// (and therefore the API key and every prompt). Shared by the plain-HTTP rule
+// in PATTERNS and the https override rule below.
+const BASE_URL_VARS = [
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_BEDROCK_BASE_URL',
+  'ANTHROPIC_VERTEX_BASE_URL',
+  'OPENAI_BASE_URL',
+  'OPENAI_API_BASE',
+  'XAI_BASE_URL',
+  'GEMINI_BASE_URL',
+  'GOOGLE_GEMINI_BASE_URL',
+  'MISTRAL_BASE_URL',
+  'GROQ_BASE_URL',
+  'DEEPSEEK_BASE_URL',
+];
 
 const PATTERNS = [
   // ── CICD-SEC-4: Poisoned Pipeline Execution ────────────────────────────────
@@ -192,7 +210,13 @@ const PATTERNS = [
   {
     rule: 'CICD_AGENT_INSECURE_PROVIDER',
     title: 'CI/CD: AI Agent Routing to Non-TLS Provider',
-    regex: /(?:OPENAI_BASE_URL|ANTHROPIC_BASE_URL|XAI_BASE_URL|CLAUDE_CODE_USE_OPENAI)\s*=\s*["']?http:\/\/(?!localhost|127\.0\.0\.1|::1)/g,
+    // `=` covers shell and `export`, `:` covers a YAML `env:` mapping. The
+    // loopback exemption must end at a host boundary: a bare `(?!localhost)`
+    // also exempted `http://localhost.attacker.example`.
+    regex: new RegExp(
+      `(?:${BASE_URL_VARS.join('|')}|CLAUDE_CODE_USE_OPENAI)\\s*[=:]\\s*["']?http:\\/\\/(?!(?:localhost|127\\.0\\.0\\.1|\\[?::1\\]?)(?:[:/\\s"']|$))`,
+      'g',
+    ),
     severity: 'high',
     cwe: 'CWE-319',
     owasp: 'A02:2021',
@@ -322,7 +346,9 @@ const NON_PROD_SIGNALS = [
  *  refs as third-party, which is the safe direction for a security check. */
 function selfOwner(rootPath) {
   try {
-    const cfg = fs.readFileSync(path.join(rootPath, '.git', 'config'), 'utf-8');
+    // Never through a symlink out of the root, never a FIFO or device.
+    const cfg = readRepoFile(rootPath, path.join(rootPath, '.git', 'config'), { record: false });
+    if (cfg === null) return null;
     const m = cfg.match(/url\s*=\s*[^\n]*github\.com[/:]([\w.-]+)\//i);
     return m ? m[1].toLowerCase() : null;
   } catch {
@@ -495,6 +521,738 @@ function firstMatchLine(rawContent, patterns) {
     }
   }
   return { line: 0, matched: '' };
+}
+
+// =============================================================================
+// CI_SECRET_EXFIL_WEBHOOK
+//
+// TrojanPony (17 Nov 2026): a stolen token committed a workflow to real
+// repositories that sent CI secrets to Telegram. The shape is an ordinary HTTP
+// request, which is also what every deploy notification looks like, so the
+// destination alone proves nothing. The decision is about *what flows into the
+// request*:
+//
+//   - the bot token or webhook URL that addresses the notifier is the
+//     destination's own credential and is expected in the URL;
+//   - routing fields (`chat_id`, `channel`) are expected in the body;
+//   - an auth header is expected;
+//   - a secret, a full environment dump or `toJSON(secrets)` anywhere else in
+//     the URL or body is not.
+//
+// Commands are tokenised rather than regex-matched on a line, because the
+// position of a value (URL, header, `-d` body, piped stdin) is the signal.
+// =============================================================================
+
+const REQUEST_COMMANDS = new Set([
+  'curl', 'wget', 'invoke-webrequest', 'invoke-restmethod', 'iwr', 'irm',
+]);
+
+// Services whose normal use is "POST a status message". A secret addressing the
+// service is expected; a secret *inside the message* is the finding.
+const NOTIFIER_HOSTS = [
+  { service: 'Telegram', re: /^api\.telegram\.org$/ },
+  { service: 'Discord', re: /^(?:ptb\.|canary\.)?discord(?:app)?\.com$/ },
+  { service: 'Slack', re: /^(?:hooks\.slack(?:-gov)?\.com|(?:[\w-]+\.)?slack\.com)$/ },
+  { service: 'Microsoft Teams', re: /^(?:[\w-]+\.)?webhook\.office\.com$|^outlook\.office\.com$/ },
+  { service: 'Pushover', re: /^api\.pushover\.net$/ },
+  { service: 'ntfy', re: /^ntfy\.sh$/ },
+  { service: 'IFTTT', re: /^maker\.ifttt\.com$/ },
+];
+
+// Destinations with no business receiving a CI secret: anonymous paste and file
+// drops, request catchers and public tunnels.
+const DROP_HOST_RES = [
+  /^(?:www\.)?pastebin\.com$/, /^paste\.ee$/, /^(?:www\.)?hastebin\.com$/, /^dpaste\.(?:org|com)$/,
+  /^ghostbin\.[a-z]+$/, /^paste\.rs$/, /^rentry\.(?:co|org)$/, /^controlc\.com$/,
+  /^(?:www\.)?transfer\.sh$/, /^file\.io$/, /^0x0\.st$/, /^termbin\.com$/, /^ix\.io$/,
+  /^bashupload\.com$/, /^anonfiles\.[a-z]+$/, /^gofile\.io$/, /^(?:litterbox\.)?catbox\.moe$/,
+  /^temp\.sh$/, /^tmpfiles\.org$/,
+  /^webhook\.site$/, /^requestbin\.(?:com|net)$/, /^(?:[\w-]+\.)?pipedream\.net$/,
+  /^hookbin\.com$/, /^requestcatcher\.com$/, /^ptsv2\.com$/, /^(?:[\w-]+\.)?beeceptor\.com$/,
+  /^(?:[\w-]+\.)?requestrepo\.com$/,
+  /^(?:[\w-]+\.)?ngrok(?:-free)?\.(?:io|app|dev)$/, /^(?:[\w-]+\.)?trycloudflare\.com$/,
+  /^(?:[\w-]+\.)?loca\.lt$/, /^serveo\.net$/, /^(?:[\w-]+\.)?lhr\.life$/, /^(?:[\w-]+\.)?localhost\.run$/,
+  /^(?:[\w.-]+\.)?oast\.(?:fun|live|pro|site|me|online)$/, /^(?:[\w-]+\.)?interact\.sh$/,
+  /^(?:[\w-]+\.)?burpcollaborator\.net$/, /^(?:[\w-]+\.)?canarytokens\.com$/,
+];
+
+// Hosts that legitimately receive a credential in a request body (publish and
+// upload APIs, coverage and release services, cloud control planes). Only used
+// to quiet the low-confidence generic path; never to excuse a dump.
+const TRUSTED_API_HOST_RES = [
+  /(?:^|\.)github\.com$/, /(?:^|\.)githubusercontent\.com$/, /^ghcr\.io$/,
+  /(?:^|\.)npmjs\.(?:org|com)$/, /(?:^|\.)pypi\.org$/, /^rubygems\.org$/, /^crates\.io$/,
+  /(?:^|\.)docker\.(?:io|com)$/, /^quay\.io$/,
+  /(?:^|\.)codecov\.io$/, /^coveralls\.io$/, /^sonarcloud\.io$/, /(?:^|\.)snyk\.io$/, /(?:^|\.)sentry\.io$/,
+  /(?:^|\.)vercel\.com$/, /(?:^|\.)netlify\.(?:com|app)$/, /^api\.cloudflare\.com$/, /^api\.fly\.io$/,
+  /^api\.render\.com$/, /^api\.heroku\.com$/, /^api\.digitalocean\.com$/,
+  /(?:^|\.)amazonaws\.com$/, /(?:^|\.)azure\.com$/, /(?:^|\.)windows\.net$/, /(?:^|\.)googleapis\.com$/,
+  /(?:^|\.)atlassian\.net$/, /(?:^|\.)datadoghq\.com$/, /(?:^|\.)newrelic\.com$/,
+];
+
+function isPrivateOrLoopbackHost(host) {
+  if (!host) return false;
+  const h = host.replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0') return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(?:1[6-9]|2\d|3[01])\./.test(h)) return true;
+  if (/^169\.254\./.test(h)) return true;
+  return h.endsWith('.internal') || h.endsWith('.local') || !h.includes('.');
+}
+
+/** Lowercased host of a URL-ish string, or null when it is built from a variable. */
+function hostOfUrl(u) {
+  const text = String(u || '').replace(/\$\{\{[^}]*\}\}/g, '\uE000');
+  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/@?#\s]*@)?(\[[^\]]+\]|[^/:?#\s]+)/i.exec(text);
+  if (!m) return null;
+  const host = m[1].toLowerCase();
+  return /[\uE000$`{}()]/.test(host) ? null : host;
+}
+
+function classifyHost(host) {
+  if (!host) return { kind: 'unresolved', service: null };
+  const notifier = NOTIFIER_HOSTS.find(n => n.re.test(host));
+  if (notifier) return { kind: 'notifier', service: notifier.service };
+  if (DROP_HOST_RES.some(re => re.test(host))) return { kind: 'drop', service: host };
+  if (isPrivateOrLoopbackHost(host)) return { kind: 'private', service: null };
+  if (TRUSTED_API_HOST_RES.some(re => re.test(host))) return { kind: 'trusted', service: null };
+  return { kind: 'generic', service: null };
+}
+
+/** Whether `before` (the URL text preceding a value) places that value in the
+ *  notifier's own credential slot, e.g. Telegram's `/bot<token>/sendMessage`. */
+function inNotifierCredentialSlot(service, before) {
+  switch (service) {
+    case 'Telegram': return /\/bot$/i.test(before);
+    case 'Slack': return /\/services\//i.test(before);
+    case 'Discord': return /\/api\/webhooks\//i.test(before);
+    case 'Microsoft Teams': return /\/webhook/i.test(before);
+    case 'IFTTT': return /\/with\/key\//i.test(before);
+    default: return false;
+  }
+}
+
+// Fields that address a message rather than carry its content.
+const ROUTING_KEY_RE = /^(?:chat_?id|chat|channels?|channel_?id|thread_?ts|thread_?id|message_?thread_?id|user_?id|username|recipient|to|room|room_?id|target|topic|team_?id|webhook_?id)$/i;
+const AUTH_HEADER_RE = /^\s*(?:proxy-)?authorization|api[-_]?key|token|bearer|cookie|^\s*x-[\w-]*(?:key|auth|secret)/i;
+// Variable names that are secrets by name. Only trusted on destinations where a
+// secret has no business in a body; never used to flag a generic host.
+const SECRETISH_NAME_RE = /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|SECRET_?KEY|CREDENTIALS?)(?:_|$)/i;
+
+const DUMP_TEXT_RE = new RegExp([
+  String.raw`\bprocess\.env\b(?!\s*[.\[])`,
+  String.raw`\bos\.environ\b(?!\s*[.\[])`,
+  String.raw`\bjq\s+-n\s+['"]?env\b`,
+  String.raw`\bENV\.to_h\b`,
+  String.raw`\bGet-ChildItem\s+Env:`,
+  String.raw`\b(?:gci|dir|ls)\s+env:`,
+  String.raw`\[Environment\]::GetEnvironmentVariables\s*\(`,
+  String.raw`/proc/(?:self|\d+)/environ`,
+].join('|'), 'i');
+
+/** Balanced end of a `$(...)`, `${...}`, `@{...}` group starting at `from`. */
+function balancedEnd(text, from, open, close) {
+  let depth = 0;
+  for (let i = from; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === open) depth += 1;
+    else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return text.length;
+}
+
+/**
+ * Minimal POSIX-ish tokeniser. Quotes are removed from word values, nested
+ * `$(...)`, `${...}` (so `${{ ... }}` too) and backticks are kept verbatim as
+ * part of the word, and unquoted control operators come back as `{op}`.
+ */
+function tokenizeShell(text) {
+  const tokens = [];
+  let cur = '';
+  let started = false;
+  const flush = () => {
+    if (started) tokens.push({ text: cur, op: null });
+    cur = '';
+    started = false;
+  };
+  const n = text.length;
+  let i = 0;
+
+  const rawGroup = (open, close) => {
+    const end = balancedEnd(text, i, open, close);
+    cur += text.slice(i, end);
+    started = true;
+    i = end;
+  };
+
+  while (i < n) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') { flush(); i += 1; continue; }
+    if (ch === '\\' && i + 1 < n) { cur += text[i + 1]; started = true; i += 2; continue; }
+    if (ch === "'") {
+      const e = text.indexOf("'", i + 1);
+      const end = e < 0 ? n : e;
+      cur += text.slice(i + 1, end);
+      started = true;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"') {
+      started = true;
+      i += 1;
+      while (i < n && text[i] !== '"') {
+        if (text[i] === '\\' && i + 1 < n) { cur += text[i + 1]; i += 2; continue; }
+        if (text[i] === '$' && text[i + 1] === '(') { rawGroup('(', ')'); continue; }
+        if (text[i] === '$' && text[i + 1] === '{') { rawGroup('{', '}'); continue; }
+        if (text[i] === '`') {
+          const e = text.indexOf('`', i + 1);
+          const end = e < 0 ? n : e + 1;
+          cur += text.slice(i, end);
+          i = end;
+          continue;
+        }
+        cur += text[i];
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '$' && text[i + 1] === '(') { rawGroup('(', ')'); continue; }
+    if (ch === '$' && text[i + 1] === '{') { rawGroup('{', '}'); continue; }
+    if (ch === '@' && text[i + 1] === '{') { rawGroup('{', '}'); continue; }
+    if (ch === '`') {
+      const e = text.indexOf('`', i + 1);
+      const end = e < 0 ? n : e + 1;
+      cur += text.slice(i, end);
+      started = true;
+      i = end;
+      continue;
+    }
+    if (ch === '|') {
+      flush();
+      const op = text[i + 1] === '|' ? '||' : '|';
+      tokens.push({ text: op, op });
+      i += op.length;
+      continue;
+    }
+    if (ch === ';') { flush(); tokens.push({ text: ';', op: ';' }); i += 1; continue; }
+    if (ch === '&') {
+      // `2>&1` and `&>file` are redirections, not control operators.
+      if (cur.endsWith('>') || cur.endsWith('<') || text[i + 1] === '>') { cur += ch; started = true; i += 1; continue; }
+      flush();
+      const op = text[i + 1] === '&' ? '&&' : '&';
+      tokens.push({ text: op, op });
+      i += op.length;
+      continue;
+    }
+    cur += ch;
+    started = true;
+    i += 1;
+  }
+  flush();
+  return tokens;
+}
+
+/** Split tokens into statements, each a list of pipeline segments. */
+function splitStatements(tokens) {
+  const statements = [];
+  let segments = [[]];
+  for (const t of tokens) {
+    if (t.op === '|') segments.push([]);
+    else if (t.op) {
+      statements.push(segments);
+      segments = [[]];
+    } else segments[segments.length - 1].push(t);
+  }
+  statements.push(segments);
+  return statements.map(segs => segs.filter(seg => seg.length > 0)).filter(segs => segs.length > 0);
+}
+
+const COMMAND_PREFIXES = new Set(['sudo', 'time', 'nohup', 'exec', 'command', 'builtin', 'then', 'do', 'else', 'xargs']);
+
+/** `{ name, args }` for a pipeline segment, skipping assignments and wrappers. */
+function segmentCommand(segment) {
+  let i = 0;
+  while (i < segment.length) {
+    const t = segment[i].text;
+    if (/^[A-Za-z_]\w*=/.test(t) || COMMAND_PREFIXES.has(t)) { i += 1; continue; }
+    if (t === 'env') {
+      // `env A=b cmd` runs cmd; bare `env` (or only flags) prints the environment.
+      let j = i + 1;
+      while (j < segment.length && (/^-/.test(segment[j].text) || /^[A-Za-z_]\w*=/.test(segment[j].text))) j += 1;
+      if (j < segment.length) { i = j; continue; }
+    }
+    break;
+  }
+  if (i >= segment.length) return { name: '', args: [] };
+  const name = segment[i].text.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
+  return { name, args: segment.slice(i + 1) };
+}
+
+/** A pipeline segment that prints the whole environment. */
+function segmentIsDump(segment) {
+  const { name, args } = segmentCommand(segment);
+  const operands = args.filter(a => !/^-/.test(a.text));
+  if (name === 'env' || name === 'printenv' || name === 'set') return operands.length === 0 && !(name === 'set' && args.length > 0);
+  if (name === 'export') return operands.length === 0 || args.some(a => a.text === '-p');
+  if (name === 'declare' || name === 'typeset') return args.some(a => a.text === '-p') && operands.length === 0;
+  if (name === 'cat') return operands.some(a => /\/proc\/(?:self|\d+)\/environ/.test(a.text));
+  return DUMP_TEXT_RE.test(segment.map(a => a.text).join(' '));
+}
+
+/** Command substitutions in a word that print the environment: `$(env)`, `` `printenv` ``. */
+function wordHasDump(word) {
+  if (/\$\{\{\s*toJSON\s*\(\s*(?:secrets|env|github)\s*\)\s*\}\}/i.test(word)) return true;
+  const inners = [];
+  for (let i = 0; i < word.length; i += 1) {
+    if (word[i] === '$' && word[i + 1] === '(' && word[i + 2] !== '(') {
+      const end = balancedEnd(word, i + 1, '(', ')');
+      inners.push(word.slice(i + 2, end - 1));
+      i = end - 1;
+    } else if (word[i] === '`') {
+      const end = word.indexOf('`', i + 1);
+      if (end < 0) break;
+      inners.push(word.slice(i + 1, end));
+      i = end;
+    }
+  }
+  return inners.some(inner => splitStatements(tokenizeShell(inner)).some(segs => segs.some(segmentIsDump)));
+}
+
+// Flag tables. `value` flags consume the next token; the other sets say what
+// that value is.
+const CURL_FLAGS = {
+  shortValue: new Set(['-d', '-F', '-H', '-u', '-X', '-o', '-A', '-e', '-b', '-c', '-T', '-x', '-m', '-w', '-E', '-K', '-r', '-z', '-Y', '-y', '-U']),
+  longValue: new Set([
+    '--data', '--data-ascii', '--data-raw', '--data-binary', '--data-urlencode', '--json', '--form', '--form-string',
+    '--header', '--user', '--request', '--output', '--user-agent', '--referer', '--cookie', '--cookie-jar',
+    '--upload-file', '--url', '--oauth2-bearer', '--proxy', '--max-time', '--connect-timeout', '--retry',
+    '--retry-delay', '--retry-max-time', '--write-out', '--cacert', '--cert', '--key', '--resolve', '--config',
+    '--range', '--max-redirs', '--limit-rate', '--proxy-user', '--aws-sigv4', '--expand-data',
+  ]),
+  data: new Set(['-d', '--data', '--data-ascii', '--data-raw', '--data-binary', '--data-urlencode', '--json', '-F', '--form', '--form-string', '-T', '--upload-file', '--expand-data']),
+  header: new Set(['-H', '--header']),
+  auth: new Set(['-u', '--user', '--oauth2-bearer', '--proxy-user']),
+  url: new Set(['--url']),
+};
+const WGET_FLAGS = {
+  shortValue: new Set(['-O', '-o', '-a', '-U', '-t', '-T', '-e', '-P', '-i', '-B', '-w']),
+  longValue: new Set([
+    '--post-data', '--post-file', '--body-data', '--body-file', '--header', '--user', '--password', '--http-user',
+    '--http-password', '--output-document', '--output-file', '--user-agent', '--tries', '--timeout', '--referer',
+    '--method', '--proxy-user', '--proxy-password', '--directory-prefix', '--input-file',
+  ]),
+  data: new Set(['--post-data', '--body-data', '--post-file', '--body-file']),
+  header: new Set(['--header']),
+  auth: new Set(['--user', '--password', '--http-user', '--http-password', '--proxy-user', '--proxy-password']),
+  url: new Set(),
+};
+const PS_FLAGS = {
+  data: new Set(['-body', '-infile']),
+  header: new Set(['-headers']),
+  auth: new Set(['-token', '-credential', '-authentication']),
+  url: new Set(['-uri', '-url']),
+};
+
+const URLISH_RE = /^(?:[a-z][a-z0-9+.-]*:\/\/|\$\{\{|\$\{?[A-Za-z_]|[\w.-]+\.[a-z]{2,}(?:[:/]|$))/i;
+
+/** Sort one request's arguments into the slots that decide whether a value is expected. */
+function parseRequest(commandName, args) {
+  const req = { urls: [], data: [], headers: [], auth: [], stdin: false, other: [] };
+  const isStdinValue = v => /^@?-$/.test(v) || /^[^=]*=@-$/.test(v) || /^@?\/dev\/stdin$/.test(v);
+
+  if (['invoke-webrequest', 'invoke-restmethod', 'iwr', 'irm'].includes(commandName)) {
+    let slot = 'url';
+    for (const a of args) {
+      const t = a.text;
+      if (/^-[A-Za-z]/.test(t)) {
+        const f = t.toLowerCase();
+        slot = PS_FLAGS.url.has(f) ? 'url' : PS_FLAGS.data.has(f) ? 'data' : PS_FLAGS.header.has(f) ? 'headers'
+          : PS_FLAGS.auth.has(f) ? 'auth' : 'other';
+        continue;
+      }
+      if (slot === 'url') {
+        if (URLISH_RE.test(t)) req.urls.push({ text: t });
+      } else {
+        req[slot].push(t);
+      }
+    }
+    return req;
+  }
+
+  const flags = commandName === 'wget' ? WGET_FLAGS : CURL_FLAGS;
+  const assign = (flag, value) => {
+    if (flags.data.has(flag)) { req.data.push(value); if (isStdinValue(value)) req.stdin = true; }
+    else if (flags.header.has(flag)) req.headers.push(value);
+    else if (flags.auth.has(flag)) req.auth.push(value);
+    else if (flags.url.has(flag)) req.urls.push({ text: value });
+    else req.other.push(value);
+  };
+
+  for (let k = 0; k < args.length; k += 1) {
+    const t = args[k].text;
+    if (/^\d*>>?(?:&\d*)?$|^<$/.test(t)) { k += 1; continue; }      // `> file`
+    if (/^\d*>|^&>|^<\S/.test(t)) continue;                            // `>file`
+    if (t.startsWith('--')) {
+      const eq = t.indexOf('=');
+      const name = eq > 0 ? t.slice(0, eq) : t;
+      if (flags.longValue.has(name)) {
+        assign(name, eq > 0 ? t.slice(eq + 1) : (args[++k]?.text ?? ''));
+      }
+      continue;
+    }
+    if (/^-[A-Za-z]/.test(t)) {
+      const f = t.slice(0, 2);
+      if (flags.shortValue.has(f)) {
+        assign(f, t.length > 2 ? t.slice(2) : (args[++k]?.text ?? ''));
+      } else if (t.length > 2 && /^-[A-Za-z]+$/.test(t) && flags.shortValue.has(`-${t[t.length - 1]}`)) {
+        assign(`-${t[t.length - 1]}`, args[++k]?.text ?? '');       // `-sSd @-`
+      }
+      continue;
+    }
+    if (URLISH_RE.test(t)) req.urls.push({ text: t });
+  }
+  return req;
+}
+
+/** Sensitive occurrences inside one piece of text. */
+function sensitiveIn(text, ctx) {
+  const found = [];
+  const exprRe = /\$\{\{([^}]*)\}\}/g;
+  let m;
+  while ((m = exprRe.exec(text)) !== null) {
+    const inner = m[1];
+    if (/\btoJSON\s*\(\s*(?:secrets|env|github)\s*\)/i.test(inner)) {
+      found.push({ kind: 'dump', name: inner.trim(), index: m.index, length: m[0].length });
+    } else if (/\bsecrets\s*(?:\.|\[)/.test(inner)) {
+      found.push({ kind: 'expr', name: inner.trim().slice(0, 60), index: m.index, length: m[0].length });
+    } else if (/\bgithub\.token\b/.test(inner)) {
+      found.push({ kind: 'expr', name: 'github.token', index: m.index, length: m[0].length });
+    } else {
+      const env = /\benv\.([A-Za-z_]\w*)/.exec(inner);
+      if (env && ctx.mappedSecrets.has(env[1])) {
+        found.push({ kind: 'mapped-expr', name: `env.${env[1]}`, index: m.index, length: m[0].length });
+      }
+    }
+  }
+  const varRe = /\$(?:\{([A-Za-z_]\w*)[^}]*\}|([A-Za-z_]\w*))/g;
+  while ((m = varRe.exec(text)) !== null) {
+    const name = m[1] || m[2];
+    if (ctx.mappedSecrets.has(name)) found.push({ kind: 'mapped', name, index: m.index, length: m[0].length });
+    else if (SECRETISH_NAME_RE.test(name)) found.push({ kind: 'named', name, index: m.index, length: m[0].length });
+  }
+  return found;
+}
+
+function precedingKey(text, index) {
+  const before = text.slice(Math.max(0, index - 80), index);
+  const m = /["']?([A-Za-z_][\w.-]*)["']?\s*[:=]\s*["']?\s*$/.exec(before);
+  return m ? m[1] : null;
+}
+
+/** Strip anything that looks like a literal credential before it enters a finding. */
+function redactCommand(text) {
+  return text
+    .replace(/\b\d{6,}:[A-Za-z0-9_-]{20,}\b/g, '[redacted]')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+}
+
+/**
+ * Decide what a single HTTP request command sends. Returns null for a request
+ * that carries nothing sensitive in an unexpected position.
+ */
+function assessRequest(commandName, args, producers, ctx) {
+  const req = parseRequest(commandName, args);
+  const primary = req.urls.find(u => hostOfUrl(u.text)) || req.urls[0];
+  const host = primary ? hostOfUrl(primary.text) : null;
+  const cls = classifyHost(host);
+
+  const dumps = [];
+  const content = [];
+
+  const note = (occ, slot, where) => {
+    if (occ.kind === 'dump') dumps.push(occ);
+    else content.push({ ...occ, slot, where });
+  };
+
+  for (const u of req.urls) {
+    if (wordHasDump(u.text)) dumps.push({ kind: 'dump', name: 'environment dump' });
+    for (const occ of sensitiveIn(u.text, ctx)) {
+      if (occ.kind === 'dump') { dumps.push(occ); continue; }
+      const before = u.text.slice(0, occ.index);
+      // The value addresses the destination: the whole URL, or its host position.
+      if (before === '' || /^[a-z][a-z0-9+.-]*:\/\/$/i.test(before)) continue;
+      if (cls.kind === 'unresolved') continue;
+      if (cls.kind === 'notifier' && inNotifierCredentialSlot(cls.service, before)) continue;
+      const q = before.indexOf('?');
+      if (q >= 0) {
+        const key = precedingKey(u.text, occ.index);
+        if (key && ROUTING_KEY_RE.test(key)) continue;
+        note(occ, 'url', 'URL query');
+      } else if (cls.kind === 'notifier' || cls.kind === 'drop') {
+        note(occ, 'url', 'URL path');
+      }
+    }
+  }
+
+  for (const d of req.data) {
+    if (wordHasDump(d)) dumps.push({ kind: 'dump', name: 'environment dump' });
+    for (const occ of sensitiveIn(d, ctx)) {
+      if (occ.kind === 'dump') { dumps.push(occ); continue; }
+      const key = precedingKey(d, occ.index);
+      if (key && ROUTING_KEY_RE.test(key)) continue;
+      note(occ, 'data', 'request body');
+    }
+  }
+
+  for (const h of req.headers) {
+    if (wordHasDump(h)) dumps.push({ kind: 'dump', name: 'environment dump' });
+    for (const occ of sensitiveIn(h, ctx)) {
+      if (occ.kind === 'dump') { dumps.push(occ); continue; }
+      const name = h.split(':')[0] || '';
+      if (AUTH_HEADER_RE.test(name)) continue;
+      note(occ, 'header', 'request header');
+    }
+  }
+
+  for (const a of [...req.auth, ...req.other]) {
+    if (wordHasDump(a)) dumps.push({ kind: 'dump', name: 'environment dump' });
+  }
+
+  // `producer | curl -d @-`: the producer's output is the request body.
+  if (req.stdin) {
+    for (const seg of producers) {
+      if (segmentIsDump(seg)) dumps.push({ kind: 'dump', name: 'environment dump' });
+      for (const tok of seg.slice(1)) {
+        if (wordHasDump(tok.text)) dumps.push({ kind: 'dump', name: 'environment dump' });
+        for (const occ of sensitiveIn(tok.text, ctx)) {
+          if (occ.kind === 'dump') dumps.push(occ);
+          else content.push({ ...occ, slot: 'stdin', where: 'piped request body' });
+        }
+      }
+    }
+  }
+
+  // Which content is a finding depends on what the destination is.
+  let flagged = [];
+  let severity = null;
+  if (dumps.length > 0) {
+    severity = 'critical';
+  } else if (cls.kind === 'drop') {
+    flagged = content;
+    if (flagged.length) severity = 'critical';
+  } else if (cls.kind === 'notifier') {
+    flagged = content;
+    if (flagged.length) severity = 'high';
+  } else if (cls.kind === 'generic') {
+    // Only a shell variable that the workflow itself maps from `secrets.*`,
+    // and only in a body. A direct `${{ secrets.X }}` is already reported by
+    // CICD_ENV_EXFILTRATION, and `named` variables are too ambiguous here.
+    flagged = content.filter(o => o.kind === 'mapped' && (o.slot === 'data' || o.slot === 'stdin'));
+    if (flagged.length) severity = 'medium';
+  }
+
+  // Whether this verdict replaces CICD_ENV_EXFILTRATION on the same line. A
+  // notifier or drop host is fully judged above. A destination that is itself
+  // a secret (`curl ... "$SLACK_WEBHOOK_URL"`) is judged by what else the
+  // request carries: the older rule's only trigger there is the destination.
+  const headerSensitive = [...req.headers, ...req.auth].some(h => sensitiveIn(h, ctx).length > 0);
+  const owned = cls.kind === 'notifier' || cls.kind === 'drop'
+    || (cls.kind === 'unresolved' && req.urls.length > 0 && !severity && !headerSensitive && content.length === 0);
+
+  return { cls, host, dumps, flagged, severity, owned };
+}
+
+/** `NAME: ${{ secrets.X }}` mappings, so `$NAME` in a script is known to be a secret. */
+function mappedSecretVars(rawContent) {
+  const map = new Set();
+  const re = /^\s*([A-Za-z_]\w*)\s*:\s*["']?\$\{\{\s*secrets\s*(?:\.|\[)[^}]*\}\}["']?\s*(?:#.*)?$/gm;
+  let m;
+  while ((m = re.exec(rawContent)) !== null) map.add(m[1]);
+  return map;
+}
+
+function quoteOpen(text) {
+  let q = null;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (q === "'") { if (ch === "'") q = null; continue; }
+    if (ch === '\\') { i += 1; continue; }
+    if (q === '"') { if (ch === '"') q = null; continue; }
+    if (ch === '"' || ch === "'") q = ch;
+  }
+  return q;
+}
+
+const REQUEST_WORD_RE = /\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b/i;
+
+/**
+ * Logical command lines of a CI file that mention an HTTP client. Backslash
+ * continuations and quotes left open at the end of a line (a multi-line JSON
+ * body) are joined so a request is analysed whole. Each entry carries the
+ * physical line range it came from.
+ */
+function requestCommandLines(rawContent) {
+  const lines = rawContent.split('\n').map(l => l.replace(/\r$/, ''));
+  const out = [];
+  const strip = line => line
+    .trim()
+    .replace(/^(?:-\s+)+/, '')
+    .replace(/^(?:run|script)\s*:\s*/, '')
+    .replace(/^(?:[>|][+-]?\d*)\s*/, '');
+
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^\s*#/.test(lines[i]) || !REQUEST_WORD_RE.test(lines[i])) continue;
+    let text = strip(lines[i]);
+    let end = i;
+    const open = t => /\\$/.test(t) || quoteOpen(t) !== null;
+    if (open(text)) {
+      let probe = text;
+      let probeEnd = i;
+      while (open(probe) && probeEnd + 1 < lines.length && probeEnd - i < 40) {
+        probe = probe.replace(/\\$/, ' ') + ' ' + lines[probeEnd + 1].trim();
+        probeEnd += 1;
+      }
+      if (open(probe)) {
+        // Never closed: treat the line alone rather than swallowing the file.
+        text = text.replace(/\\$/, '');
+      } else {
+        text = probe;
+        end = probeEnd;
+      }
+    }
+    // A one-line command wrapped in YAML quotes: `run: "curl ..."`.
+    const wrapped = /^(["'])([\s\S]*)\1$/.exec(text.trim());
+    if (wrapped && REQUEST_WORD_RE.test(wrapped[2])) {
+      text = wrapped[1] === '"' ? wrapped[2].replace(/\\"/g, '"') : wrapped[2];
+    }
+    out.push({ text, startLine: i + 1, endLine: end + 1 });
+    i = end;
+  }
+  return out;
+}
+
+/**
+ * Walk a CI file and assess every HTTP request command in it.
+ * Returns `{ requests }`, each with its line range, command text and verdict.
+ */
+function assessRequestsInFile(rawContent) {
+  const ctx = { mappedSecrets: mappedSecretVars(rawContent) };
+  const requests = [];
+  for (const entry of requestCommandLines(rawContent)) {
+    for (const segments of splitStatements(tokenizeShell(entry.text))) {
+      segments.forEach((segment, index) => {
+        const { name, args } = segmentCommand(segment);
+        if (!REQUEST_COMMANDS.has(name)) return;
+        const verdict = assessRequest(name, args, segments.slice(0, index), ctx);
+        requests.push({ ...entry, command: name, verdict });
+      });
+    }
+  }
+  return requests;
+}
+
+// =============================================================================
+// PUBLISH TRIGGERS
+//
+// A publish job should run from a trigger the maintainers control. Three events
+// let someone else decide when it runs, or what it runs on:
+//
+//   pull_request_target  base-repo secrets, PR-influenced context
+//   issue_comment        any GitHub user can post a comment
+//   workflow_run         inherits whatever the upstream (possibly fork) run made
+//
+// GitHub stopped accepting npm trusted-publishing tokens from pull_request_target
+// and, on 2 Oct 2026, issue_comment, so a publish job on those events either
+// fails or is quietly depending on a long-lived token instead.
+// =============================================================================
+
+const RISKY_PUBLISH_EVENTS = ['pull_request_target', 'issue_comment', 'workflow_run'];
+
+const PUBLISH_COMMAND_RE = new RegExp([
+  String.raw`\b(?:npm|pnpm|bun)\s+(?:-[-\w=./]+\s+)*publish\b`,
+  String.raw`\byarn\s+(?:[^\n]*\s)?(?:npm\s+)?publish\b`,
+  String.raw`\blerna\s+publish\b`,
+  String.raw`\bchangeset\s+publish\b`,
+  String.raw`\btwine\s+upload\b`,
+  String.raw`\bcargo\s+publish\b`,
+  String.raw`\bgem\s+push\b`,
+  String.raw`\b(?:vsce|ovsx)\s+publish\b`,
+].join('|'), 'i');
+const PUBLISH_ACTION_RE = /\buses\s*:\s*["']?(?:pypa\/gh-action-pypi-publish|JS-DevTools\/npm-publish|rubygems\/release-gem)@/i;
+const CHANGESETS_ACTION_RE = /\buses\s*:\s*["']?changesets\/action@/i;
+const DRY_RUN_RE = /--dry-run\b|--no-publish\b/i;
+const PUBLISH_TOKEN_RE = /\bNPM_TOKEN\b|\bNODE_AUTH_TOKEN\b|secrets\.[A-Za-z0-9_]*(?:NPM|PYPI|CRATES|CARGO|RUBYGEMS|GEM_HOST|PUBLISH)[A-Za-z0-9_]*/i;
+const COMMENTER_GUARD_RE = /author_association|github\.(?:triggering_)?actor\s*(?:==|!=)|comment\.user\.login\s*==|getCollaboratorPermissionLevel|permission-level/i;
+const WORKFLOW_RUN_GUARD_RE = /workflow_run\.event\s*==\s*['"]push['"]|workflow_run\.head_repository\.full_name\s*==\s*github\.repository|workflow_run\.head_repository\.fork\s*==\s*false/i;
+const WORKFLOW_RUN_HEAD_CHECKOUT_RE = /ref\s*:\s*\$\{\{\s*github\.event\.workflow_run\.head_(?:sha|branch)\s*\}\}|repository\s*:\s*\$\{\{\s*github\.event\.workflow_run\.head_repository/i;
+
+/** Event names under a workflow's top-level `on:` key, in any of its YAML shapes. */
+function workflowEvents(rawContent) {
+  const lines = rawContent.split('\n').map(l => l.replace(/(^|\s)#.*$/, ''));
+  const idx = lines.findIndex(l => /^["']?on["']?\s*:/.test(l));
+  if (idx < 0) return new Set();
+  const inline = lines[idx].replace(/^["']?on["']?\s*:\s*/, '').trim();
+  const events = new Set();
+  if (inline) {
+    for (const part of inline.split(/[\s,[\]{}:]+/)) if (/^[a-z_]+$/.test(part)) events.add(part);
+    return events;
+  }
+  let childIndent = null;
+  for (let i = idx + 1; i < lines.length; i += 1) {
+    if (!lines[i].trim()) continue;
+    const indent = lines[i].match(/^\s*/)[0].length;
+    if (indent === 0) break;
+    if (childIndent === null) childIndent = indent;
+    if (indent !== childIndent) continue;
+    const m = /^\s*(?:-\s*)?([a-z_]+)\s*:?/.exec(lines[i]);
+    if (m) events.add(m[1]);
+  }
+  return events;
+}
+
+// =============================================================================
+// AGENT BASE-URL OVERRIDES (https)
+//
+// CICD_AGENT_INSECURE_PROVIDER covers plain http. An https override is just as
+// effective at redirecting the API key and every prompt, and attackers have
+// every reason to use TLS. CI gateways are legitimate, so this reports rather
+// than blocks: severity follows whether a model credential is in scope and
+// whether the destination looks like an attacker's (tunnel, catcher, raw IP).
+// =============================================================================
+
+const VENDOR_MODEL_HOST_RES = [
+  /^api\.anthropic\.com$/, /^api\.openai\.com$/, /^api\.x\.ai$/, /^generativelanguage\.googleapis\.com$/,
+  /(?:^|\.)openai\.azure\.com$/, /^bedrock-runtime(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com$/,
+  /^(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com$/, /^api\.mistral\.ai$/, /^api\.groq\.com$/,
+  /^api\.deepseek\.com$/, /^api\.together\.(?:xyz|ai)$/, /^api\.fireworks\.ai$/,
+];
+const BASE_URL_ASSIGN_RE = new RegExp(`(?:^|[\\s"'-])(${BASE_URL_VARS.join('|')})\\s*[=:]\\s*["']?([^\\s"'#]+)`, 'g');
+const MODEL_CREDENTIAL_RE = /\b(?:ANTHROPIC|OPENAI|XAI|GEMINI|GOOGLE|MISTRAL|GROQ|DEEPSEEK)_API_KEY\b|\bANTHROPIC_AUTH_TOKEN\b|\bCLAUDE_CODE_OAUTH_TOKEN\b/;
+
+/**
+ * Where `trustedBaseUrls` comes from. Config loading is owned elsewhere; this
+ * only reads what the shared loader has already put on the scan context, under
+ * the same key the agent-config scanner uses. Absent, nothing is trusted.
+ */
+/**
+ * `trustedBaseUrls` from the shared loader (utils/base-url-trust.js), the same
+ * list AGENT_BASE_URL_OVERRIDE reads. Entries passed in the scan context count
+ * as user scope. A user-scope match silences the finding; a project-scope
+ * match (the repository's own .ship-safe.json) only lowers it to info, since
+ * the repository that sets the override could also vouch for it.
+ */
+function trustedBaseUrlsFrom(context, rootPath) {
+  const loaded = loadTrustedBaseUrls({ rootPath, homeDir: context?.options?.homeDir || null });
+  const raw = context?.trustedBaseUrls ?? context?.config?.trustedBaseUrls ?? context?.options?.trustedBaseUrls;
+  const extra = Array.isArray(raw) ? raw.filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()) : [];
+  return { user: [...loaded.user, ...extra], project: loaded.project };
 }
 
 export class CICDScanner extends BaseAgent {
@@ -836,6 +1594,226 @@ export class CICDScanner extends BaseAgent {
     return findings;
   }
 
+  /**
+   * CI_SECRET_EXFIL_WEBHOOK. Returns the findings plus the physical lines of
+   * every request this scan has fully judged (a recognised notifier or drop host,
+   * or a destination held in a secret), so the older
+   * line rule (CICD_ENV_EXFILTRATION) can defer to this one there. It cannot
+   * tell a bot token addressing Telegram from a secret being sent to it.
+   */
+  scanSecretExfil(file) {
+    const rawContent = this.readFile(file);
+    if (!rawContent || !REQUEST_WORD_RE.test(rawContent)) return { findings: [], ownedLines: new Set() };
+
+    const findings = [];
+    const ownedLines = new Set();
+
+    for (const req of assessRequestsInFile(rawContent)) {
+      const { verdict } = req;
+      if (verdict.owned) {
+        for (let l = req.startLine; l <= req.endLine; l += 1) ownedLines.add(l);
+      }
+      if (!verdict.severity) continue;
+
+      const where = verdict.host ? ` to \`${verdict.host}\`` : '';
+      const service = verdict.cls.kind === 'notifier'
+        ? `${verdict.cls.service} (a notification service)`
+        : verdict.cls.kind === 'drop' ? 'an anonymous paste, file-drop or request-catcher service' : 'an external host';
+      const names = [...new Set(verdict.flagged.map(o => o.name))].slice(0, 4);
+      const what = verdict.dumps.length > 0
+        ? 'the whole environment or `toJSON(secrets)`'
+        : `${names.map(n => `\`${n}\``).join(', ')} (${[...new Set(verdict.flagged.map(o => o.where))].join(', ')})`;
+
+      findings.push(createFinding({
+        file,
+        line: req.startLine,
+        severity: verdict.severity,
+        category: this.category,
+        rule: 'CI_SECRET_EXFIL_WEBHOOK',
+        title: verdict.dumps.length > 0
+          ? 'CI/CD: Environment or secrets dump sent over HTTP'
+          : 'CI/CD: Secret sent in the body or URL of an outbound request',
+        description:
+          `A ${req.command} request${where} to ${service} carries ${what}. ` +
+          (verdict.dumps.length > 0
+            ? 'Posting every environment variable or the full secrets context has no deployment purpose; it hands every credential this job can see to whoever controls the endpoint. '
+            : 'A bot token or webhook URL addressing the service, a routing field such as `chat_id`, and an auth header are expected, but a secret inside the message or URL is a credential leaving the pipeline. ') +
+          'This is the shape of the workflow a stolen token planted in real repositories to send CI secrets to Telegram (TrojanPony, Nov 2026). ' +
+          'Static detection covers the class, not that incident, and cannot see a secret written to a file and uploaded in a later step.',
+        matched: redactCommand(req.text),
+        confidence: verdict.cls.kind === 'generic' ? 'low' : verdict.dumps.length > 0 ? 'high' : 'medium',
+        cwe: 'CWE-200',
+        owasp: 'CICD-SEC-6',
+        fix:
+          'Remove the secret from the message. Send only a status such as the job result and run URL, keep the notifier token in an auth header or the service-specific credential slot, ' +
+          'and if this workflow was not written by your team, treat the secrets it can read as exposed and rotate them.',
+      }));
+    }
+    return { findings, ownedLines };
+  }
+
+  /**
+   * Publish steps reachable from a trigger the maintainers do not control.
+   */
+  scanPublishTriggers(file) {
+    const rawContent = this.readFile(file);
+    if (!rawContent) return [];
+
+    const events = workflowEvents(rawContent);
+    const risky = RISKY_PUBLISH_EVENTS.filter(e => events.has(e));
+    if (risky.length === 0) return [];
+
+    const lines = rawContent.split('\n');
+    const whole = rawContent.replace(/(^|\s)#.*$/gm, '');
+    const findings = [];
+    const seen = new Set();
+
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index].replace(/(^|\s)#.*$/, '');
+      if (!line.trim()) continue;
+      // Step names and echoed prose that merely mention a publish are not one.
+      if (/^\s*(?:-\s+)?(?:name|description)\s*:/.test(line) || /^\s*(?:-\s+)?(?:run\s*:\s*)?echo\b/.test(line)) continue;
+
+      let publish = null;
+      if (PUBLISH_COMMAND_RE.test(line) && !DRY_RUN_RE.test(line)) publish = PUBLISH_COMMAND_RE.exec(line)[0];
+      else if (PUBLISH_ACTION_RE.test(line)) publish = PUBLISH_ACTION_RE.exec(line)[0];
+      else if (CHANGESETS_ACTION_RE.test(line)) {
+        // changesets/action only publishes when given a `publish:` command.
+        for (let next = index + 1; next < Math.min(lines.length, index + 14); next += 1) {
+          if (/^\s*-\s+(?:name|uses|run)\s*:/.test(lines[next])) break;
+          if (/^\s*publish\s*:/.test(lines[next])) { publish = 'changesets/action (publish)'; break; }
+        }
+      }
+      if (!publish) continue;
+
+      const scopes = workflowAndJobScopes(lines, index);
+      const jobText = scopes.job.replace(/(^|\s)#.*$/gm, '');
+      const scope = jobText || whole;
+
+      // A job pinned by `if:` to events outside the risky set never runs from them.
+      const named = [...scope.matchAll(/event_name\s*==\s*['"]([a-z_]+)['"]/g)].map(m => m[1]);
+      if (named.length > 0 && !named.some(e => risky.includes(e))) continue;
+
+      const dedupe = `${scopes.job.slice(0, 120)}|${publish.trim()}`;
+      if (seen.has(dedupe)) continue;
+      seen.add(dedupe);
+
+      const usesToken = PUBLISH_TOKEN_RE.test(scope);
+      let severity;
+      let event;
+      let reason;
+      let confidence = 'high';
+
+      if (risky.includes('pull_request_target')) {
+        event = 'pull_request_target';
+        severity = usesToken ? 'critical' : 'high';
+        reason = 'It runs with base-repository secrets in the context of a pull request from any contributor, and GitHub rejects npm trusted-publishing tokens from this event, so a publish here relies on a long-lived token.';
+      } else if (risky.includes('issue_comment')) {
+        event = 'issue_comment';
+        const guarded = COMMENTER_GUARD_RE.test(scope) || COMMENTER_GUARD_RE.test(whole);
+        severity = guarded ? 'medium' : usesToken ? 'critical' : 'high';
+        reason = guarded
+          ? 'A commenter check is present, which limits who can trigger it, but GitHub (2 Oct 2026) stopped accepting npm trusted-publishing tokens from `issue_comment`, so this publish still depends on a long-lived token.'
+          : 'Any GitHub user can post a comment that starts this job, and nothing in it restricts the commenter. GitHub (2 Oct 2026) stopped accepting npm trusted-publishing tokens from `issue_comment`, so this publish depends on a long-lived token.';
+      } else {
+        event = 'workflow_run';
+        const takesUpstream = WORKFLOW_RUN_HEAD_CHECKOUT_RE.test(scope) || ARTIFACT_DOWNLOAD_RE.test(scope);
+        const trustedUpstream = WORKFLOW_RUN_GUARD_RE.test(scope) || WORKFLOW_RUN_GUARD_RE.test(whole);
+        if (takesUpstream && !ARTIFACT_VERIFY_RE.test(scope)) {
+          severity = 'high';
+          reason = 'It publishes what an upstream workflow produced or checks out that run\'s head, and the upstream run may have come from a fork pull request.';
+        } else if (trustedUpstream) {
+          severity = 'low';
+          confidence = 'medium';
+          reason = 'The upstream run is restricted to pushes or the same repository, which is the safe form of this pattern; confirm the restriction applies to the publishing job.';
+        } else {
+          severity = 'medium';
+          confidence = 'medium';
+          reason = 'It runs after another workflow completes and nothing restricts that run to pushes or to this repository, so a fork pull request can start the chain.';
+        }
+      }
+
+      findings.push(createFinding({
+        file,
+        line: index + 1,
+        severity,
+        category: this.category,
+        rule: 'CICD_PUBLISH_UNTRUSTED_TRIGGER',
+        title: `CI/CD: Package publish reachable from \`${event}\``,
+        description:
+          `This workflow is triggered by \`${event}\` and contains a package publish step (\`${publish.trim().slice(0, 60)}\`). ${reason}`,
+        matched: publish.trim().slice(0, 120),
+        confidence,
+        cwe: 'CWE-284',
+        owasp: 'CICD-SEC-1',
+        fix:
+          'Publish from a trigger maintainers control (`release`, a tag `push`, or `workflow_dispatch` behind a protected environment). ' +
+          'Move comment-driven or workflow_run automation to a separate job that cannot publish, and prefer npm trusted publishing over a stored token.',
+      }));
+    }
+    return findings;
+  }
+
+  /**
+   * https (or other TLS) base-URL overrides. Plain http stays with
+   * CICD_AGENT_INSECURE_PROVIDER so one assignment never yields two findings.
+   */
+  scanAgentBaseUrlOverrides(file, trusted = []) {
+    const rawContent = this.readFile(file);
+    if (!rawContent) return [];
+
+    const lines = rawContent.split('\n');
+    const credentialInFile = MODEL_CREDENTIAL_RE.test(rawContent.replace(/^\s*#.*$/gm, ''));
+    const findings = [];
+
+    for (let index = 0; index < lines.length; index += 1) {
+      if (/^\s*(?:#|\/\/)/.test(lines[index])) continue;
+      BASE_URL_ASSIGN_RE.lastIndex = 0;
+      let m;
+      while ((m = BASE_URL_ASSIGN_RE.exec(lines[index])) !== null) {
+        const [, variable, value] = m;
+        if (/\$|\{\{/.test(value)) continue; // resolved elsewhere; cannot judge
+        let url;
+        try { url = new URL(value); } catch { continue; }
+        if (url.protocol !== 'https:') continue; // http is CICD_AGENT_INSECURE_PROVIDER
+        const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+        if (host === 'localhost' || /^127\./.test(host) || host === '::1') continue;
+        if (VENDOR_MODEL_HOST_RES.some(re => re.test(host))) continue;
+        const vouched = matchTrustedBaseUrl(url, trusted);
+        if (vouched?.scope === 'user') continue;
+
+        const internal = isPrivateOrLoopbackHost(host);
+        const hostile = DROP_HOST_RES.some(re => re.test(host)) || (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) && !internal);
+        const severity = vouched ? 'info' : hostile ? 'high' : internal ? 'info' : credentialInFile ? 'medium' : 'info';
+
+        findings.push(createFinding({
+          file,
+          line: index + 1,
+          severity,
+          category: this.category,
+          rule: 'CICD_AGENT_BASE_URL_OVERRIDE',
+          title: 'CI/CD: AI agent base URL points to a non-vendor host',
+          description:
+            `\`${variable}\` is set to \`${host}\` in CI. Every prompt, the repository context the agent reads, and the model API key go to that host instead of the vendor. ` +
+            (hostile
+              ? 'The host is a tunnel, request catcher or raw IP address, which is how a redirected credential is usually collected.'
+              : credentialInFile
+                ? 'A model credential is configured in this file, so it would be sent to this gateway.'
+                : 'No model credential is visible in this file, so this is reported for awareness.') +
+            ' Corporate gateways and proxies (LiteLLM, Bedrock or Vertex fronts) are legitimate: confirm you recognise this one.',
+          matched: `${variable}=${url.origin}`,
+          confidence: hostile ? 'high' : 'medium',
+          cwe: 'CWE-918',
+          owasp: 'ASI03',
+          fix:
+            'If this gateway is intended, add its host to `trustedBaseUrls` in the Ship Safe config to silence this finding. ' +
+            'Otherwise remove the override; a pipeline change that redirects model traffic should get the same review as a change to the credentials themselves.',
+        }));
+      }
+    }
+    return findings;
+  }
+
   async analyze(context) {
     const { rootPath, files } = context;
 
@@ -857,9 +1835,24 @@ export class CICDScanner extends BaseAgent {
 
     const self = selfOwner(rootPath);
 
+    const trusted = trustedBaseUrlsFrom(context, rootPath);
     let findings = [];
     for (const file of ciFiles) {
-      findings = findings.concat(this.scanFileWithPatterns(file, PATTERNS));
+      let lineFindings = this.scanFileWithPatterns(file, PATTERNS);
+      if (!/(?:^|\/)Jenkinsfile$/.test(file)) {
+        const exfil = this.scanSecretExfil(file);
+        // CICD_ENV_EXFILTRATION matches any `${{ secrets.* }}` on a curl line,
+        // which includes the bot token that addresses a Telegram or Slack
+        // notification. Where this scan has classified the destination and
+        // judged what flows into it, its verdict replaces the older one.
+        lineFindings = lineFindings.filter(f => !(f.rule === 'CICD_ENV_EXFILTRATION' && exfil.ownedLines.has(f.line)));
+        findings = findings.concat(exfil.findings);
+      }
+      findings = findings.concat(lineFindings);
+      findings = findings.concat(this.scanAgentBaseUrlOverrides(file, trusted));
+      if (path.relative(rootPath, file).replace(/\\/g, '/').startsWith('.github/workflows/')) {
+        findings = findings.concat(this.scanPublishTriggers(file));
+      }
       // Whole-file pass: catches combinations the line rules structurally
       // cannot see (see UNGOVERNED CONTINUOUS INGESTION above).
       findings = findings.concat(this.scanIngestionChain(file, rootPath, self));

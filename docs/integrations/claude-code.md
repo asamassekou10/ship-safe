@@ -12,7 +12,7 @@ The installer copies stable hook scripts to `~/.ship-safe/hooks/` and registers 
 
 - `PreToolUse` blocks critical secrets and dangerous shell commands before execution.
 - `PostToolUse` scans completed writes and reports advisory findings in the session.
-- `statusLine` shows `Protected by Ship Safe` only when both enforcement hooks and their scripts are ready.
+- `statusLine` shows `Ship Safe hooks active` only when both enforcement hooks and their scripts are ready, `Ship Safe hooks incomplete` when only some are, and `Ship Safe hooks off` otherwise. It reports configuration, not proof that a hook ran, and it does not mean the full repository scanner is running.
 
 Check the installation with:
 

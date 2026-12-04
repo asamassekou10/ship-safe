@@ -33,6 +33,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { checkRepoPath, isRepoDirectory, readRegularFile, readRepoFile } from './fs-boundary.js';
 import { MCP_CONFIG_FILES } from '../agents/mcp-security-agent.js';
 import { createFinding } from '../agents/base-agent.js';
 import { attachEvidence, createClaim } from './evidence.js';
@@ -126,7 +127,7 @@ function capability(graph, node) {
 function readSettings(graph, rootPath) {
   for (const rel of SETTINGS_FILES) {
     const abs = path.join(rootPath, rel);
-    const parsed = readJson(abs);
+    const parsed = readJson(abs, rootPath);
     if (!parsed) continue;
 
     graph.sources.push(rel);
@@ -211,7 +212,8 @@ function readMcpConfigs(graph, rootPath, { includeEnvironment, homeDir }) {
   }
 
   for (const { abs, rel, scope } of candidates) {
-    const parsed = readJson(abs);
+    // Project files stay inside the root; the user's own files may be links.
+    const parsed = readJson(abs, scope === 'project' ? rootPath : null);
     if (!parsed) continue;
 
     const servers = parsed.json.mcpServers || parsed.json.servers || parsed.json.mcp?.servers || {};
@@ -271,7 +273,7 @@ function readMcpConfigs(graph, rootPath, { includeEnvironment, homeDir }) {
 function readInstructionFiles(graph, rootPath) {
   for (const rel of INSTRUCTION_FILES) {
     const abs = path.join(rootPath, rel);
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+    if (!checkRepoPath(rootPath, abs).ok) continue;
     graph.sources.push(rel);
     graph.surfaces.push({
       id: `surface:${rel}`,
@@ -289,7 +291,7 @@ function readInstructionFiles(graph, rootPath) {
  */
 function readWorkflows(graph, rootPath) {
   const dir = path.join(rootPath, '.github', 'workflows');
-  if (!fs.existsSync(dir)) return;
+  if (!isRepoDirectory(rootPath, dir)) return;
 
   let entries;
   try {
@@ -298,8 +300,8 @@ function readWorkflows(graph, rootPath) {
 
   for (const entry of entries) {
     const rel = path.join('.github', 'workflows', entry).replace(/\\/g, '/');
-    let text;
-    try { text = fs.readFileSync(path.join(dir, entry), 'utf-8'); } catch { continue; }
+    const text = readRepoFile(rootPath, path.join(dir, entry));
+    if (text === null) continue;
     graph.sources.push(rel);
 
     const lines = text.split('\n');
@@ -509,12 +511,20 @@ function truncate(value, max = 60) {
 // READING HELPERS
 // =============================================================================
 
-function readJson(abs) {
+/**
+ * With `rootPath`, the file is repository content and is read only as a
+ * regular file inside the root. Without it, the file is the user's own and a
+ * final symlink is followed; FIFOs and devices are refused either way.
+ */
+function readJson(abs, rootPath = null) {
   let text;
-  try {
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
-    text = fs.readFileSync(abs, 'utf-8');
-  } catch { return null; }
+  if (rootPath) {
+    text = readRepoFile(rootPath, abs);
+  } else {
+    const result = readRegularFile(abs, { followFinal: true });
+    text = result.error ? null : result.content;
+  }
+  if (text === null) return null;
 
   try {
     return { json: JSON.parse(stripJsonComments(text)), text };

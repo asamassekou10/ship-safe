@@ -22,6 +22,7 @@ import { isHighEntropyMatch } from '../utils/entropy.js';
 import { findingFingerprint } from '../utils/finding-fingerprint.js';
 import { compareFindingSets, snapshotFinding } from '../utils/finding-delta.js';
 import fg from '../utils/glob.js';
+import { writeFileNoFollow } from '../utils/fs-boundary.js';
 
 const BASELINE_FILE = '.ship-safe/baseline.json';
 
@@ -103,8 +104,6 @@ function loadBaseline(rootPath) {
  */
 function saveBaseline(rootPath, findings) {
   const baselinePath = path.join(rootPath, BASELINE_FILE);
-  const dir = path.dirname(baselinePath);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
   const baseline = {
     version: 2,
@@ -114,7 +113,7 @@ function saveBaseline(rootPath, findings) {
     findingCount: findings.length,
   };
 
-  fs.writeFileSync(baselinePath, JSON.stringify(baseline, null, 2));
+  writeFileNoFollow(baselinePath, JSON.stringify(baseline, null, 2), { root: rootPath });
   return baseline;
 }
 
