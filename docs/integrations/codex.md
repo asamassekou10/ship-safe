@@ -22,12 +22,12 @@ Codex reads MCP servers from `config.toml`:
 - **User:** `~/.codex/config.toml` (or `$CODEX_HOME/config.toml` if you set `CODEX_HOME`). Applies to every project.
 - **Project:** `.codex/config.toml` in a repository. Codex loads it only after you trust the project.
 
-Pin the package version so the server does not change between sessions. Replace `11.0.0` below with the Ship Safe version you have reviewed.
+Pin the package version so the server does not change between sessions. Replace `11.1.0` below with the Ship Safe version you have reviewed.
 
 ### Register with the CLI
 
 ```bash
-codex mcp add ship-safe -- npx -y ship-safe@11.0.0 mcp
+codex mcp add ship-safe -- npx -y ship-safe@11.1.0 mcp
 ```
 
 This writes a global entry to `~/.codex/config.toml`:
@@ -35,7 +35,7 @@ This writes a global entry to `~/.codex/config.toml`:
 ```toml
 [mcp_servers.ship-safe]
 command = "npx"
-args = ["-y", "ship-safe@11.0.0", "mcp"]
+args = ["-y", "ship-safe@11.1.0", "mcp"]
 ```
 
 ### Set the workspace explicitly
@@ -45,7 +45,7 @@ The Ship Safe MCP server treats its working directory as the MCP workspace: rela
 ```toml
 [mcp_servers.ship-safe]
 command = "npx"
-args = ["-y", "ship-safe@11.0.0", "mcp"]
+args = ["-y", "ship-safe@11.1.0", "mcp"]
 cwd = "/path/to/your/repo"
 startup_timeout_sec = 60
 ```
@@ -70,7 +70,7 @@ For MCP clients that use JSON configuration, the equivalent entry is:
   "mcpServers": {
     "ship-safe": {
       "command": "npx",
-      "args": ["-y", "ship-safe@11.0.0", "mcp"]
+      "args": ["-y", "ship-safe@11.1.0", "mcp"]
     }
   }
 }
@@ -135,7 +135,7 @@ Ask Codex to scan the repository before making security-sensitive changes, revie
 ## Troubleshooting
 
 - **`ship-safe` is missing from `/mcp`:** run `codex mcp list` to confirm the entry exists and is `enabled`. If it lives in a project `.codex/config.toml`, check that you have trusted the project. Then start a new session.
-- **Startup times out on first use:** `npx -y` downloads the package the first time it runs. Run `npx -y ship-safe@11.0.0 --version` once in a terminal, or raise `startup_timeout_sec`.
+- **Startup times out on first use:** `npx -y` downloads the package the first time it runs. Run `npx -y ship-safe@11.1.0 --version` once in a terminal, or raise `startup_timeout_sec`.
 - **`npx` not found:** Codex must find `npx` on its `PATH`. Install Node.js, restart your terminal or editor, or use the full path to `npx` in `command`.
 - **`Path must stay within the MCP workspace`:** a suppression write or scan report output path is outside the server's working directory. Check `cwd` with `codex mcp get ship-safe` and choose a path inside it.
 - **A relative path scans the wrong directory:** set `cwd` explicitly (see [Set the workspace explicitly](#set-the-workspace-explicitly)), or pass an absolute path.
@@ -153,12 +153,14 @@ To pause the server without removing it, set `enabled = false` on the entry.
 
 ## Tested versions
 
-Tested 2026-11-14.
+Tested 2026-11-14 (Windows) and 2026-12-04 (macOS).
 
 | What | Codex version | Node.js version | Ship Safe version | OS | Result |
 | --- | --- | --- | --- | --- | --- |
 | `codex mcp add` / `list` / `get` / `remove` | codex-cli 0.169.0 | 25.9.0 | 11.0.0 | Windows 11 | `add` wrote the entry shown above. `list` and `get` showed it as an enabled stdio server, including a hand-added `cwd`, `startup_timeout_sec` and `default_tools_approval_mode`. `remove` deleted the entry. Run against a throwaway `CODEX_HOME`. |
 | Ship Safe MCP server over stdio (no Codex) | n/a | 25.9.0 | 11.0.0 | Windows 11 | `initialize` succeeded, `tools/list` returned 7 tools, and `ship_safe_status` returned the JSON shown above. |
+| `codex mcp add` / `list` / `get` / `remove` | codex-cli 0.153.4 | 26.8.1 | 11.1.0 | macOS 26.5 | Same results as on Windows: `add` wrote the entry shown above, `list` and `get` showed the hand-added fields, and `remove` deleted the entry. Run against a throwaway `CODEX_HOME`. |
+| Ship Safe MCP server over stdio (no Codex) | n/a | 26.8.1 | 11.1.0 | macOS 26.5 | `tools/list` returned 7 tools with no annotations, and `ship_safe_status` returned the JSON shown above. |
 | `ship_safe_status` called by Codex in a session | not verified | | | | Needs a signed-in Codex session. |
 | IDE extension, ChatGPT desktop app | not verified | | | | |
 
