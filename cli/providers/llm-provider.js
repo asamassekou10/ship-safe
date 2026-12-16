@@ -204,12 +204,18 @@ class OpenAIProvider extends BaseLLMProvider {
       body.max_tokens = options.maxTokens || 16384;
     }
 
+    const headers = {
+      'Authorization': `Bearer ${this.apiKey}`,
+      'Content-Type': 'application/json',
+    };
+    try {
+      if (new URL(this.baseUrl).hostname.toLowerCase() === 'api.perplexity.ai') {
+        headers['X-Pplx-Integration'] = 'ship-safe';
+      }
+    } catch {}
     const response = await fetch(this.baseUrl, {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify(body),
     });
 
@@ -537,12 +543,18 @@ class OpenAICompatibleProvider extends OpenAIProvider {
    * Used by DeepAnalyzer multi-tier pipeline on non-Anthropic providers.
    */
   async completeWithTools(systemPrompt, userPrompt, toolName, inputSchema, options = {}) {
+    const headers = {
+      'Authorization': `Bearer ${this.apiKey}`,
+      'Content-Type': 'application/json',
+    };
+    try {
+      if (new URL(this.baseUrl).hostname.toLowerCase() === 'api.perplexity.ai') {
+        headers['X-Pplx-Integration'] = 'ship-safe';
+      }
+    } catch {}
     const response = await fetch(this.baseUrl, {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({
         model: options.model || this.model,
         max_tokens: options.maxTokens || 2048,
