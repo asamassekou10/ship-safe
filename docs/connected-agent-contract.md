@@ -1,14 +1,14 @@
 # Connected security-agent contract: proposal for #226
 
-Status: **proposed, not implemented or approved**. This does not describe a new
-permission broker that already ships. It extends the existing stdio
-MCP architecture rather than adding a transport or autonomous agent framework.
+Status: **proposed, not implemented or approved**. Ship Safe has
+no permission broker today. This proposal extends the existing stdio MCP
+architecture rather than adding a transport or autonomous agent framework.
 
 ## What each tool does today
 
 Measured by calling every tool on the real stdio server, with child processes,
 network requests and file writes recorded. "Workspace" is the server's working
-directory. Rows describe the code this document is committed with.
+directory. Rows describe 11.1.2.
 
 | Tool | Reads | Writes | Sends |
 | --- | --- | --- | --- |
@@ -18,7 +18,7 @@ directory. Rows describe the code this document is committed with.
 | `scan_repo` with `outputFile` | As above | A new file in the workspace, or an earlier Ship Safe report | Nothing |
 | `scan_repo` with `llm: true` | As above | As above | **Code excerpts to the first AI provider with a key**, up to a 50 cent budget |
 | `get_findings` | **Any path the user can read**, returned only if it is a report | Nothing | Nothing |
-| `suppress_finding` | One file in the workspace | One comment on one line of it; never for a critical finding | Nothing |
+| `suppress_finding` | One file in the workspace | One comment on one line of it. Refused for critical secrets, and scanners ignore it for any other critical finding | Nothing |
 
 Gaps this contract has to close:
 
