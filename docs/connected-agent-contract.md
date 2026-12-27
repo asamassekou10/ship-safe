@@ -1,6 +1,7 @@
 # Connected security-agent contract: proposal for #226
 
-Status: **proposed, not implemented or approved**. Ship Safe has
+Status: **decisions 1 to 10 accepted by the maintainer on 2026-12-27, not yet
+implemented**. The rest is still a proposal. Ship Safe has
 no permission broker today. This proposal extends the existing stdio MCP
 architecture rather than adding a transport or autonomous agent framework.
 
@@ -138,12 +139,11 @@ These are acceptance specifications, not claims of passing runtime tests:
 | Missing sandbox, denied network, timeout or cancellation | Explicit non-success; no host fallback |
 | Moved/renamed sink, empty comparison, incomplete rescan | No independent-verification claim |
 
-## Decisions before implementation
+## Decisions
 
-Each needs a maintainer's answer. The recommendation is a starting point, not a
-decision already made.
+Accepted by the maintainer on 2026-12-27.
 
-| # | Decision | Recommendation |
+| # | Question | Decision |
 | --- | --- | --- |
 | 1 | What may the read tools read? | Only authorized roots. The default root is the server's working directory. |
 | 2 | How does a person authorize another root? | `ship-safe mcp --root <dir>`, repeatable, in the client's config. Never a tool argument, and never a client-supplied MCP root on its own. |
