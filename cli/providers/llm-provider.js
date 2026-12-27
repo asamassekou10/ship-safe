@@ -189,6 +189,23 @@ class OpenAIProvider extends BaseLLMProvider {
     this.baseUrl = options.baseUrl || 'https://api.openai.com/v1/chat/completions';
   }
 
+  /**
+   * Request headers, shared by every OpenAI-compatible provider.
+   *
+   * X-Pplx-Integration tells Perplexity which tool a request came from. It is
+   * sent to Perplexity's API host only and carries nothing but the tool's name.
+   */
+  _headers() {
+    const headers = {
+      'Authorization': `Bearer ${this.apiKey}`,
+      'Content-Type': 'application/json',
+    };
+    if (URL.parse(this.baseUrl)?.hostname === 'api.perplexity.ai') {
+      headers['X-Pplx-Integration'] = 'ship-safe';
+    }
+    return headers;
+  }
+
   async complete(systemPrompt, userPrompt, options = {}) {
     const body = {
       model: this.model,
@@ -206,10 +223,7 @@ class OpenAIProvider extends BaseLLMProvider {
 
     const response = await fetch(this.baseUrl, {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers: this._headers(),
       body: JSON.stringify(body),
     });
 
@@ -244,9 +258,8 @@ class OpenAIProvider extends BaseLLMProvider {
     const response = await fetch(this.baseUrl, {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${this.apiKey}`,
-        'Content-Type':  'application/json',
-        'Accept':        'text/event-stream',
+        ...this._headers(),
+        'Accept': 'text/event-stream',
       },
       body: JSON.stringify(body),
     });
@@ -511,10 +524,7 @@ class OpenAICompatibleProvider extends OpenAIProvider {
 
     const response = await fetch(this.baseUrl, {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers: this._headers(),
       body: JSON.stringify(body),
     });
 
@@ -539,10 +549,7 @@ class OpenAICompatibleProvider extends OpenAIProvider {
   async completeWithTools(systemPrompt, userPrompt, toolName, inputSchema, options = {}) {
     const response = await fetch(this.baseUrl, {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers: this._headers(),
       body: JSON.stringify({
         model: options.model || this.model,
         max_tokens: options.maxTokens || 2048,
