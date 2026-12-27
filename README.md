@@ -350,6 +350,8 @@ Works with any provider — auto-detected from environment variables. Use `--pro
 
 Anthropic · OpenAI · Google · DeepSeek · Kimi K3 / Moonshot · Groq · Together · Mistral · xAI · Perplexity · Ollama · LM Studio · any OpenAI-compatible endpoint
 
+Requests to Perplexity carry an `X-Pplx-Integration: ship-safe` header, which tells Perplexity the request came from Ship Safe. No other provider receives it.
+
 Kimi defaults to `kimi-k3` through `MOONSHOT_API_KEY` or `KIMI_API_KEY`. Use `--provider kimi --model kimi-k3` for long-context GPT-Red and deep-analysis runs.
 
 For Kimi K3-specific long-context red teaming:
