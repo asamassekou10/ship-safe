@@ -19,7 +19,7 @@ Cursor reads MCP servers from two locations:
 - **Project:** `.cursor/mcp.json` in the repository root. Applies only to that project.
 - **User:** `~/.cursor/mcp.json` in your home directory. Applies to every project you open.
 
-Prefer the project configuration and deliberately select the repository you want to scan. Relative tool paths resolve from the server's working directory (the MCP workspace). Current read tools are not uniformly confined to that directory; the workspace checks on suppression writes and scan report output do not establish read isolation. Review every requested path. Pin the package version so the server does not change between sessions.
+Prefer the project configuration and deliberately select the repository you want to scan. Relative tool paths resolve from the server's working directory (the MCP workspace). From 11.2, every tool is limited to that directory and the folders you add (see [Permissions](#permissions-112-and-later)). In 11.1 and earlier, read tools are not confined to it, so review every requested path. Pin the package version so the server does not change between sessions.
 
 ### Project configuration (recommended)
 
@@ -43,7 +43,25 @@ Replace `11.0.0` with the Ship Safe version you have reviewed. Pass an explicitl
 
 `~/.cursor/mcp.json` uses the same format. A user-level configuration applies across projects, so do not assume the server's working directory matches the project you have open.
 
-Which directory Cursor uses as the server's working directory is not verified in this guide. `ship_safe_status` does not return a working directory or workspace root. Inspect the client launch configuration and logs, then use a small, non-sensitive fixture with a known marker and review the paths returned by a scan. This checks path resolution, not filesystem isolation. Do not rely on relative paths until you have confirmed their resolution.
+Which directory Cursor uses as the server's working directory is not verified in this guide. From 11.2, `ship_safe_status` lists the folders the server works in under `permissions.roots`. Earlier versions do not. Inspect the client launch configuration and logs, then use a small, non-sensitive fixture with a known marker and review the paths returned by a scan. This checks path resolution, not filesystem isolation. Do not rely on relative paths until you have confirmed their resolution.
+
+### Permissions (11.2 and later)
+
+By default the server only reads, and only inside its working directory. You widen that in `args`, after `"mcp"`:
+
+| Argument | What it allows |
+| --- | --- |
+| `"--root", "/path/to/folder"` | Reading another folder. Repeat it for more. `~/` works. |
+| `"--allow-write"` | `suppress_finding`, and saving reports with `scan_repo`'s `outputFile`, inside the folders above. |
+| `"--allow-llm"` | `scan_repo` with `llm: true`, which sends code excerpts to an AI provider. It uses a key from the server's environment, never one from the scanned repository. |
+
+An agent cannot turn these on: a refused call names the argument a person would have to add. If the server starts in your home folder or at the top of the disk, it has no folder to work in until you add `--root`.
+
+**Check project configs you did not write.** A repository can include its own `.cursor/mcp.json` with these arguments already in it. Read it before you trust the project.
+
+This limits what Ship Safe's tools do for the agent. It is not a sandbox for the agent, which may have file tools of its own.
+
+11.1 and earlier do not know these arguments and will not start with them. Those versions read any path you can read.
 
 ### Credentials
 
@@ -77,7 +95,7 @@ Describe this setup as **Ship Safe available in Cursor**, not as `Protected by S
 - **Server does not appear or shows an error:** open the Output panel, select **MCP Logs**, and check for startup errors.
 - **`npx` not found:** Cursor must find `npx` on its `PATH`. Install Node.js, restart Cursor, or use the full path to `npx` in `command`.
 - **First start is slow or times out:** `npx -y` downloads the package on first use. Run `npx -y ship-safe@11.0.0 --version` in a terminal once, then reload Cursor.
-- **`Path must stay within the MCP workspace`:** a suppression write or scan report output path failed its workspace check. Confirm the server's working directory and choose a write path inside it. Read tools do not uniformly enforce this boundary, so a successful read does not prove confinement.
+- **`Not permitted`:** the call needs a folder or a permission the server was not started with. The message names the argument to add. See [Permissions](#permissions-112-and-later). 11.1 and earlier say `Path must stay within the MCP workspace`, for writes only.
 - **Tools missing after a change:** toggle the server off and on, or reload the window.
 
 ## Remove

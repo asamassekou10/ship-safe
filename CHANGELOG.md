@@ -6,6 +6,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Changed
+The MCP server (`ship-safe mcp`) now does only what the person who set it up
+allows. **This changes existing setups.** Add what you need to `args` in your
+MCP client's config, after `"mcp"`; a refused call names the exact argument.
+
+- **Reads stay in the working directory.** Tools could read any path you can.
+  Add other folders with `--root <dir>`, once per folder. Symlinks that lead
+  out are not followed.
+- **The home folder and the top of the disk are not projects.** A server started
+  there needs `--root` before its file tools work.
+- **Writes are off.** `suppress_finding` and `scan_repo`'s `outputFile` need
+  `--allow-write`.
+- **AI provider analysis is off.** `llm: true` needs `--allow-llm`, and no longer
+  uses a key from the scanned repository's `.env`.
+- MCP scans no longer read agent configs in your home folder. The CLI still does.
+
+### Added
+- `ship_safe_status` lists the folders and permissions the server has.
+- `get_findings` marks its result `verified: false`, because a repository can
+  contain a forged report.
+
 ## [11.1.2] - 2026-12-27
 
 ### Security

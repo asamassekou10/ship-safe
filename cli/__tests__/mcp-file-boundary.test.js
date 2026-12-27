@@ -36,7 +36,7 @@ before(() => {
   outside = path.join(base, 'outside');
   fs.mkdirSync(workspace);
   nextId = 1;
-  server = spawn(process.execPath, [cli, 'mcp'], { cwd: workspace, stdio: ['pipe', 'pipe', 'inherit'] });
+  server = spawn(process.execPath, [cli, 'mcp', '--allow-write'], { cwd: workspace, stdio: ['pipe', 'pipe', 'inherit'] });
   let buffer = '';
   server.stdout.on('data', (chunk) => {
     buffer += chunk;

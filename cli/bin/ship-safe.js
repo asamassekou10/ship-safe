@@ -164,7 +164,10 @@ program
 // -----------------------------------------------------------------------------
 program
   .command('mcp')
-  .description('Start ship-safe as an MCP server (for Codex, Claude Desktop, Cursor, Windsurf, etc.)')
+  .description('Start ship-safe as an MCP server (for Codex, Claude Desktop, Cursor, Windsurf, etc.). Reads only the current folder unless told otherwise')
+  .option('--root <dir>', 'Also let the tools read this folder (repeatable)', (dir, dirs) => [...dirs, dir], [])
+  .option('--allow-write', 'Let agents add suppression comments and save reports')
+  .option('--allow-llm', 'Let agents request analysis that sends code excerpts to an AI provider')
   .action(mcpCommand);
 
 // -----------------------------------------------------------------------------

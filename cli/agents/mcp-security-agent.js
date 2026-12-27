@@ -1079,7 +1079,8 @@ export class MCPSecurityAgent extends BaseAgent {
     // meaningless to a pipeline whose runner is ephemeral. `ci` opts out by
     // default; --check-global-agents forces it on for persistent self-hosted
     // runners where a poisoned global config is a real concern.
-    if (context.options?.checkGlobalAgents !== false) {
+    // The MCP server passes scanHome: false, since nobody asked it to look there.
+    if (context.options?.checkGlobalAgents !== false && context.options?.scanHome !== false) {
       findings = findings.concat(this._detectShadowMcpConfigs(rootPath));
     }
 
