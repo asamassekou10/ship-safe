@@ -6,7 +6,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [Unreleased]
+## [11.2.1] - 2026-12-27
+
+Upgrade if you use `ship-safe trust` to check folders before opening them.
 
 ### Fixed
 - **`ship-safe trust` called some malicious folders clean.** It skipped hooks
@@ -19,7 +21,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 - `ship-safe trust` also checks repository MCP servers, and reports config it
-  could not read instead of calling the folder clean.
+  could not read instead of calling the folder clean. It now exits 1 for a
+  repository that defines a local MCP server, even an ordinary one.
 - `.cursor/hooks.json` and `.codex/hooks.json` are checked for hooks.
 - Claude Code settings that run a command, such as `apiKeyHelper`, `statusLine`
   and `NODE_OPTIONS` that loads a file, are reported.
