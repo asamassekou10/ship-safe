@@ -65,7 +65,8 @@ export async function trustCommand(targetPath = '.', options = {}) {
       rootPath: absolutePath,
       files: [],
       recon: {},
-      options: {},
+      // No other agent runs here to report what this one leaves to them.
+      options: { standalone: true },
     });
   } catch (error) {
     return fail(json, `Could not inspect the folder: ${error.message}`, absolutePath);
@@ -151,6 +152,8 @@ function buildReport(rootPath, findings, table, reachability) {
       '.devcontainer/',
       '.envrc',
       'repository-scoped agent hook config',
+      'Claude Code settings that run a command',
+      'repository MCP server config',
     ],
     summary: {
       total: findings.length,
@@ -187,14 +190,14 @@ function renderHuman(rootPath, findings, table, reachability) {
     out.write(`${chalk.green('✓')} No execution sinks found.\n\n`);
     out.write(
       `${chalk.gray('  Checked: .git/config, .git/hooks, .vscode/tasks.json, .devcontainer, .envrc,')}\n` +
-        `${chalk.gray('  and repository-scoped agent hook config.')}\n\n`
+        `${chalk.gray('  repository-scoped agent hooks and settings, and MCP server config.')}\n\n`
     );
     // Saying what was not checked is the difference between a useful pre-flight
     // and false assurance. This command reads configuration; it has not looked
     // at a single line of source.
     out.write(
-      `${chalk.gray('  This checks configuration that runs on open. It does not scan source code —')}\n` +
-        `${chalk.gray('  run `ship-safe scan` for that.')}\n\n`
+      `${chalk.gray('  This checks known configuration that runs on open. It does not read')}\n` +
+        `${chalk.gray('  .codex/config.toml or source code. Run `ship-safe scan` for source code.')}\n\n`
     );
     out.write(`${chalk.gray(`  ${tableFooter(table)}`)}\n\n`);
     return;

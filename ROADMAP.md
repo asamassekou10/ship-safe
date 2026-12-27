@@ -10,7 +10,17 @@ rule still needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.2.0, an MCP server with limits you set
+## Just shipped — 11.2.1, `trust` reports every startup hook
+
+`ship-safe trust` skipped the most dangerous agent hooks and called those
+folders clean. It now reports them, along with repository MCP servers, Cursor
+and Codex hook files, and config it could not read.
+
+Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.2.0, an MCP server with limits you set
 
 The MCP server does only what the person who set it up allows. Reads stay in the
 project unless you add `--root`, and writing files or sending code to an AI
