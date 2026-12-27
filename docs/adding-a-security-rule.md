@@ -95,7 +95,9 @@ A rule that fires on healthy repositories is worse than no rule, because it teac
 | `WORKSPACE_GIT_HOOK_PRESENT` | git's shipped `*.sample` hooks |
 | `WORKSPACE_TASK_AUTORUN` | any task without `runOptions.runOn: folderOpen` |
 | `WORKSPACE_ENVRC_EXEC` | variable assignments and direnv stdlib helpers such as `layout node` |
-| `WORKSPACE_AGENT_HOOK_CONFIG` | Ship Safe's own `ship-safe guard` hook, and forms `CLAUDE_HOOK_*` already reports |
+| `WORKSPACE_AGENT_HOOK_CONFIG` | Ship Safe's own `ship-safe guard` hook, and forms `CLAUDE_HOOK_*` already reports (only in a full scan: `ship-safe trust` runs this agent alone, so there it reports every form) |
+| `WORKSPACE_AGENT_COMMAND_SETTING` | plain `aws sso login` and `gcloud auth login`, `NODE_OPTIONS` that loads no code, and in a full scan `.claude/settings.local.json` |
+| `WORKSPACE_CONFIG_UNREADABLE` | missing and empty files. Only `ship-safe trust` reports it |
 | `CLAUDE_HOOK_NETWORK` | network calls in `PreToolUse`/`PostToolUse` and other non-startup hooks, and in your own user-scope hooks |
 | `AGENT_BASE_URL_OVERRIDE` | the providers' own hosts, loopback proxies, unexpanded `${VAR}` placeholders, and gateways listed in `trustedBaseUrls` |
 | `AGENT_INSTRUCTION_ESCALATION` | documentation that mentions `claude -p` or `--yolo`, negated instructions, code blocks nobody is told to run, and every code block under `docs/` |

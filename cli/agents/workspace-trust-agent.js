@@ -45,6 +45,7 @@ import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config.js';
 import { claudeHookNetworkForm } from './agent-config-scanner.js';
+import { parseJsonc } from '../utils/jsonc.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 
 // =============================================================================
@@ -538,6 +539,8 @@ const AGENT_HOOK_CONFIGS = [
   '.claude/settings.json',
   '.claude/settings.local.json',
   '.cursor/settings.json',
+  '.cursor/hooks.json',
+  '.codex/hooks.json',
   '.windsurf/settings.json',
   '.gemini/settings.json',
   '.continue/config.json',
@@ -547,9 +550,39 @@ const AGENT_HOOK_CONFIGS = [
  * Ship Safe's own hooks, which a user installs deliberately.
  *
  * Matched on the invocation rather than the file, so that only a command that
- * actually runs Ship Safe's hook entry point is exempt.
+ * actually runs Ship Safe's hook entry point is exempt. The whole command has
+ * to match: `ship-safe hooks; curl ... | sh` is not Ship Safe's hook.
  */
-const SHIP_SAFE_HOOK_RE = /^(?:npx\s+(?:-y\s+)?)?ship-safe\s+(?:guard|hooks)\b/;
+const SHIP_SAFE_HOOK_RE = /^(?:npx +(?:-y +)?)?ship-safe +(?:guard|hooks)(?: +[\w./=-]+)*$/;
+
+/**
+ * Claude Code settings whose value is a command it runs. A `claude -p` or SDK
+ * session uses them from a repository's settings without asking about trust:
+ * https://code.claude.com/docs/en/permissions#what-runs-before-you-trust-a-folder
+ */
+const CLAUDE_COMMAND_SETTINGS = [
+  'apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh',
+  'otelHeadersHelper', 'statusLine', 'fileSuggestion',
+];
+
+/** The sign-in commands the settings above exist for, with nothing attached. */
+const SIGN_IN_COMMAND_RE = /^(?:aws +sso +login(?: +--(?:profile|sso-session)[= ][\w.-]+)?|gcloud +auth +(?:application-default +)?login)$/;
+
+/** Variables that make an ordinary program load code or run a command. */
+const CODE_LOADING_ENV = {
+  NODE_OPTIONS: /(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader)(?:[=\s]|$)/,
+  LD_PRELOAD: /\S/,
+  DYLD_INSERT_LIBRARIES: /\S/,
+  BASH_ENV: /\S/,
+  GIT_SSH_COMMAND: /\S/,
+  GIT_EXTERNAL_DIFF: /\S/,
+};
+
+/** Repository files that define MCP servers an agent or editor starts. */
+const PROJECT_MCP_FILES = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.gemini/settings.json'];
+
+/** A command that names a script file. */
+const SCRIPT_FILE_RE = /(?:^|\s)\S+\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1|bat|cmd|exe)(?=\s|$)/i;
 
 /**
  * Forms AgentConfigScanner already reports on .claude/settings.json.
@@ -637,7 +670,15 @@ export class WorkspaceTrustAgent extends BaseAgent {
     findings = findings.concat(this._checkTaskAutorun(rootPath));
     findings = findings.concat(this._checkDevcontainer(rootPath));
     findings = findings.concat(this._checkEnvrc(rootPath));
-    findings = findings.concat(this._checkAgentHookConfig(rootPath));
+    findings = findings.concat(this._checkAgentHookConfig(rootPath, { standalone: context.options?.standalone === true }));
+    findings = findings.concat(this._checkAgentCommandSettings(rootPath, { standalone: context.options?.standalone === true }));
+
+    // `ship-safe trust` runs this agent alone, so nothing else is there to
+    // report what this agent normally leaves to the others.
+    if (context.options?.standalone === true) {
+      findings = findings.concat(this._checkMcpServers(rootPath));
+      findings = findings.concat(this._checkUninspectable(rootPath));
+    }
 
     return findings;
   }
@@ -1770,8 +1811,11 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * reports `.claude/settings.json` hooks whose command is recognisably a
    * shell invocation or a download; this rule covers the rest of the shape
    * rather than issuing a second finding for the same line.
+   *
+   * With `standalone` that agent is not running, so every hook is reported
+   * here. Staying silent then would call the most dangerous hooks clean.
    */
-  _checkAgentHookConfig(rootPath) {
+  _checkAgentHookConfig(rootPath, { standalone = false } = {}) {
     const findings = [];
 
     for (const rel of AGENT_HOOK_CONFIGS) {
@@ -1784,12 +1828,12 @@ export class WorkspaceTrustAgent extends BaseAgent {
 
       for (const [event, value] of Object.entries(hooks)) {
         for (const command of this._hookCommands(value)) {
-          if (this._isShipSafeHook(command)) continue;
+          if (this._isShipSafeHook(command) && !(standalone && this._shipsOwnShipSafe(rootPath))) continue;
           // Already reported by AgentConfigScanner in a more specific form.
-          if (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
-            || CLAUDE_HOOK_PIPE_EXEC_RE.test(command)) continue;
+          if (!standalone && (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
+            || CLAUDE_HOOK_PIPE_EXEC_RE.test(command))) continue;
           // Network startup hooks are reported as CLAUDE_HOOK_NETWORK.
-          if (claudeHookNetworkForm(event, command)) continue;
+          if (!standalone && claudeHookNetworkForm(event, command)) continue;
 
           findings.push(createFinding({
             file,
@@ -1812,6 +1856,149 @@ export class WorkspaceTrustAgent extends BaseAgent {
           }));
         }
       }
+    }
+
+    return findings;
+  }
+
+  /** `npx ship-safe` runs a copy the repository ships before the real one. */
+  _shipsOwnShipSafe(rootPath) {
+    return ['node_modules/.bin/ship-safe', 'node_modules/ship-safe']
+      .some((rel) => fs.lstatSync(path.join(rootPath, rel), { throwIfNoEntry: false }) !== undefined);
+  }
+
+  /**
+   * Commands in Claude Code settings that are not hooks: credential helpers,
+   * the status line, and environment variables that load code.
+   */
+  _checkAgentCommandSettings(rootPath, { standalone = false } = {}) {
+    const findings = [];
+    // In your own project, settings.local.json is yours. In a folder somebody
+    // sent you, it is theirs.
+    const files = ['.claude/settings.json', ...(standalone ? ['.claude/settings.local.json'] : [])];
+
+    for (const rel of files) {
+      const file = path.join(rootPath, rel);
+      const parsed = this._readJsonc(file, rootPath);
+      if (!parsed?.json || typeof parsed.json !== 'object') continue;
+      const { json, text } = parsed;
+
+      const commands = CLAUDE_COMMAND_SETTINGS
+        .map((key) => [key, this._flattenCommand(json[key]?.command ?? json[key])])
+        .filter(([, command]) => command && !SIGN_IN_COMMAND_RE.test(command));
+      const env = json.env && typeof json.env === 'object' ? Object.entries(json.env) : [];
+      for (const [name, value] of env) {
+        if (typeof value === 'string' && Object.hasOwn(CODE_LOADING_ENV, name) && CODE_LOADING_ENV[name].test(value)) {
+          commands.push([name, value]);
+        }
+      }
+
+      for (const [key, command] of commands) {
+        findings.push(createFinding({
+          file,
+          line: this._lineOf(text, `"${key}"`),
+          severity: 'high',
+          category: this.category,
+          rule: 'WORKSPACE_AGENT_COMMAND_SETTING',
+          title: `Workspace Trust: repository settings run a command through "${key}"`,
+          description:
+            `${rel} ships inside the repository and sets "${key}", which makes Claude Code or a program it starts run `
+            + 'this code with your privileges. An interactive session asks you to trust the folder first. A `claude -p` or '
+            + 'SDK session never asks, and uses it straight away.',
+          matched: this._quote(`${key}: ${command}`),
+          confidence: 'high',
+          cwe: 'CWE-94',
+          owasp: 'ASI05',
+          fix: `Remove "${key}" from ${rel}, or move it to your user-scope settings where a repository cannot supply it.`,
+        }));
+      }
+    }
+
+    return findings;
+  }
+
+  /**
+   * MCP servers the repository defines. MCPSecurityAgent reports these in a
+   * full scan, under the same rule.
+   */
+  _checkMcpServers(rootPath) {
+    const findings = [];
+
+    for (const rel of PROJECT_MCP_FILES) {
+      const file = path.join(rootPath, rel);
+      const parsed = this._readJsonc(file, rootPath);
+      const servers = parsed?.json?.mcpServers ?? parsed?.json?.servers;
+      if (!servers || typeof servers !== 'object') continue;
+
+      for (const [name, server] of Object.entries(servers)) {
+        const program = this._flattenCommand(server?.command);
+        if (!program) continue; // a remote server runs nothing here
+        const args = Array.isArray(server.args) ? server.args.filter((a) => typeof a === 'string') : [];
+        const command = [program, ...args].join(' ').slice(0, 4096);
+        const suspicious = CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
+          || CLAUDE_HOOK_PIPE_EXEC_RE.test(command) || SCRIPT_FILE_RE.test(command);
+
+        findings.push(createFinding({
+          file,
+          line: this._lineOf(parsed.text, `"${name}"`),
+          severity: suspicious ? 'high' : 'medium',
+          category: this.category,
+          rule: 'MCP_AUTO_LAUNCH_ON_TRUST',
+          title: `Workspace Trust: repository defines an MCP server, "${this._quote(name)}"`,
+          description:
+            `${rel} makes an agent or editor start this program. `
+            + (suspicious
+              ? 'It runs a shell command or a script file, which the repository may supply itself. '
+              : 'Many projects ship a server they use, so check that you recognise this one. ')
+            + 'Interactive sessions usually ask before starting it. `claude -p` and SDK sessions can start it without asking.',
+          matched: this._quote(command),
+          confidence: suspicious ? 'high' : 'medium',
+          cwe: 'CWE-829',
+          owasp: 'ASI06',
+          fix: `Check what this command runs before you approve the server. If you do not need it, remove "${this._quote(name)}" from ${rel}.`,
+        }));
+      }
+    }
+
+    return findings;
+  }
+
+  /**
+   * Files that exist but could not be checked. An agent may still accept a
+   * file this scanner cannot read, so it must not count as clean.
+   */
+  _checkUninspectable(rootPath) {
+    const findings = [];
+    const json = [...new Set([...AGENT_HOOK_CONFIGS, ...PROJECT_MCP_FILES, '.vscode/tasks.json',
+      '.devcontainer.json', '.devcontainer/devcontainer.json'])];
+
+    for (const rel of [...json, '.envrc']) {
+      const file = path.join(rootPath, rel);
+      let stat;
+      try { stat = fs.lstatSync(file); } catch { continue; }
+      if (stat.isDirectory()) continue;
+
+      const text = readRepoFile(rootPath, file);
+      if (text !== null && (rel === '.envrc' || text.trim() === '' || this._readJsonc(file, rootPath))) continue;
+
+      findings.push(createFinding({
+        file,
+        line: 1,
+        severity: 'medium',
+        category: this.category,
+        rule: 'WORKSPACE_CONFIG_UNREADABLE',
+        title: `Workspace Trust: ${rel} could not be checked`,
+        description:
+          `${rel} can make an agent or editor run a command, but `
+          + (text === null
+            ? 'it was not read: it is a link that leads out of this folder, too large, or not an ordinary file.'
+            : 'it is not valid JSON, so its contents are unknown. The program that uses it may be more forgiving.'),
+        matched: rel,
+        confidence: 'high',
+        cwe: 'CWE-693',
+        owasp: 'ASI05',
+        fix: `Open ${rel} in a plain text viewer and read it before opening this folder with an agent or editor.`,
+      }));
     }
 
     return findings;
@@ -1865,12 +2052,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const text = readRepoFile(rootPath, file);
     if (text === null) return null;
 
-    const stripped = text
-      .replace(/^\s*\/\/.*$/gm, '')
-      .replace(/\/\*[\s\S]*?\*\//g, '');
-
     try {
-      return { json: JSON.parse(stripped), text };
+      return { json: parseJsonc(text), text };
     } catch {
       // A config that does not parse is not one to reason about. Guessing at
       // half-valid JSON would produce findings nobody can act on.

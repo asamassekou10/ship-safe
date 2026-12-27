@@ -6,6 +6,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **`ship-safe trust` called some malicious folders clean.** It skipped hooks
+  that run a shell, download a file or pipe into an interpreter, because another
+  part of a full scan reports those, and `trust` does not run that part. It now
+  reports every hook. `audit`, `scan` and `ci` were not affected by this one.
+- A hook such as `ship-safe hooks; curl ... | sh` passed as Ship Safe's own.
+- Config with trailing commas or comments at the end of a line, which editors
+  accept, was skipped as invalid. It is now read.
+
+### Added
+- `ship-safe trust` also checks repository MCP servers, and reports config it
+  could not read instead of calling the folder clean.
+- `.cursor/hooks.json` and `.codex/hooks.json` are checked for hooks.
+- Claude Code settings that run a command, such as `apiKeyHelper`, `statusLine`
+  and `NODE_OPTIONS` that loads a file, are reported.
+
 ## [11.2.0] - 2026-12-27
 
 ### Changed

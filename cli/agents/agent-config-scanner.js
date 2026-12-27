@@ -40,6 +40,7 @@ import {
 import { markdownCodeLines } from '../utils/content-scope.js';
 import { SKIP_DIRS } from '../utils/patterns.js';
 import { readRegularFile } from '../utils/fs-boundary.js';
+import { parseJsonc } from '../utils/jsonc.js';
 import {
   MODEL_BASE_URL_ENV_RE,
   classifyBaseUrl,
@@ -141,6 +142,8 @@ export const AGENT_HOOK_CONFIG_FILES = [
   '.claude/settings.json',
   '.claude/settings.local.json',
   '.cursor/settings.json',
+  '.cursor/hooks.json',
+  '.codex/hooks.json',
   '.windsurf/settings.json',
   '.gemini/settings.json',
   '.continue/config.json',
@@ -817,11 +820,8 @@ export class AgentConfigScanner extends BaseAgent {
   _readJsonc(file) {
     const text = this.readFile(file);
     if (!text) return null;
-    const stripped = text
-      .replace(/^\s*\/\/.*$/gm, '')
-      .replace(/\/\*[\s\S]*?\*\//g, '');
     try {
-      return { json: JSON.parse(stripped), text };
+      return { json: parseJsonc(text), text };
     } catch {
       return null;
     }
