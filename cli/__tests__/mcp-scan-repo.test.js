@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { getShipSafeStatus, scanRepo, suppressFinding } from '../commands/mcp.js';
+import { createMcpPolicy } from '../utils/mcp-policy.js';
+
+const writable = () => createMcpPolicy({ allowWrite: true });
 
 test('MCP status distinguishes availability from lifecycle protection', () => {
   const status = getShipSafeStatus();
@@ -21,7 +24,7 @@ test('MCP scan_repo returns a scored report', async () => {
     fs.writeFileSync(path.join(rootPath, 'package.json'), JSON.stringify({ name: 'mcp-fixture' }));
     fs.writeFileSync(path.join(rootPath, 'app.js'), 'export const ready = true;\n');
 
-    const report = await scanRepo({ path: rootPath, agents: [] });
+    const report = await scanRepo({ path: rootPath, agents: [] }, createMcpPolicy({ root: [rootPath] }));
 
     assert.equal(report.error, undefined);
     assert.equal(report.rootPath, '.');
@@ -41,9 +44,9 @@ test('MCP suppress_finding refuses paths outside the workspace', () => {
   fs.writeFileSync(outsidePath, original);
 
   try {
-    const result = suppressFinding({ file: outsidePath, line: 1, reason: 'test' });
+    const result = suppressFinding({ file: outsidePath, line: 1, reason: 'test' }, writable());
 
-    assert.match(result.error, /within the MCP workspace/);
+    assert.match(result.error, /outside the folders/);
     assert.equal(fs.readFileSync(outsidePath, 'utf8'), original);
   } finally {
     fs.rmSync(outsidePath, { force: true });
@@ -59,9 +62,9 @@ test('MCP suppress_finding refuses symlinked paths outside the workspace', () =>
       file: path.join(linkPath, 'target.js'),
       line: 1,
       reason: 'test',
-    });
+    }, writable());
 
-    assert.match(result.error, /resolve within the MCP workspace/);
+    assert.match(result.error, /outside the folders/);
   } finally {
     fs.rmSync(linkPath, { force: true });
   }

@@ -473,7 +473,8 @@ export class AgentConfigScanner extends BaseAgent {
 
   async analyze(context) {
     const { rootPath } = context;
-    const homeDir = context.options?.homeDir || os.homedir();
+    // Null when the caller is not entitled to look there (the MCP server).
+    const homeDir = context.options?.scanHome === false ? null : (context.options?.homeDir || os.homedir());
     let findings = [];
     this._gitIndexCache = new Map();
     this._trustedBaseUrls = loadTrustedBaseUrls({ rootPath, homeDir });
@@ -646,8 +647,8 @@ export class AgentConfigScanner extends BaseAgent {
       if (this.isRepoFile(rootPath, full)) hookFiles.push({ file: full, repo: true });
     }
 
-    const shadowClaudeSettings = path.join(homeDir, '.claude', 'settings.json');
-    if (fs.existsSync(shadowClaudeSettings) && shadowClaudeSettings !== projectClaudeSettings) {
+    const shadowClaudeSettings = homeDir && path.join(homeDir, '.claude', 'settings.json');
+    if (shadowClaudeSettings && fs.existsSync(shadowClaudeSettings) && shadowClaudeSettings !== projectClaudeSettings) {
       claudeSettingsFiles.push(shadowClaudeSettings);
       hookFiles.push({ file: shadowClaudeSettings, repo: false });
     }
@@ -1305,7 +1306,7 @@ export class AgentConfigScanner extends BaseAgent {
     const seen = new Set();
     const sources = [
       ...BASE_URL_SOURCES.map((s) => ({ ...s, file: path.join(rootPath, s.rel), userScope: false })),
-      ...USER_BASE_URL_SOURCES.map((s) => ({ ...s, file: path.join(homeDir, s.rel), userScope: true })),
+      ...(homeDir ? USER_BASE_URL_SOURCES : []).map((s) => ({ ...s, file: path.join(homeDir, s.rel), userScope: true })),
     ];
 
     for (const source of sources) {

@@ -40,7 +40,7 @@ args = ["-y", "ship-safe@11.1.1", "mcp"]
 
 ### Set the workspace explicitly
 
-The Ship Safe MCP server treats its working directory as the MCP workspace: relative tool paths resolve from it, and suppression writes and scan report output must stay inside it. `codex mcp add` has no option for the working directory, and the directory Codex uses when none is set is not documented. Add `cwd` to the entry yourself:
+The Ship Safe MCP server treats its working directory as the MCP workspace: relative tool paths resolve from it, and suppression writes and scan report output must stay inside it (from 11.2, reads too). `codex mcp add` has no option for the working directory, and the directory Codex uses when none is set is not documented. Add `cwd` to the entry yourself:
 
 ```toml
 [mcp_servers.ship-safe]
@@ -53,9 +53,27 @@ startup_timeout_sec = 60
 - `cwd` is the repository you want Ship Safe to work in. Use an absolute path.
 - `startup_timeout_sec` gives `npx` time to download the package on first start. Codex's default is 10 seconds.
 
-A global entry with a fixed `cwd` points at that one repository, whichever project you have open in Codex. To work across several repositories, either put a project entry in each repository's `.codex/config.toml`, or pass an explicitly reviewed absolute path to each tool.
+A global entry with a fixed `cwd` points at that one repository, whichever project you have open in Codex. To work across several repositories, either put a project entry in each repository's `.codex/config.toml`, or pass an explicitly reviewed absolute path to each tool (from 11.2, that folder also needs `--root`).
 
-The workspace check covers suppression writes and scan report output only. Read tools such as `scan_repo`, `scan_secrets` and `analyze_file` are not uniformly confined to `cwd`, so `cwd` is not a filesystem sandbox. Review every `path` argument.
+From 11.2, every tool is limited to `cwd` and the folders you add. See [Permissions](#permissions-112-and-later).
+
+### Permissions (11.2 and later)
+
+By default the server only reads, and only inside its working directory. You widen that in `args`, after `"mcp"`:
+
+| Argument | What it allows |
+| --- | --- |
+| `"--root", "/path/to/folder"` | Reading another folder. Repeat it for more. `~/` works. |
+| `"--allow-write"` | `suppress_finding`, and saving reports with `scan_repo`'s `outputFile`, inside the folders above. |
+| `"--allow-llm"` | `scan_repo` with `llm: true`, which sends code excerpts to an AI provider. It uses a key from the server's environment, never one from the scanned repository. |
+
+An agent cannot turn these on: a refused call names the argument a person would have to add. If the server starts in your home folder or at the top of the disk, it has no folder to work in until you add `--root`.
+
+**Check project configs you did not write.** A repository can include its own `.codex/config.toml` with these arguments already in it. Read it before you trust the project.
+
+This limits what Ship Safe's tools do for the agent. It is not a sandbox for the agent, which may have file tools of its own.
+
+11.1 and earlier do not know these arguments and will not start with them. Those versions read any path you can read.
 
 ### Credentials
 
@@ -106,7 +124,7 @@ Expected result (the text content of the tool response):
 }
 ```
 
-`ship_safe_status` takes no arguments, reads no files and changes nothing, so it is a safe first call. It confirms that the tools are available. It does not confirm which directory the server uses or that reads are confined to it. After that, try `get_checklist`, or `scan_secrets` on a small, non-sensitive fixture path you have reviewed.
+`ship_safe_status` takes no arguments, reads no files and changes nothing, so it is a safe first call. It confirms that the tools are available. From 11.2 it also returns `permissions`, with the folders the server works in and whether writes and provider analysis are on. Earlier versions do not confirm which directory the server uses. After that, try `get_checklist`, or `scan_secrets` on a small, non-sensitive fixture path you have reviewed.
 
 Available tools: `scan_repo`, `scan_secrets`, `analyze_file`, `get_findings`, `get_checklist`, `suppress_finding` and `ship_safe_status`. `suppress_finding` edits files by adding `ship-safe-ignore` comments.
 
@@ -137,7 +155,7 @@ Ask Codex to scan the repository before making security-sensitive changes, revie
 - **`ship-safe` is missing from `/mcp`:** run `codex mcp list` to confirm the entry exists and is `enabled`. If it lives in a project `.codex/config.toml`, check that you have trusted the project. Then start a new session.
 - **Startup times out on first use:** `npx -y` downloads the package the first time it runs. Run `npx -y ship-safe@11.1.1 --version` once in a terminal, or raise `startup_timeout_sec`.
 - **`npx` not found:** Codex must find `npx` on its `PATH`. Install Node.js, restart your terminal or editor, or use the full path to `npx` in `command`.
-- **`Path must stay within the MCP workspace`:** a suppression write or scan report output path is outside the server's working directory. Check `cwd` with `codex mcp get ship-safe` and choose a path inside it.
+- **`Not permitted`:** the call needs a folder or a permission the server was not started with. The message names the argument to add. Check `cwd` with `codex mcp get ship-safe`, and see [Permissions](#permissions-112-and-later). 11.1 and earlier say `Path must stay within the MCP workspace`, for writes only.
 - **A relative path scans the wrong directory:** set `cwd` explicitly (see [Set the workspace explicitly](#set-the-workspace-explicitly)), or pass an absolute path.
 
 ## Remove
