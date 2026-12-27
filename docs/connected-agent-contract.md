@@ -1,24 +1,39 @@
 # Connected security-agent contract: proposal for #226
 
-Status: **proposed, not implemented or approved**. This does not describe a new
-permission broker already shipped in npm 11.0.0. It extends the existing stdio
-MCP architecture rather than adding a transport or autonomous agent framework.
+Status: **decisions 1 to 10 accepted by the maintainer on 2026-12-27, not yet
+implemented**. The rest is still a proposal. Ship Safe has
+no permission broker today. This proposal extends the existing stdio MCP
+architecture rather than adding a transport or autonomous agent framework.
 
-## Current surface and gaps
+## What each tool does today
 
-MCP exposes status, checklist, scanning, report reading and suppression tools.
-`ship_safe_status` confirms invocation/availability, not comprehensive protection
-or the server's working directory. Current read tools accept caller-supplied
-paths; workspace checks exist on suppression and report writes. Do not claim
-all MCP reads are workspace-confined before an explicit authorization layer ships.
-`scan_repo` can also write a report and opt into provider analysis. Treat these
-as separate capabilities rather than describing every scan as read-only.
+Measured by calling every tool on the real stdio server, with child processes,
+network requests and file writes recorded. "Workspace" is the server's working
+directory. Rows describe 11.1.2.
 
-Existing scans can load repository-local agent plugins, which execute code in
-the scanner process. A future read-only grant must not implicitly authorize
-plugins, repository scripts, lifecycle hooks or package installation. Disable
-repository-controlled code loading on that surface until a separately approved
-execution boundary exists. Existing in-process plugins are not a sandbox.
+| Tool | Reads | Writes | Sends |
+| --- | --- | --- | --- |
+| `ship_safe_status`, `get_checklist` | Nothing | Nothing | Nothing |
+| `scan_secrets`, `analyze_file` | **Any path the user can read** | Nothing | Nothing |
+| `scan_repo` | **Any path the user can read**, plus agent configs in the user's home folder | Nothing | Nothing; runs `git` with repository-configured programs disabled |
+| `scan_repo` with `outputFile` | As above | A new file in the workspace, or an earlier Ship Safe report | Nothing |
+| `scan_repo` with `llm: true` | As above | As above | **Code excerpts to the first AI provider with a key**, up to a 50 cent budget |
+| `get_findings` | **Any path the user can read**, returned only if it is a report | Nothing | Nothing |
+| `suppress_finding` | One file in the workspace | One comment on one line of it. Refused for critical secrets, and scanners ignore it for any other critical finding | Nothing |
+
+Gaps this contract has to close:
+
+1. Reads are not confined to the workspace, by absolute path, `../` or symlink.
+2. The calling agent alone decides to send code to a provider, by passing
+   `llm: true`. The key may come from the scanned repository's own `.env`.
+3. `get_findings` returns a report file as written. A repository can ship one
+   that says it is clean, or that carries instructions for the reading agent.
+4. The calling agent alone decides to suppress a finding or save a report.
+   Whether a person sees that depends on the client's approval settings.
+5. `ship_safe_status` does not say which directory the server works in.
+
+The MCP server never loads repository plugins, including when
+`SHIP_SAFE_ALLOW_PLUGINS=1` is set for the CLI.
 
 ## Proposed typed operations
 
@@ -124,10 +139,27 @@ These are acceptance specifications, not claims of passing runtime tests:
 | Missing sandbox, denied network, timeout or cancellation | Explicit non-success; no host fallback |
 | Moved/renamed sink, empty comparison, incomplete rescan | No independent-verification claim |
 
-## Decisions before implementation
+## Decisions
 
-Maintainers must approve operation schemas, trusted launcher/store ownership,
-session authentication and revocation, budget defaults, case schema/freshness,
-and CLI/MCP migration/versioning. #227 owns durable cases, #229 tool exposure,
-#230 client configuration and #234 isolation. This proposal adds none of those
-privileged operations. Do not close #226 solely because this draft exists.
+Accepted by the maintainer on 2026-12-27.
+
+| # | Question | Decision |
+| --- | --- | --- |
+| 1 | What may the read tools read? | Only authorized roots. The default root is the server's working directory. |
+| 2 | How does a person authorize another root? | `ship-safe mcp --root <dir>`, repeatable, in the client's config. Never a tool argument, and never a client-supplied MCP root on its own. |
+| 3 | What if the working directory is `/` or the home folder, as some desktop clients start servers? | Refuse file tools and explain `--root`, instead of treating the whole disk as the workspace. |
+| 4 | Is confining reads a breaking change? | Yes. Announce it in a changelog, ship it in a minor release, and name the exact `--root` line to add in the error. |
+| 5 | Who may turn on provider analysis? | The person, with `--allow-llm` in the client's config. `llm: true` without it returns "not permitted". |
+| 6 | May a provider key come from the scanned repository's `.env`? | Not through MCP. Use the server's environment only. |
+| 7 | Should `scan_repo` report on the user's home folder? | Not by default through MCP. It is outside every authorized root. |
+| 8 | How are saved reports trusted? | Mark `get_findings` results as unverified file content, until #227 gives cases provenance. |
+| 9 | Do suppressions and report writes need their own permission? | Yes: `--allow-write`. Without it the server is read-only. Keep the client's approval prompt as well. |
+| 10 | Is an approval broker needed for the read-only beta? | No. Launch flags cover it. Defer the broker to #234 and #235, which run code and apply patches. |
+
+Decisions 1 to 9 use one idea: authority comes from the command line a person put
+in the client's config, and nothing sent over the protocol can widen it.
+
+Session authentication and revocation, budget defaults, and case schema and
+freshness stay open for #227 and #234. #229 owns tool exposure and #230 client
+configuration. This proposal adds none of those operations. Do not close #226
+solely because this draft exists.
