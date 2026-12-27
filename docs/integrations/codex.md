@@ -8,7 +8,7 @@ OpenAI documents that the Codex CLI, the Codex IDE extension and the ChatGPT des
 
 | Surface | Status |
 | --- | --- |
-| Codex CLI (`codex mcp` commands, `config.toml`) | Registration, inspection and removal verified. A model-driven tool call inside a Codex session has not been verified. |
+| Codex CLI (`codex mcp` commands, `config.toml`) | Registration, inspection and removal verified. Tool calls made by Codex verified with `codex exec`, not in the interactive TUI. |
 | Codex IDE extension | Not verified. It reads the same configuration, according to OpenAI's docs. |
 | ChatGPT desktop app | Not verified. It reads the same configuration, according to OpenAI's docs. |
 | Codex cloud tasks / ChatGPT web | Not supported by this setup. A local `stdio` server on your machine is not available to them, and ChatGPT web does not read local Codex configuration. |
@@ -22,12 +22,12 @@ Codex reads MCP servers from `config.toml`:
 - **User:** `~/.codex/config.toml` (or `$CODEX_HOME/config.toml` if you set `CODEX_HOME`). Applies to every project.
 - **Project:** `.codex/config.toml` in a repository. Codex loads it only after you trust the project.
 
-Pin the package version so the server does not change between sessions. Replace `11.1.1` below with the Ship Safe version you have reviewed.
+Pin the package version so the server does not change between sessions. Replace `11.2.0` below with the Ship Safe version you have reviewed.
 
 ### Register with the CLI
 
 ```bash
-codex mcp add ship-safe -- npx -y ship-safe@11.1.1 mcp
+codex mcp add ship-safe -- npx -y ship-safe@11.2.0 mcp
 ```
 
 This writes a global entry to `~/.codex/config.toml`:
@@ -35,7 +35,7 @@ This writes a global entry to `~/.codex/config.toml`:
 ```toml
 [mcp_servers.ship-safe]
 command = "npx"
-args = ["-y", "ship-safe@11.1.1", "mcp"]
+args = ["-y", "ship-safe@11.2.0", "mcp"]
 ```
 
 ### Set the workspace explicitly
@@ -45,7 +45,7 @@ The Ship Safe MCP server treats its working directory as the MCP workspace: rela
 ```toml
 [mcp_servers.ship-safe]
 command = "npx"
-args = ["-y", "ship-safe@11.1.1", "mcp"]
+args = ["-y", "ship-safe@11.2.0", "mcp"]
 cwd = "/path/to/your/repo"
 startup_timeout_sec = 60
 ```
@@ -88,7 +88,7 @@ For MCP clients that use JSON configuration, the equivalent entry is:
   "mcpServers": {
     "ship-safe": {
       "command": "npx",
-      "args": ["-y", "ship-safe@11.1.1", "mcp"]
+      "args": ["-y", "ship-safe@11.2.0", "mcp"]
     }
   }
 }
@@ -120,6 +120,11 @@ Expected result (the text content of the tool response):
   "protected": false,
   "badge": "Ship Safe available in this session",
   "message": "Ship Safe MCP tools are connected. MCP does not automatically intercept every Codex or Claude action; use scan_repo or scan_secrets when you want a check.",
+  "permissions": {
+    "roots": ["~/code/your-repo"],
+    "write": false,
+    "llm": false
+  },
   "tools": ["scan_repo", "scan_secrets", "analyze_file", "get_findings", "get_checklist", "suppress_finding"]
 }
 ```
@@ -153,7 +158,7 @@ Ask Codex to scan the repository before making security-sensitive changes, revie
 ## Troubleshooting
 
 - **`ship-safe` is missing from `/mcp`:** run `codex mcp list` to confirm the entry exists and is `enabled`. If it lives in a project `.codex/config.toml`, check that you have trusted the project. Then start a new session.
-- **Startup times out on first use:** `npx -y` downloads the package the first time it runs. Run `npx -y ship-safe@11.1.1 --version` once in a terminal, or raise `startup_timeout_sec`.
+- **Startup times out on first use:** `npx -y` downloads the package the first time it runs. Run `npx -y ship-safe@11.2.0 --version` once in a terminal, or raise `startup_timeout_sec`.
 - **`npx` not found:** Codex must find `npx` on its `PATH`. Install Node.js, restart your terminal or editor, or use the full path to `npx` in `command`.
 - **`Not permitted`:** the call needs a folder or a permission the server was not started with. The message names the argument to add. Check `cwd` with `codex mcp get ship-safe`, and see [Permissions](#permissions-112-and-later). 11.1 and earlier say `Path must stay within the MCP workspace`, for writes only.
 - **A relative path scans the wrong directory:** set `cwd` explicitly (see [Set the workspace explicitly](#set-the-workspace-explicitly)), or pass an absolute path.
@@ -176,10 +181,10 @@ Tested 2026-11-14 (Windows) and 2026-12-27 (macOS).
 | What | Codex version | Node.js version | Ship Safe version | OS | Result |
 | --- | --- | --- | --- | --- | --- |
 | `codex mcp add` / `list` / `get` / `remove` | codex-cli 0.169.0 | 25.9.0 | 11.0.0 | Windows 11 | `add` wrote the entry shown above. `list` and `get` showed it as an enabled stdio server, including a hand-added `cwd`, `startup_timeout_sec` and `default_tools_approval_mode`. `remove` deleted the entry. Run against a throwaway `CODEX_HOME`. |
-| Ship Safe MCP server over stdio (no Codex) | n/a | 25.9.0 | 11.0.0 | Windows 11 | `initialize` succeeded, `tools/list` returned 7 tools, and `ship_safe_status` returned the JSON shown above. |
+| Ship Safe MCP server over stdio (no Codex) | n/a | 25.9.0 | 11.0.0 | Windows 11 | `initialize` succeeded, `tools/list` returned 7 tools, and `ship_safe_status` returned the expected JSON, which had no `permissions` before 11.2. |
 | `codex mcp add` / `list` / `get` / `remove` | codex-cli 0.174.0 | 26.8.1 | 11.1.1 | macOS 26.5.2 | Same results as on Windows: `add` wrote the entry shown above, `list` and `get` showed the hand-added fields, and `remove` deleted the entry. Run against a throwaway `CODEX_HOME`. |
-| Ship Safe MCP server over stdio (no Codex) | n/a | 26.8.1 | 11.1.1 | macOS 26.5.2 | `tools/list` returned 7 tools with no annotations, and `ship_safe_status` returned the JSON shown above. |
-| `ship_safe_status` called by Codex in a session | not verified | | | | Needs a signed-in Codex session. |
+| Ship Safe MCP server over stdio (no Codex) | n/a | 26.8.1 | 11.1.1 | macOS 26.5.2 | `tools/list` returned 7 tools with no annotations, and `ship_safe_status` returned the expected JSON, which had no `permissions` before 11.2. |
+| Tools called by Codex in a session (`codex exec`) | codex-cli 0.174.0 | 26.8.1 | 11.2.0, from source before release | macOS 26.5.2 | With no arguments, `ship_safe_status` and `scan_repo` worked. Reading outside the folder, `suppress_finding` and `llm: true` were refused, and Codex relayed the argument to add. With `--root` and `--allow-write`, reading the other folder and saving and reading back a report worked. |
 | IDE extension, ChatGPT desktop app | not verified | | | | |
 
-These checks establish configuration and tool availability only. Working-directory selection when `cwd` is unset, read isolation and lifecycle enforcement were not verified.
+These checks establish configuration, tool availability and the server's own limits. With `cwd` unset, `codex exec -C <folder>` started the server in that folder; other ways of starting Codex were not checked. Lifecycle enforcement was not verified.

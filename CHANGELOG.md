@@ -6,12 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [Unreleased]
+## [11.2.0] - 2026-12-27
 
 ### Changed
 The MCP server (`ship-safe mcp`) now does only what the person who set it up
 allows. **This changes existing setups.** Add what you need to `args` in your
-MCP client's config, after `"mcp"`; a refused call names the exact argument.
+MCP client's config, after `"mcp"`, then restart the client; a refused call
+names the exact argument. The rest of the CLI is unchanged.
 
 - **Reads stay in the working directory.** Tools could read any path you can.
   Add other folders with `--root <dir>`, once per folder. Symlinks that lead
@@ -28,6 +29,16 @@ MCP client's config, after `"mcp"`; a refused call names the exact argument.
 - `ship_safe_status` lists the folders and permissions the server has.
 - `get_findings` marks its result `verified: false`, because a repository can
   contain a forged report.
+
+### Upgrading
+To keep what 11.1 allowed, for the folders you name:
+
+```json
+"args": ["-y", "ship-safe@11.2.0", "mcp", "--root", "/path/to/other/repo", "--allow-write"]
+```
+
+Leave out what you do not need. Add `--allow-llm` only if you want agents to be
+able to send code excerpts to an AI provider.
 
 ## [11.1.2] - 2026-12-27
 
