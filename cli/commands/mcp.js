@@ -50,11 +50,13 @@ import fg from '../utils/glob.js';
 import { SECRET_PATTERNS, SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, TEST_FILE_PATTERNS, MAX_FILE_SIZE } from '../utils/patterns.js';
 import { isHighEntropyMatch } from '../utils/entropy.js';
 import { buildOrchestrator } from '../agents/index.js';
+import { isSuppressible } from '../agents/base-agent.js';
 import { ScoringEngine } from '../agents/scoring-engine.js';
 import { autoDetectProvider } from '../providers/llm-provider.js';
 import { DeepAnalyzer } from '../agents/deep-analyzer.js';
 import { PACKAGE_VERSION } from '../utils/package-version.js';
 import { redactLocalPaths } from '../utils/path-redaction.js';
+import { readRegularFile, realRoot, writeFileNoFollow } from '../utils/fs-boundary.js';
 
 export const MCP_SERVER_VERSION = PACKAGE_VERSION;
 export const MCP_MODERN_PROTOCOL_VERSION = '2026-07-28';
@@ -72,12 +74,20 @@ const MCP_DISCOVERY_TTL_MS = 300000;
 const MAX_MCP_FINDINGS = 200;
 
 function workspacePath(targetPath) {
-  const workspaceRoot = path.resolve(process.cwd());
-  const absolutePath = path.resolve(targetPath);
+  const workspaceRoot = realRoot(process.cwd());
+  const absolutePath = path.resolve(workspaceRoot, targetPath);
   const relativePath = path.relative(workspaceRoot, absolutePath);
 
   if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
     return { error: `Path must stay within the MCP workspace: ${absolutePath}` };
+  }
+
+  // A dangling link does not "exist", so the walk below would step over it to
+  // a parent inside the workspace while the write itself followed the link out.
+  let target = null;
+  try { target = fs.lstatSync(absolutePath); } catch { /* new file */ }
+  if (target?.isSymbolicLink()) {
+    return { error: `Refusing to write through a symlink: ${absolutePath}` };
   }
 
   // Resolve the target or its nearest existing parent before allowing a
@@ -92,7 +102,38 @@ function workspacePath(targetPath) {
     return { error: `Path must resolve within the MCP workspace: ${absolutePath}` };
   }
 
-  return { path: absolutePath };
+  return { path: absolutePath, root: workspaceRoot };
+}
+
+/** Why a file was not read, in words that quote none of its content. */
+const READ_ERRORS = {
+  missing: 'file not found',
+  symlink: 'it is a symlink',
+  'special-file': 'it is not a regular file',
+  'too-large': 'it is too large',
+  unreadable: 'it could not be opened',
+};
+
+function readFile(filePath) {
+  const result = readRegularFile(filePath, { followFinal: true });
+  return result.error
+    ? { error: READ_ERRORS[result.error] ?? 'it could not be read' }
+    : { content: result.content };
+}
+
+/** Report a missing or mistyped required argument before a tool runs. */
+function argumentError(name, args) {
+  const schema = TOOLS.find(tool => tool.name === name)?.inputSchema;
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) return 'arguments must be an object';
+  for (const key of schema?.required ?? []) {
+    if (args[key] === undefined || args[key] === null) return `"${key}" is required`;
+  }
+  for (const [key, value] of Object.entries(args)) {
+    if (value !== undefined && schema?.properties?.[key]?.type === 'string' && typeof value !== 'string') {
+      return `"${key}" must be a string`;
+    }
+  }
+  return null;
 }
 
 // =============================================================================
@@ -166,7 +207,7 @@ const TOOLS = [
         },
         outputFile: {
           type: 'string',
-          description: 'Optional path to save the JSON report for later retrieval with get_findings.',
+          description: 'Optional path in the workspace to save the JSON report for later retrieval with get_findings. An existing file is replaced only if it is a Ship Safe report.',
         },
         maxFindings: {
           type: 'integer',
@@ -199,7 +240,7 @@ const TOOLS = [
   },
   {
     name: 'suppress_finding',
-    description: 'Add a ship-safe-ignore comment to a specific line in a file to suppress a false-positive security finding. The comment tells ship-safe\'s scanner to skip that line in future scans. Always explain why the suppression is safe.',
+    description: 'Add a ship-safe-ignore comment to a specific line in a file to suppress a false-positive security finding. The comment is added to the end of that line, and tells ship-safe\'s scanner to skip the line in future scans. Always explain why the suppression is safe.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -233,21 +274,31 @@ async function scanSecrets({ path: targetPath, includeTests = false }) {
   }
 
   const stat = fs.statSync(absolutePath);
+  if (!stat.isFile() && !stat.isDirectory()) {
+    return redactLocalPaths({ error: `Not a file or directory: ${absolutePath}` }, absolutePath);
+  }
   const files = stat.isFile()
     ? [absolutePath]
     : await findFiles(absolutePath, includeTests);
 
   const results = [];
+  let filesSkipped = 0;
 
   for (const file of files) {
-    const findings = scanFile(file);
+    const { findings, error } = scanFile(file);
+    if (error) {
+      if (stat.isFile()) return redactLocalPaths({ error: `Cannot scan ${absolutePath}: ${error}` }, absolutePath);
+      filesSkipped++;
+      continue;
+    }
     if (findings.length > 0) {
       results.push({ file: stat.isFile() ? path.basename(file) : path.relative(absolutePath, file), findings });
     }
   }
 
   return redactLocalPaths({
-    filesScanned: files.length,
+    filesScanned: files.length - filesSkipped,
+    ...(filesSkipped > 0 ? { filesSkipped } : {}),
     totalFindings: results.reduce((sum, r) => sum + r.findings.length, 0),
     clean: results.length === 0,
     findings: results,
@@ -301,7 +352,11 @@ async function analyzeFile({ path: filePath }) {
     return redactLocalPaths({ error: `File does not exist: ${absolutePath}` }, path.dirname(absolutePath));
   }
 
-  const findings = scanFile(absolutePath);
+  // Never report a file that was not read as clean.
+  const { findings, error } = scanFile(absolutePath);
+  if (error) {
+    return redactLocalPaths({ error: `Cannot analyze ${absolutePath}: ${error}` }, path.dirname(absolutePath));
+  }
 
   return redactLocalPaths({
     file: path.basename(absolutePath),
@@ -314,11 +369,33 @@ async function analyzeFile({ path: filePath }) {
   }, path.dirname(absolutePath));
 }
 
+/**
+ * Where scan_repo may save a report: a new file in the workspace, or an
+ * earlier Ship Safe report. Any other existing file is left alone, so a scan
+ * cannot replace a manifest or a config.
+ */
+function reportDestination(outputFile) {
+  const resolved = workspacePath(outputFile);
+  if (resolved.error || !fs.existsSync(resolved.path)) return resolved;
+
+  let existing = null;
+  try { existing = JSON.parse(readFile(resolved.path).content); } catch { /* not a report */ }
+  if (Array.isArray(existing?.findings) && 'score' in existing) return resolved;
+  return { error: `Refusing to overwrite a file that is not a Ship Safe report: ${resolved.path}` };
+}
+
 export async function scanRepo({ path: targetPath, agents: agentFilter, llm = false, outputFile, maxFindings = MAX_MCP_FINDINGS }) {
   const rootPath = path.resolve(targetPath);
 
   if (!fs.existsSync(rootPath)) {
     return redactLocalPaths({ error: `Path does not exist: ${rootPath}` }, rootPath);
+  }
+
+  // Checked before the scan, so a refused destination costs no work.
+  let output = null;
+  if (outputFile) {
+    output = reportDestination(outputFile);
+    if (output.error) return redactLocalPaths(output, rootPath);
   }
 
   // MCP communicates over stdout as JSON-RPC. Suppress all console output during
@@ -393,16 +470,14 @@ export async function scanRepo({ path: targetPath, agents: agentFilter, llm = fa
       summary: `Score: ${score}/100 (${grade}) — ${findings.length} finding(s): ${bySeverity.critical} critical, ${bySeverity.high} high, ${bySeverity.medium} medium, ${bySeverity.low} low.`,
     }, rootPath);
 
-    if (outputFile) {
-      const resolvedOutput = workspacePath(outputFile);
-      if (resolvedOutput.error) return resolvedOutput;
-      const outPath = resolvedOutput.path;
-      fs.writeFileSync(outPath, JSON.stringify({
+    if (output) {
+      const outPath = output.path;
+      writeFileNoFollow(outPath, JSON.stringify({
         ...report,
         findings: serializedFindings,
         returnedFindings: serializedFindings.length,
         truncated: false,
-      }, null, 2), 'utf-8');
+      }, null, 2), { root: output.root });
       report.savedTo = path.relative(rootPath, outPath).replace(/\\/g, '/');
     }
 
@@ -425,20 +500,25 @@ function getFindings({ reportPath, severity }) {
     return redactLocalPaths({ error: `Report file not found: ${absPath}` }, path.dirname(absPath));
   }
 
-  let report;
-  try {
-    report = JSON.parse(fs.readFileSync(absPath, 'utf-8'));
-  } catch (err) {
-    return redactLocalPaths({ error: `Failed to parse report: ${err.message}` }, path.dirname(absPath));
+  const { content, error } = readFile(absPath);
+  if (error) {
+    return redactLocalPaths({ error: `Cannot read report ${absPath}: ${error}` }, path.dirname(absPath));
   }
 
-  const findings = report.findings ?? [];
+  // A JSON.parse message quotes the start of the file, whatever the file is.
+  let report = null;
+  try { report = JSON.parse(content); } catch { /* reported below */ }
+  if (!Array.isArray(report?.findings)) {
+    return redactLocalPaths({ error: `Not a Ship Safe JSON report: ${absPath}` }, path.dirname(absPath));
+  }
+
+  const findings = report.findings;
   const SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
   const filtered = severity
     ? findings.filter(f => (SEV_RANK[f.severity] ?? 0) >= (SEV_RANK[severity] ?? 0))
     : findings;
 
-  const rootPath = path.isAbsolute(report.rootPath) ? report.rootPath : path.dirname(absPath);
+  const rootPath = typeof report.rootPath === 'string' && path.isAbsolute(report.rootPath) ? report.rootPath : path.dirname(absPath);
   return redactLocalPaths({
     reportPath:    path.basename(absPath),
     scannedAt:     report.scannedAt,
@@ -457,64 +537,71 @@ export function suppressFinding({ file, line, reason }) {
   if (resolved.error) return { error: resolved.error };
   const absPath = resolved.path;
 
-  if (!fs.existsSync(absPath)) {
-    return { error: `File not found: ${absPath}` };
+  const comment = LINE_COMMENTS.find(({ extensions }) => extensions.test(absPath));
+  if (!comment) {
+    return { error: `Cannot suppress in ${path.basename(absPath)}: Ship Safe does not know how to write a line comment in this file type.` };
   }
 
-  let content;
-  try {
-    content = fs.readFileSync(absPath, 'utf-8');
-  } catch (err) {
-    return { error: `Cannot read file: ${err.message}` };
-  }
+  const safeReason = commentText(reason);
+  if (!safeReason) return { error: 'A reason is required to suppress a finding.' };
+
+  const { content, error } = readFile(absPath);
+  if (error) return { error: `Cannot read ${absPath}: ${error}` };
 
   const lines = content.split('\n');
-  const lineIdx = line - 1; // Convert to 0-indexed
-
-  if (lineIdx < 0 || lineIdx >= lines.length) {
-    return { error: `Line ${line} is out of range (file has ${lines.length} lines)` };
+  const lineNumber = Number(line);
+  if (!Number.isInteger(lineNumber) || lineNumber < 1 || lineNumber > lines.length) {
+    return { error: `Line ${printable(line)} is out of range (file has ${lines.length} lines)` };
   }
 
-  const targetLine = lines[lineIdx];
-
-  // Already suppressed?
+  const relativeFile = path.relative(resolved.root, absPath).replace(/\\/g, '/');
+  const targetLine = lines[lineNumber - 1];
   if (/ship-safe-ignore/i.test(targetLine)) {
-    return { alreadySuppressed: true, file: path.relative(process.cwd(), absPath).replace(/\\/g, '/'), line, message: 'Line already has a ship-safe-ignore comment.' };
+    return { alreadySuppressed: true, file: relativeFile, line: lineNumber, message: 'Line already has a ship-safe-ignore comment.' };
   }
 
-  // Detect indentation and comment style
-  const indent = targetLine.match(/^(\s*)/)?.[1] ?? '';
-  const isJs   = /\.(js|ts|jsx|tsx|mjs|cjs|java|c|cpp|cs|go|rs|swift|kt)$/.test(file);
-  const isPy   = /\.py$/.test(file);
-  const isRb   = /\.rb$/.test(file);
-  const isHtml = /\.(html?|vue|svelte)$/.test(file);
-
-  let ignoreComment;
-  if (isHtml) {
-    ignoreComment = `${indent}<!-- ship-safe-ignore — ${reason} -->`;
-  } else if (isPy || isRb) {
-    ignoreComment = `${indent}# ship-safe-ignore — ${reason}`;
-  } else {
-    ignoreComment = `${indent}// ship-safe-ignore — ${reason}`;
+  if (matchingSecrets(targetLine).some(({ severity }) => !isSuppressible(severity))) {
+    return { error: `Line ${lineNumber} contains a critical secret, which cannot be suppressed. Remove and rotate it.` };
   }
 
-  // Insert ignore comment on the line BEFORE the finding
-  lines.splice(lineIdx, 0, ignoreComment);
+  // The scanners honour the marker only on the line that has the finding.
+  const ignoreComment = `${comment.open} ship-safe-ignore: ${safeReason}${comment.close ?? ''}`;
+  const lineEnd = targetLine.endsWith('\r') ? '\r' : '';
+  lines[lineNumber - 1] = `${targetLine.trimEnd()} ${ignoreComment}${lineEnd}`;
 
   try {
-    fs.writeFileSync(absPath, lines.join('\n'), 'utf-8');
+    writeFileNoFollow(absPath, lines.join('\n'), { root: resolved.root });
   } catch (err) {
     return { error: `Cannot write file: ${err.message}` };
   }
 
   return {
-    suppressed:    true,
-    file:          path.relative(process.cwd(), absPath).replace(/\\/g, '/'),
-    originalLine:  line,
-    insertedLine:  line, // The ignore comment is now on this line, original moved to line+1
-    comment:       ignoreComment,
-    message:       `Added ship-safe-ignore comment before line ${line} in ${path.basename(file)}.`,
+    suppressed: true,
+    file: relativeFile,
+    line: lineNumber,
+    comment: ignoreComment,
+    message: `Added a ship-safe-ignore comment to line ${lineNumber} of ${path.basename(absPath)}. Scan again to confirm: critical findings cannot be suppressed inline.`,
   };
+}
+
+/** File types where a comment can follow code on the same line. */
+const LINE_COMMENTS = [
+  { extensions: /\.(?:html?|vue|svelte)$/i, open: '<!--', close: ' -->' },
+  { extensions: /\.(?:py|rb|sh|bash|zsh|ya?ml|toml|tf)$/i, open: '#' },
+  { extensions: /\.sql$/i, open: '--' },
+  { extensions: /\.(?:[cm]?[jt]s|[jt]sx|java|c|cc|cpp|h|hpp|cs|go|rs|swift|kts?|php)$/i, open: '//' },
+];
+
+/**
+ * The reason comes from the calling agent and lands in source code. Keep it to
+ * one line that cannot close the comment or continue it onto the next line.
+ */
+function commentText(reason) {
+  return printable(reason).replace(/--+!?>|\*\/|\?>/g, ' ').replace(/\\+$/, '').replace(/\s+/g, ' ').trim();
+}
+
+function printable(value) {
+  return String(value ?? '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').slice(0, 200).trim();
 }
 
 // =============================================================================
@@ -538,33 +625,46 @@ async function findFiles(rootPath, includeTests) {
   });
 }
 
+/** The secret patterns a line matches, one entry per match. */
+function matchingSecrets(line) {
+  const matches = [];
+  for (const pattern of SECRET_PATTERNS) {
+    pattern.pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.pattern.exec(line)) !== null) {
+      if (pattern.requiresEntropyCheck && !isHighEntropyMatch(match[0])) continue;
+      matches.push(pattern);
+    }
+  }
+  return matches;
+}
+
 function scanFile(filePath) {
+  const { content, error } = readFile(filePath);
+  if (error) return { findings: [], error };
+
   const findings = [];
   try {
-    const content = fs.readFileSync(filePath, 'utf-8');
     const lines = content.split('\n');
-
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
       const line = lines[lineNum];
-      if (/ship-safe-ignore/i.test(line)) continue;
+      const marked = /ship-safe-ignore/i.test(line);
 
-      for (const pattern of SECRET_PATTERNS) {
-        pattern.pattern.lastIndex = 0;
-        let match;
-        while ((match = pattern.pattern.exec(line)) !== null) {
-          if (pattern.requiresEntropyCheck && !isHighEntropyMatch(match[0])) continue;
-          findings.push({
-            line: lineNum + 1,
-            type: pattern.name,
-            severity: pattern.severity,
-            description: pattern.description,
-            fix: 'Move to environment variable. Never commit to source control.',
-          });
-        }
+      for (const pattern of matchingSecrets(line)) {
+        if (marked && isSuppressible(pattern.severity)) continue;
+        findings.push({
+          line: lineNum + 1,
+          type: pattern.name,
+          severity: pattern.severity,
+          description: pattern.description,
+          fix: 'Move to environment variable. Never commit to source control.',
+        });
       }
     }
-  } catch {}
-  return findings;
+  } catch {
+    return { findings: [], error: 'the scan failed' };
+  }
+  return { findings };
 }
 
 // =============================================================================
@@ -675,7 +775,9 @@ async function handleRequest(request) {
         : { tools: TOOLS });
 
     case 'tools/call': {
-      const { name, arguments: args } = params;
+      const { name, arguments: args = {} } = params ?? {};
+      const invalid = argumentError(name, args);
+      if (invalid) return respondError(-32602, `Invalid arguments for ${name}: ${invalid}`);
 
       try {
         let result;
