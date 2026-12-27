@@ -38,14 +38,14 @@ import { loadAdvisoryTable, isAffected } from './agent-advisories.js';
  * The reference servers have had more than one versioning scheme, and the
  * schemes do not sort against each other numerically:
  *
- *   npm  @modelcontextprotocol/server-filesystem, server-everything
- *        0.2.0 .. 0.6.2           (Nov–Dec 2024)
+ *   npm  @modelcontextprotocol/server-filesystem, server-everything, server-memory
+ *        0.1.0 .. 0.6.2           (Nov–Dec 2024)
  *        2025.1.14 .. 2026.8.31   (date-style)
- *        1.0.0, 2.0.0 .. 2.4.x    (semver, from 11 Oct 2026)
+ *        1.0.0, 2.0.0 .. 2.6.x    (semver, from 11 Oct 2026)
  *
- *   PyPI mcp-server-git
- *        0.2.0 .. 0.6.2           (Nov–Dec 2024)
- *        2025.1.14 .. 2026.11.27  (date-style; no semver line exists)
+ *   PyPI mcp-server-git, mcp-server-fetch
+ *        0.1.0 .. 0.6.2           (Nov–Dec 2024)
+ *        2025.1.14 .. 2026.12.25  (date-style; no semver line exists)
  *
  * A plain numeric comparison puts 2026.8.31 above 2.4.0, which would report
  * the oldest npm builds as patched. Each scheme therefore names its release
@@ -433,6 +433,8 @@ export function assessMcpConfig(config, { table = loadAdvisoryTable(), projectDi
       }
 
       if (matched.length > 0) {
+        // Reports name only the first few, so the worst come first.
+        matched.sort((a, b) => SEVERITY_ORDER.indexOf(b.severity) - SEVERITY_ORDER.indexOf(a.severity));
         results.push({
           ...base,
           state: 'reachable',

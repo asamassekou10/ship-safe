@@ -2,7 +2,7 @@ name: Hermes Baseline Drift
 
 # Reports Hermes releases newer than the pinned coverage baseline (#205).
 #
-# It opens a pull request describing the drift. It never edits the baseline,
+# It keeps one issue open describing the drift. It never edits the baseline,
 # the coverage matrix or any surface status: a coverage claim that follows
 # upstream automatically is not a coverage claim, so moving the pin stays a
 # reviewed change a human merges.
@@ -20,11 +20,13 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      issues: write
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -49,42 +51,12 @@ jobs:
           echo "drifted=$([ "$code" -eq 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           cat drift-report.md
 
-      # The branch carries the report and nothing else. It is committed under
-      # docs/generated/ so the drift is reviewable as a diff and its history is
-      # visible run to run, and it is repeated in the pull request body so a
-      # reader does not have to open a file to see what changed.
-      #
-      # What the branch deliberately never contains is an edit to the baseline,
-      # the coverage matrix, or any surface status. Moving the pin stays a
-      # decision a human makes: a coverage claim that follows upstream on its
-      # own is not a coverage claim.
-      - name: Open or update the review pull request
-        if: steps.drift.outputs.drifted == 'true'
+      # An issue, not a pull request: there is nothing to merge. Moving the pin
+      # stays a decision a human makes, because a coverage claim that follows
+      # upstream on its own is not a coverage claim.
+      - name: Open, update or close the issue
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          BRANCH="chore/hermes-baseline-drift"
-          TITLE="Hermes baseline drift: newer releases to review"
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git checkout -B "$BRANCH"
-          mkdir -p docs/generated
-          cp drift-report.md docs/generated/hermes-baseline-drift.md
-          git add docs/generated/hermes-baseline-drift.md
-          if git diff --cached --quiet; then
-            echo "Report unchanged since the last run; nothing to push."
-          else
-            git commit -m "chore(baseline): record Hermes drift report"
-            git push --force-with-lease origin "$BRANCH"
-          fi
-
-          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
-          if [ -n "$EXISTING" ]; then
-            gh pr edit "$EXISTING" --title "$TITLE" --body-file drift-report.md
-            echo "Updated PR #$EXISTING"
-          else
-            gh pr create --head "$BRANCH" --title "$TITLE" --body-file drift-report.md
-          fi
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DRIFTED: ${{ steps.drift.outputs.drifted }}
+        run: scripts/report-drift-issue.sh "Hermes baseline drift - newer releases to review" drift-report.md "$DRIFTED"
