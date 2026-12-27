@@ -1,0 +1,59 @@
+name: MCP Advisory Drift
+
+# Compares the pinned MCP server advisories with what upstream has published
+# and keeps one issue open while they differ. It never edits the table: a row
+# changes what Ship Safe says about someone's machine, so a person reviews it.
+
+on:
+  schedule:
+    # Mondays 05:00 UTC, an hour after the Hermes check.
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-advisory-drift
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+
+      # Exit 1 means drift, which is a report rather than a failure.
+      - name: Compare the table with published advisories
+        id: drift
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          node scripts/mcp-advisory-drift.mjs > drift-report.md
+          code=$?
+          set -e
+          cat drift-report.md
+          if [ "$code" -ge 2 ]; then
+            echo "::error::advisory drift check failed"
+            exit 1
+          fi
+          echo "drifted=$([ "$code" -eq 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DRIFTED: ${{ steps.drift.outputs.drifted }}
+        run: scripts/report-drift-issue.sh "MCP advisory drift - advisories to review" drift-report.md "$DRIFTED"

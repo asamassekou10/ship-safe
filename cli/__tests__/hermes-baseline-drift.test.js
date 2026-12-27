@@ -117,6 +117,45 @@ test('releases published after the pin are reported', async () => {
   assert.equal(releases[0].tag_name, 'v2026.9.5');
 });
 
+test('canary builds are not reported as releases', async () => {
+  const { releases } = await newerReleases(baseline, {
+    fetchJson: fakeApi({
+      releases: [
+        { tag_name: 'canary.20261227T064431Z-v1.1.1', prerelease: true },
+        { tag_name: 'v1.1.1' },
+        PINNED,
+      ],
+    }),
+  });
+  assert.deepEqual(releases.map((release) => release.tag_name), ['v1.1.1']);
+});
+
+test('a pinned tag past the first page is still found', async () => {
+  const pages = [
+    Array.from({ length: 100 }, (_, i) => ({ tag_name: `v2.0.${100 - i}` })),
+    [{ tag_name: 'v2.0.0' }, PINNED],
+  ];
+  const { unknownPinnedTag, releases } = await newerReleases(baseline, {
+    fetchJson: async (url) => pages[Number(new URL(url).searchParams.get('page')) - 1],
+  });
+  assert.equal(unknownPinnedTag, false);
+  assert.equal(releases.length, 101);
+});
+
+test('a comparison GitHub cut short says so', async () => {
+  const report = async (count) => {
+    const { baseline: b, result } = await run({
+      fetchJson: fakeApi({
+        releases: [{ tag_name: 'v1.1.1' }, PINNED],
+        files: Array.from({ length: count }, (_, i) => `cron/${i}.py`),
+      }),
+    });
+    return renderReport(b, result);
+  };
+  assert.match(await report(300), /Incomplete comparison/);
+  assert.doesNotMatch(await report(299), /Incomplete comparison/);
+});
+
 test('a pinned tag upstream no longer lists is itself drift', async () => {
   const { unknownPinnedTag } = await newerReleases(baseline, {
     fetchJson: fakeApi({ releases: [{ tag_name: 'v2026.9.5' }] }),
@@ -160,7 +199,7 @@ test('a quiet report says so rather than inventing findings', async () => {
 });
 
 test('the report never contains a credential-shaped value', () => {
-  // The body is posted to a public pull request.
+  // The body is posted to a public issue.
   const report = renderReport(baseline, { unknownPinnedTag: false, releases: [] });
   assert.doesNotMatch(report, /gh[pousr]_[A-Za-z0-9]{16,}/);
   assert.doesNotMatch(report, /Bearer\s+\S+/);

@@ -35,6 +35,7 @@ import { MCPSecurityAgent } from '../agents/mcp-security-agent.js';
 
 const FS = '@modelcontextprotocol/server-filesystem';
 const EVERYTHING = '@modelcontextprotocol/server-everything';
+const MEMORY = '@modelcontextprotocol/server-memory';
 
 function tempProject(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shipsafe-mcpver-'));
@@ -213,10 +214,11 @@ describe('assessMcpConfig — shipped table', () => {
   const table = loadAdvisoryTable();
   const assess = (command, args, projectDir = null) => assessMcpConfig(oneServer(command, args), { table, projectDir })[0];
 
-  it('flags mcp-server-git 2026.11.11 with the 18 Nov and 27 Nov advisories', () => {
+  it('flags mcp-server-git 2026.11.11 with the 18 Nov, 27 Nov and 5 Dec advisories, worst first', () => {
     const r = assess('uvx', ['mcp-server-git==2026.11.11', '--repository', '.']);
     assert.equal(r.state, 'reachable');
-    assert.equal(r.severity, 'high');
+    assert.equal(r.severity, 'critical');
+    assert.equal(r.advisories[0].severity, 'critical');
     const ids = r.advisories.map((a) => a.ghsa);
     assert.ok(ids.includes('GHSA-h2g3-rwxm-xfm3'), 'gc.recentObjectsHook');
     assert.ok(ids.includes('GHSA-87qg-cmw8-jc5m'), 'promisor lazy fetch');
@@ -224,10 +226,12 @@ describe('assessMcpConfig — shipped table', () => {
     assert.ok(ids.includes('GHSA-8wv7-r664-7594'), 'diff.submodule');
     assert.ok(ids.includes('GHSA-6663-fm5v-gqm5'), 'Git LFS filter, fixed 2026.11.27');
     assert.ok(!ids.includes('GHSA-6hqx-gqrx-c5r2'), 'core.fsmonitor was fixed in 2026.11.11 itself');
-    assert.equal(r.patchedIn, '2026.11.27');
+    assert.ok(ids.includes('GHSA-3r4g-w7c3-fqrx'), 'gpg.program, fixed 2026.12.5');
+    assert.ok(!ids.includes('GHSA-33p6-82cm-6c2c'), 'affects 2026.11.27 exactly');
+    assert.equal(r.patchedIn, '2026.12.25');
   });
 
-  it('flags mcp-server-git 2026.11.18 only for the 27 Nov round', () => {
+  it('flags mcp-server-git 2026.11.18 for the 27 Nov round but not the 18 Nov one', () => {
     const r = assess('uvx', ['mcp-server-git==2026.11.18']);
     assert.equal(r.state, 'reachable');
     const ids = r.advisories.map((a) => a.ghsa);
@@ -235,8 +239,29 @@ describe('assessMcpConfig — shipped table', () => {
     assert.ok(ids.includes('GHSA-6663-fm5v-gqm5'));
   });
 
-  it('does not fire on the current patched mcp-server-git', () => {
-    assert.equal(assess('uvx', ['mcp-server-git==2026.11.27']).state, 'configured');
+  it('flags mcp-server-git 2026.11.27, which 11.1.0 reported as outside every advisory', () => {
+    const r = assess('uvx', ['mcp-server-git==2026.11.27']);
+    assert.equal(r.state, 'reachable');
+    assert.equal(r.severity, 'critical');
+    assert.ok(r.advisories.some((a) => a.ghsa === 'GHSA-33p6-82cm-6c2c'), 'the exact 2026.11.27 range');
+  });
+
+  it('stops at each fix: 2026.12.5, 2026.12.18, then 2026.12.25', () => {
+    const ids = (version) => assess('uvx', [`mcp-server-git==${version}`]).advisories.map((a) => a.ghsa).sort();
+    assert.deepEqual(ids('2026.12.5'), ['GHSA-3vc8-qc33-7g2j', 'GHSA-wmqp-mjqx-wrvr']);
+    assert.deepEqual(ids('2026.12.18'), ['GHSA-wmqp-mjqx-wrvr']);
+    assert.equal(assess('uvx', ['mcp-server-git==2026.12.25']).state, 'configured');
+  });
+
+  it('tracks mcp-server-fetch and server-memory', () => {
+    const fetchIds = (version) => assess('uvx', [`mcp-server-fetch==${version}`]).advisories.map((a) => a.ghsa);
+    assert.deepEqual(fetchIds('2026.12.5'), ['GHSA-hv7x-73r7-c6pf']);
+    assert.equal(assess('uvx', ['mcp-server-fetch==2026.12.11']).state, 'configured');
+    assert.equal(assess('python', ['-m', 'mcp_server_fetch']).state, 'unresolved');
+
+    assert.equal(assess('npx', ['-y', `${MEMORY}@2.2.2`]).state, 'reachable');
+    assert.equal(assess('npx', ['-y', `${MEMORY}@2026.8.31`]).state, 'reachable', 'date builds predate 2.2.3');
+    assert.equal(assess('npx', ['-y', `${MEMORY}@2.2.3`]).state, 'configured');
   });
 
   it('flags the old date-style server-filesystem builds even though they sort numerically above 2.4.0', () => {
@@ -244,22 +269,25 @@ describe('assessMcpConfig — shipped table', () => {
     assert.equal(r.state, 'reachable');
     assert.ok(r.advisories.some((a) => a.ghsa === 'GHSA-rq2p-q7c4-6g27'));
     assert.ok(r.advisories.some((a) => a.ghsa === 'GHSA-4gxg-m5jx-9j57'), 'the exact 2026.8.31 range');
-    assert.equal(r.patchedIn, '2.4.0', 'the fix is on the semver line, not a later date');
+    assert.equal(r.patchedIn, '2.5.0', 'the fix is on the semver line, not a later date');
   });
 
-  it('flags server-filesystem 2.3.0 and not 2.4.0', () => {
+  it('flags server-filesystem up to 2.5.0', () => {
     const vulnerable = assess('npx', ['-y', `${FS}@2.3.0`]);
     assert.equal(vulnerable.state, 'reachable');
-    assert.deepEqual(vulnerable.advisories.map((a) => a.ghsa), ['GHSA-rq2p-q7c4-6g27']);
-    assert.equal(assess('npx', ['-y', `${FS}@2.4.0`]).state, 'configured');
+    assert.ok(vulnerable.advisories.some((a) => a.ghsa === 'GHSA-rq2p-q7c4-6g27'));
+    const patched = assess('npx', ['-y', `${FS}@2.4.0`]);
+    assert.ok(!patched.advisories.some((a) => a.ghsa === 'GHSA-rq2p-q7c4-6g27'));
+    assert.deepEqual(assess('npx', ['-y', `${FS}@2.4.2`]).advisories.map((a) => a.ghsa), ['GHSA-rppc-7pwm-qf4p']);
+    assert.equal(assess('npx', ['-y', `${FS}@2.5.0`]).state, 'configured');
   });
 
-  it('flags server-everything 2.0.0 for GHSA-mvf5-2qqv-rg3c and 2.3.0 only for the 18 Nov one', () => {
+  it('flags server-everything 2.0.0 for GHSA-mvf5-2qqv-rg3c and 2.3.0 only for later ones', () => {
     const old = assess('npx', ['-y', `${EVERYTHING}@2.0.0`]);
     assert.ok(old.advisories.some((a) => a.ghsa === 'GHSA-mvf5-2qqv-rg3c'));
     const recent = assess('npx', ['-y', `${EVERYTHING}@2.3.0`]);
-    assert.deepEqual(recent.advisories.map((a) => a.ghsa), ['GHSA-38j4-j742-j7r3']);
-    assert.equal(assess('npx', ['-y', `${EVERYTHING}@2.3.1`]).state, 'configured');
+    assert.deepEqual(recent.advisories.map((a) => a.ghsa), ['GHSA-669j-gr7x-36h5', 'GHSA-38j4-j742-j7r3']);
+    assert.equal(assess('npx', ['-y', `${EVERYTHING}@2.4.1`]).state, 'configured');
   });
 
   it('reports unpinned npx, uvx, @latest and ranges as unresolved, never affected', () => {
@@ -304,7 +332,7 @@ describe('assessMcpConfig — shipped table', () => {
   it('lets an explicit pin win over the lockfile', () => {
     const dir = tempProject({ 'package-lock.json': { lockfileVersion: 3, packages: { [`node_modules/${FS}`]: { version: '2.3.0' } } } });
     try {
-      const r = assess('npx', ['-y', `${FS}@2.4.0`], dir);
+      const r = assess('npx', ['-y', `${FS}@2.5.0`], dir);
       assert.equal(r.state, 'configured');
       assert.equal(r.versionSource, 'pin');
     } finally {
@@ -329,13 +357,13 @@ describe('MCP_SERVER_KNOWN_VULN', () => {
       const findings = await scan(dir);
       assert.equal(findings.length, 1);
       const [f] = findings;
-      assert.equal(f.severity, 'high');
+      assert.equal(f.severity, 'critical');
       assert.equal(f.confidence, 'high');
       assert.equal(f.reachability, 'reachable');
       assert.equal(f.resolvedVersion, '2026.11.11');
       assert.equal(f.versionSource, 'pin');
       assert.match(f.description, /GHSA-/);
-      assert.match(f.fix, /2026\.11\.27 or later/);
+      assert.match(f.fix, /2026\.12\.25 or later/);
       assert.equal(f.line, 3, 'points at the server entry');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -358,9 +386,9 @@ describe('MCP_SERVER_KNOWN_VULN', () => {
     const dir = tempProject({
       '.mcp.json': {
         mcpServers: {
-          git: { command: 'uvx', args: ['mcp-server-git==2026.11.27'] },
-          fs: { command: 'npx', args: ['-y', `${FS}@2.4.1`] },
-          other: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory@2.2.2'] },
+          git: { command: 'uvx', args: ['mcp-server-git==2026.12.25'] },
+          fs: { command: 'npx', args: ['-y', `${FS}@2.5.0`] },
+          other: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-sequential-thinking@2.0.0'] },
           remote: { url: 'https://example.com/mcp' },
         },
       },

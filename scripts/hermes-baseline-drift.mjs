@@ -7,7 +7,7 @@
  * scoped to that snapshot. Upstream moves; nothing told us.
  *
  * This reports. It does not update anything, and deliberately cannot: the
- * workflow that runs it opens a pull request for a human to review, because a
+ * workflow that runs it opens an issue for a human to review, because a
  * coverage claim that follows upstream automatically is not a coverage claim.
  *
  * Two rules the output has to respect, both from #205:
@@ -33,6 +33,9 @@ const ROOT = path.resolve(HERE, "..");
 const BASELINE = path.join(ROOT, "cli/data/hermes-baseline.json");
 
 const API = "https://api.github.com/repos";
+
+/** GitHub lists at most this many files in one comparison. */
+const COMPARE_FILE_LIMIT = 300;
 
 /** Read the pinned baseline. */
 export function readBaseline(baselinePath = BASELINE) {
@@ -115,15 +118,32 @@ async function gh(url, token) {
   return response.json();
 }
 
-/** Releases published after the pinned tag, newest first. */
+/**
+ * Stable releases published after the pinned tag, newest first.
+ *
+ * Upstream publishes canary builds daily. They are not releases anyone would
+ * move the pin to, and they push the pinned tag past the first page, so they
+ * are left out of the report and the list is read page by page.
+ */
 export async function newerReleases(baseline, { token, fetchJson = gh } = {}) {
-  const releases = await fetchJson(`${API}/${baseline.project}/releases?per_page=100`, token);
+  const releases = [];
+  for (let page = 1; page <= 20; page++) {
+    const batch = await fetchJson(
+      `${API}/${baseline.project}/releases?per_page=100&page=${page}`,
+      token,
+    );
+    releases.push(...batch);
+    if (batch.length < 100 || batch.some((release) => release.tag_name === baseline.tag)) break;
+  }
   const pinnedIndex = releases.findIndex((release) => release.tag_name === baseline.tag);
   // An unknown pinned tag means the baseline points at something that is no
   // longer published. That is drift too, and the loudest kind, so it is
   // reported rather than treated as "nothing newer".
   if (pinnedIndex === -1) return { unknownPinnedTag: true, releases: [] };
-  return { unknownPinnedTag: false, releases: releases.slice(0, pinnedIndex) };
+  const newer = releases.slice(0, pinnedIndex).filter((release) => {
+    return !release.prerelease && !release.draft && !/^canary\b/i.test(release.tag_name);
+  });
+  return { unknownPinnedTag: false, releases: newer };
 }
 
 /** Files changed between the pinned commit and a newer one. */
@@ -135,7 +155,7 @@ export async function changedFiles(baseline, headSha, { token, fetchJson = gh } 
   return (comparison.files ?? []).map((file) => file.filename);
 }
 
-/** Render the report a reviewer reads in the pull request body. */
+/** Render the report a reviewer reads in the issue body. */
 export function renderReport(baseline, result) {
   const lines = [];
   lines.push(`## Hermes baseline drift`);
@@ -160,15 +180,22 @@ export function renderReport(baseline, result) {
 
   lines.push(`${result.releases.length} newer release(s):`);
   lines.push("");
-  lines.push("| release | tag | commit | published |");
-  lines.push("| --- | --- | --- | --- |");
+  lines.push("| release | tag | published |");
+  lines.push("| --- | --- | --- |");
   for (const release of result.releases) {
     lines.push(
-      `| ${release.name ?? release.tag_name} | \`${release.tag_name}\` | ` +
-        `\`${(release.sha ?? "").slice(0, 12)}\` | ${release.published_at ?? ""} |`,
+      `| ${release.name ?? release.tag_name} | \`${release.tag_name}\` | ${release.published_at ?? ""} |`,
     );
   }
   lines.push("");
+
+  if (result.truncated) {
+    lines.push(
+      `> **Incomplete comparison.** GitHub lists only the first ${COMPARE_FILE_LIMIT} changed files. ` +
+        "A surface missing below may still have changed, so re-check every surface.",
+    );
+    lines.push("");
+  }
 
   const touched = result.touched ?? new Map();
   if (touched.size > 0) {
@@ -202,7 +229,7 @@ export function renderReport(baseline, result) {
     lines.push("");
   }
 
-  lines.push("### What this pull request does not do");
+  lines.push("### What this report does not do");
   lines.push("");
   lines.push(
     "Nothing is updated. The baseline JSON, the coverage matrix and every status " +
@@ -219,10 +246,11 @@ export async function run({ token = process.env.GITHUB_TOKEN, fetchJson = gh } =
   const result = { unknownPinnedTag, releases, touched: new Map(), unmatched: [] };
   if (!unknownPinnedTag && releases.length > 0) {
     const newest = releases[0];
-    const sha = newest.sha ?? newest.target_commitish;
+    const sha = newest.sha ?? newest.tag_name;
     const files = await changedFiles(baseline, sha, { token, fetchJson });
     result.touched = surfacesTouched(baseline, files);
     result.unmatched = unmatchedSecurityFiles(baseline, files);
+    result.truncated = files.length >= COMPARE_FILE_LIMIT;
   }
   return { baseline, result };
 }

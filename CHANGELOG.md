@@ -6,6 +6,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [11.1.1] - 2026-12-27
+
+### Security
+- **The known-vulnerable MCP server table is current again.** 11.1.0 reported
+  no advisory for `mcp-server-git` 2026.11.27 or `server-filesystem` 2.4.1,
+  because upstream published new ones from 5 December. 29 rows are added for
+  servers already tracked, five of them critical. Pin `mcp-server-git` to
+  2026.12.25, `server-filesystem` to 2.5.0 and `server-everything` to 2.4.1,
+  or later.
+
+### Added
+- `mcp-server-fetch` (11 advisories) and `server-memory` (3) are now checked by
+  `MCP_SERVER_KNOWN_VULN`, including unpinned launches, which report as
+  unresolved at low severity.
+- A weekly workflow compares the table with upstream's published advisories
+  and keeps an issue open while they differ. It never edits the table.
+
+### Changed
+- When several advisories cover one server, the finding names the most severe
+  first.
+
+### Fixed
+- The weekly Hermes baseline check failed on every run since 14 September. It
+  now reports through an issue and no longer needs write access to the
+  repository. It skips canary builds, reads past the first 100 releases, and
+  says when GitHub cut the file comparison short.
+
 ## [11.1.0] - 2026-12-03
 
 ### Security

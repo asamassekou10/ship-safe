@@ -162,4 +162,14 @@ Rules for an edit:
 - **A patched version is not a safe version.** It is outside *this entry*. The resolver says so explicitly rather than reporting the folder as clean.
 - **Absence is not safety.** An agent nobody has written up is undocumented. There is no entry that means "checked and fine".
 
+### MCP server rows
+
+`mcpServerAdvisories` in the same file lists the known-vulnerable versions of the reference MCP servers. A weekly workflow compares it with the advisories upstream has published and keeps an issue open while they differ. To bring it up to date:
+
+```bash
+node scripts/mcp-advisory-drift.mjs --add
+```
+
+This adds the missing rows locally and never changes existing ones. Check each new row against its advisory before opening a pull request. A new package also needs an entry in `mcpServerPackages`, with a version scheme that matches the versions it has actually released.
+
 Three properties are enforced by `cli/__tests__/agent-advisories.test.js` and should stay that way: an unreadable version resolves to `unresolved` and never to `reachable`; a table that fails to load behaves like one that assessed nothing rather than one that cleared everything; and version detection never resolves a binary from inside the folder being inspected, because running a repository-supplied executable is the attack `ship-safe trust` exists to warn about.

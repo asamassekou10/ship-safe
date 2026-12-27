@@ -3,16 +3,25 @@
 What Ship Safe is working on, what just shipped, and what we are deliberately
 not building. Updated when a release goes out.
 
-The 11.0.0 release is published, but the
-[11.0 milestone](https://github.com/asamassekou10/ship-safe/milestone/3)
-remains open because several planned workstreams below are still unfinished.
-The listed feature issues are claimable; the umbrella issue #202 tracks scope
-and evidence rather than a separate implementation task. Every new rule still
-needs a false-positive story before it is considered finished.
+The [11.0 milestone](https://github.com/asamassekou10/ship-safe/milestone/3) is
+closed, and the issues left from it moved to the
+[next one](https://github.com/asamassekou10/ship-safe/milestone/4). Every new
+rule still needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.1.0, repository-borne execution
+## Just shipped — 11.1.1, current MCP advisories
+
+The known-vulnerable MCP server table had fallen behind upstream within days of
+11.1.0. It is current again, covers `mcp-server-fetch` and `server-memory` as
+well, and a weekly check now reports when it differs from what upstream has
+published.
+
+Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.1.0, repository-borne execution
 
 A scanner that reads hostile
 repositories has to be one that a hostile repository cannot drive, so 11.1
@@ -91,7 +100,7 @@ Full detail in the [changelog](CHANGELOG.md).
 
 ---
 
-## Remaining work — 11.0 milestone
+## Remaining work — carried over from 11.0
 
 An agent reads your repository before you type anything. Ship Safe 11.0 reads it
 first, and says which files can cause execution and which agent versions are
@@ -122,8 +131,7 @@ documented to reach them. Scope and evidence model in
 
 Umbrella tracker: [#202](https://github.com/asamassekou10/ship-safe/issues/202)
 defines the 11.0 scope and evidence model; it is not a separate implementation
-task. Keep the milestone open until the remaining feature issues are complete
-or explicitly deferred.
+task.
 
 ### Two ideas shaping the work
 
