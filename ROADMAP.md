@@ -10,11 +10,22 @@ rule still needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.1.2, safer MCP file handling
+## Just shipped — 11.2.0, an MCP server with limits you set
+
+The MCP server does only what the person who set it up allows. Reads stay in the
+project unless you add `--root`, and writing files or sending code to an AI
+provider are off until you turn them on. This is the first part of the
+[connected-agent contract](docs/connected-agent-contract.md)
+([#226](https://github.com/asamassekou10/ship-safe/issues/226)).
+
+Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.1.2, safer MCP file handling
 
 Reports saved through the MCP server stay inside the workspace and never replace
-your own files, and `suppress_finding` now works. Limiting what the MCP tools can
-read is part of [#226](https://github.com/asamassekou10/ship-safe/issues/226).
+your own files, and `suppress_finding` now works.
 
 Full detail in the [changelog](CHANGELOG.md).
 
@@ -55,7 +66,7 @@ false-positive story:
 
 Also in 11.1: A2A agent card scanning (#103), machine-readable hook status
 (#135) and an honest status line (#136). Capability-graph nodes (#206) and
-language scoping (#105) move to 11.2.
+language scoping (#105) move to a later release.
 
 Static rules cover the class of issue behind each advisory, not the specific
 incident. Full detail in the [changelog](CHANGELOG.md).
@@ -135,9 +146,9 @@ documented to reach them. Scope and evidence model in
 
 | issue | |
 |---|---|
-| [#105](https://github.com/asamassekou10/ship-safe/issues/105) | Give rules a language scope so JS patterns stop running against Python and Ruby — *good first issue*, 11.2 |
+| [#105](https://github.com/asamassekou10/ship-safe/issues/105) | Give rules a language scope so JS patterns stop running against Python and Ruby — *good first issue* |
 | [#136](https://github.com/asamassekou10/ship-safe/issues/136) | A truthful session indicator — status line wording lands in 11.1; outdated-install state still open |
-| [#206](https://github.com/asamassekou10/ship-safe/issues/206) | Capability graph: repository-origin and A2A-delegation nodes — 11.2 |
+| [#206](https://github.com/asamassekou10/ship-safe/issues/206) | Capability graph: repository-origin and A2A-delegation nodes |
 
 Umbrella tracker: [#202](https://github.com/asamassekou10/ship-safe/issues/202)
 defines the 11.0 scope and evidence model; it is not a separate implementation

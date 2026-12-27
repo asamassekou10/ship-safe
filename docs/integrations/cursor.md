@@ -31,13 +31,13 @@ Prefer the project configuration and deliberately select the repository you want
     "ship-safe": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "ship-safe@11.0.0", "mcp"]
+      "args": ["-y", "ship-safe@11.2.0", "mcp"]
     }
   }
 }
 ```
 
-Replace `11.0.0` with the Ship Safe version you have reviewed. Pass an explicitly reviewed project path to tools. Use relative paths such as `"."` or `"src"` only after checking which directory the server uses. Project configuration is not a filesystem sandbox.
+Replace `11.2.0` with the Ship Safe version you have reviewed. Pass an explicitly reviewed project path to tools. Use relative paths such as `"."` or `"src"` only after checking which directory the server uses. Project configuration is not a filesystem sandbox.
 
 ### User configuration
 
@@ -94,7 +94,7 @@ Describe this setup as **Ship Safe available in Cursor**, not as `Protected by S
 
 - **Server does not appear or shows an error:** open the Output panel, select **MCP Logs**, and check for startup errors.
 - **`npx` not found:** Cursor must find `npx` on its `PATH`. Install Node.js, restart Cursor, or use the full path to `npx` in `command`.
-- **First start is slow or times out:** `npx -y` downloads the package on first use. Run `npx -y ship-safe@11.0.0 --version` in a terminal once, then reload Cursor.
+- **First start is slow or times out:** `npx -y` downloads the package on first use. Run `npx -y ship-safe@11.2.0 --version` in a terminal once, then reload Cursor.
 - **`Not permitted`:** the call needs a folder or a permission the server was not started with. The message names the argument to add. See [Permissions](#permissions-112-and-later). 11.1 and earlier say `Path must stay within the MCP workspace`, for writes only.
 - **Tools missing after a change:** toggle the server off and on, or reload the window.
 
@@ -111,4 +111,4 @@ To pause it without removing it, toggle the server off in Cursor's MCP settings.
 | --- | --- | --- | --- | --- | --- |
 | IDE | 3.24.12 | 22.23.1 | 11.0.0 | Windows | `ship_safe_status` returned `state: available`, `protected: false` via project `.cursor/mcp.json`; 7 tools listed |
 
-This smoke test establishes availability only. Working-directory selection, read isolation, and lifecycle enforcement were not verified by that result.
+The permissions added in 11.2 have not been tested in Cursor. This smoke test establishes availability only. Working-directory selection, read isolation, and lifecycle enforcement were not verified by that result.

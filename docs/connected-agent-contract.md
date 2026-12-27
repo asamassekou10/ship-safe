@@ -1,15 +1,16 @@
 # Connected security-agent contract: proposal for #226
 
-Status: **decisions 1 to 10 accepted by the maintainer on 2026-12-27, not yet
-implemented**. The rest is still a proposal. Ship Safe has
-no permission broker today. This proposal extends the existing stdio MCP
+Status: **decisions 1 to 10 accepted by the maintainer on 2026-12-27**. 11.2.0
+implements 1 to 9, and 10 defers the broker. The rest is still a proposal. Ship
+Safe has no permission broker today. This proposal extends the existing stdio MCP
 architecture rather than adding a transport or autonomous agent framework.
 
-## What each tool does today
+## What each tool did before 11.2
 
 Measured by calling every tool on the real stdio server, with child processes,
 network requests and file writes recorded. "Workspace" is the server's working
-directory. Rows describe 11.1.2.
+directory. Rows describe 11.1.2. 11.2.0 addresses the five gaps with the
+[decisions](#decisions) below.
 
 | Tool | Reads | Writes | Sends |
 | --- | --- | --- | --- |
@@ -21,7 +22,7 @@ directory. Rows describe 11.1.2.
 | `get_findings` | **Any path the user can read**, returned only if it is a report | Nothing | Nothing |
 | `suppress_finding` | One file in the workspace | One comment on one line of it. Refused for critical secrets, and scanners ignore it for any other critical finding | Nothing |
 
-Gaps this contract has to close:
+Gaps that left:
 
 1. Reads are not confined to the workspace, by absolute path, `../` or symlink.
 2. The calling agent alone decides to send code to a provider, by passing
@@ -141,7 +142,8 @@ These are acceptance specifications, not claims of passing runtime tests:
 
 ## Decisions
 
-Accepted by the maintainer on 2026-12-27.
+Accepted by the maintainer on 2026-12-27. 11.2.0 implements 1 to 9 in
+`cli/utils/mcp-policy.js`, tested in `cli/__tests__/mcp-permissions.test.js`.
 
 | # | Question | Decision |
 | --- | --- | --- |
