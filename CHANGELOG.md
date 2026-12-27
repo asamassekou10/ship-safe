@@ -6,6 +6,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [11.1.2] - 2026-12-27
+
+### Security
+These affect the MCP server (`ship-safe mcp`). Upgrade if a coding agent uses
+Ship Safe on repositories you did not write.
+
+- **Reports stay inside the workspace.** `scan_repo` with `outputFile` followed
+  a dangling symlink, so a repository could make a saved report create a file
+  elsewhere on the machine. Report writes no longer follow symlinks.
+- **A report cannot replace your files.** `outputFile` overwrote any existing
+  file in the workspace. It now replaces only an earlier Ship Safe report.
+- **A suppression reason stays inside its comment.** A reason containing a line
+  break could add code to the file.
+- `get_findings` no longer quotes the start of a file that is not a report.
+
+### Fixed
+- `suppress_finding` had no effect: it wrote its comment on the line above the
+  finding, where no scanner looks, and reported success. The comment now goes
+  at the end of the finding's line, in the file's own syntax. File types with
+  no such comment are refused, and critical findings cannot be suppressed.
+- Named pipes, devices and files over 8 MB return an error instead of blocking
+  the server, and a file that was not read is no longer reported as clean.
+- Missing or mistyped tool arguments are named in the error.
+
+### Added
+- Requests to Perplexity carry an `X-Pplx-Integration: ship-safe` header. No
+  other provider receives it. Thanks to @qirh (#248).
+
 ## [11.1.1] - 2026-12-27
 
 ### Security

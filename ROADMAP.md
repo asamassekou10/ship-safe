@@ -10,7 +10,17 @@ rule still needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.1.1, current MCP advisories
+## Just shipped — 11.1.2, safer MCP file handling
+
+Reports saved through the MCP server stay inside the workspace and never replace
+your own files, and `suppress_finding` now works. Limiting what the MCP tools can
+read is part of [#226](https://github.com/asamassekou10/ship-safe/issues/226).
+
+Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.1.1, current MCP advisories
 
 The known-vulnerable MCP server table had fallen behind upstream within days of
 11.1.0. It is current again, covers `mcp-server-fetch` and `server-memory` as
