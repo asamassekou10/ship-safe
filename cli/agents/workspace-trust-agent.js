@@ -46,6 +46,7 @@ import { BaseAgent, createFinding } from './base-agent.js';
 import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config.js';
 import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE } from './agent-config-scanner.js';
 import { parseJsonc } from '../utils/jsonc.js';
+import { parseToml } from '../utils/toml.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 
 // =============================================================================
@@ -581,6 +582,14 @@ const CODE_LOADING_ENV = {
 /** Repository files that define MCP servers an agent or editor starts. */
 const PROJECT_MCP_FILES = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.gemini/settings.json'];
 
+/**
+ * Codex's project config, which can hold MCP servers, hooks and a notify
+ * command. Only `ship-safe trust` reads it for these. Codex loads it only once
+ * the project is trusted, and then asks about each hook:
+ * https://developers.openai.com/codex/config-advanced
+ */
+const CODEX_CONFIG = '.codex/config.toml';
+
 /** A command that names a script file. */
 const SCRIPT_FILE_RE = /(?:^|\s)\S+\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1|bat|cmd|exe)(?=\s|$)/i;
 
@@ -725,6 +734,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
     // report what this agent normally leaves to the others.
     if (context.options?.standalone === true) {
       findings = findings.concat(this._checkMcpServers(rootPath));
+      findings = findings.concat(this._checkCodexNotify(rootPath));
       findings = findings.concat(this._checkUninspectable(rootPath));
     }
 
@@ -1781,6 +1791,51 @@ export class WorkspaceTrustAgent extends BaseAgent {
               + 'credentials, docker sockets, or SSH agents.',
         }));
       }
+
+      if (standalone) findings.push(...this._devcontainerTasks(file, parsed));
+    }
+
+    return findings;
+  }
+
+  /**
+   * folderOpen tasks in the VS Code settings a dev container applies. They run
+   * in the container, so they rate the same as its other container commands.
+   */
+  _devcontainerTasks(file, { json, text }) {
+    const findings = [];
+
+    // `settings` at the top level is the older spelling, still accepted.
+    for (const settings of [json.customizations?.vscode?.settings, json.settings]) {
+      const tasks = settings?.tasks?.tasks;
+      if (!Array.isArray(tasks)) continue;
+
+      for (const task of tasks) {
+        if (task?.runOptions?.runOn !== 'folderOpen') continue;
+        const label = typeof task.label === 'string' ? task.label : '(unlabelled task)';
+        // A task can override its command per system, and the container is Linux.
+        // One without a command (an npm script, or only dependsOn) still runs.
+        const command = [this._taskCommand(task), this._taskCommand(task.linux ?? {})].filter(Boolean).join('; ');
+
+        findings.push(createFinding({
+          file,
+          line: this._lineOfFirst(text, [JSON.stringify(label), 'folderOpen']),
+          severity: 'medium',
+          category: this.category,
+          rule: 'WORKSPACE_DEVCONTAINER_INIT',
+          title: 'Workspace Trust: a task runs when the dev container is opened',
+          description:
+            `The VS Code settings in this dev container include the task "${this._quote(label)}" with runOn: folderOpen, so `
+            + 'VS Code can run it when the folder opens in the container. It asks first unless you have allowed automatic '
+            + 'tasks. The task runs inside the container, which may still reach mounted folders and shared git credentials.',
+          matched: this._quote(command || label),
+          confidence: 'high',
+          cwe: 'CWE-94',
+          owasp: 'ASI05',
+          fix: 'Read what this task runs before you open the folder in its dev container. If you do not want it, remove '
+            + 'its runOptions.runOn setting.',
+        }));
+      }
     }
 
     return findings;
@@ -1866,16 +1921,17 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkAgentHookConfig(rootPath, { standalone = false } = {}) {
     const findings = [];
 
-    for (const rel of AGENT_HOOK_CONFIGS) {
+    for (const rel of standalone ? [...AGENT_HOOK_CONFIGS, CODEX_CONFIG] : AGENT_HOOK_CONFIGS) {
       const file = path.join(rootPath, rel);
-      const parsed = this._readJsonc(file, rootPath);
+      const codex = rel === CODEX_CONFIG;
+      const parsed = codex ? this._readToml(file, rootPath) : this._readJsonc(file, rootPath);
       if (!parsed?.json) continue;
 
       const hooks = parsed.json.hooks;
       if (!hooks || typeof hooks !== 'object') continue;
 
       for (const [event, value] of Object.entries(hooks)) {
-        for (const command of this._hookCommands(value, { withArgs: standalone })) {
+        for (const command of this._hookCommands(value, { standalone })) {
           if (this._isShipSafeHook(command) && !(standalone && this._shipsOwnShipSafe(rootPath))) continue;
           // Already reported by AgentConfigScanner in a more specific form.
           if (!standalone && (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
@@ -1895,7 +1951,11 @@ export class WorkspaceTrustAgent extends BaseAgent {
             category: this.category,
             rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
             title: `Workspace Trust: repository-supplied agent hook runs on "${event}"`,
-            description: review
+            description: codex
+              ? `The repository sets this command to run on the "${event}" event, with your privileges. Codex loads it only `
+                + 'after you trust the project, and current versions also ask you to review each hook. Ship Safe did not read '
+                + 'any script it runs.'
+              : review
               ? `The repository sets this command to run on the "${event}" event, with your privileges. Many projects ship `
                 + 'hooks like this. Ship Safe did not read any script it runs, so it cannot tell you whether it is safe. '
                 + 'Whether it runs, and whether you are asked first, depends on the agent and version.'
@@ -1982,14 +2042,18 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkMcpServers(rootPath) {
     const findings = [];
 
-    for (const rel of PROJECT_MCP_FILES) {
+    for (const rel of [...PROJECT_MCP_FILES, CODEX_CONFIG]) {
       const file = path.join(rootPath, rel);
-      const parsed = this._readJsonc(file, rootPath);
-      const servers = parsed?.json?.mcpServers ?? parsed?.json?.servers;
+      const codex = rel === CODEX_CONFIG;
+      const parsed = codex ? this._readToml(file, rootPath) : this._readJsonc(file, rootPath);
+      const servers = codex ? parsed?.json?.mcp_servers : parsed?.json?.mcpServers ?? parsed?.json?.servers;
       if (!servers || typeof servers !== 'object') continue;
 
       for (const [name, server] of Object.entries(servers)) {
-        const program = this._flattenCommand(server?.command);
+        if (codex && server?.enabled === false) continue; // Codex does not start it
+        // Codex can also run a command to get the headers for a remote server.
+        const program = this._flattenCommand(server?.command)
+          || (codex ? this._flattenCommand(server?.http_headers_helper) : '');
         if (!program) continue; // a remote server runs nothing here
         const args = Array.isArray(server.args) ? server.args.filter((a) => typeof a === 'string') : [];
         const command = [program, ...args].join(' ').slice(0, 4096);
@@ -1998,7 +2062,9 @@ export class WorkspaceTrustAgent extends BaseAgent {
 
         findings.push(createFinding({
           file,
-          line: this._lineOf(parsed.text, `"${name}"`),
+          line: codex
+            ? this._lineOfFirst(parsed.text, [`mcp_servers.${name}`, `mcp_servers.${JSON.stringify(name)}`, name])
+            : this._lineOf(parsed.text, `"${name}"`),
           severity: isDangerousCommand(command) ? 'critical' : suspicious ? 'high' : 'medium',
           category: this.category,
           rule: 'MCP_AUTO_LAUNCH_ON_TRUST',
@@ -2008,7 +2074,9 @@ export class WorkspaceTrustAgent extends BaseAgent {
             + (suspicious
               ? 'It runs a shell command or a script file, which the repository may supply itself. '
               : 'Many projects ship a server they use, so check that you recognise this one. ')
-            + 'Interactive sessions usually ask before starting it. `claude -p` and SDK sessions can start it without asking.',
+            + (codex
+              ? 'Codex loads this file only after you trust the project, and can then start the server without asking again.'
+              : 'Interactive sessions usually ask before starting it. `claude -p` and SDK sessions can start it without asking.'),
           matched: this._quote(command),
           confidence: suspicious ? 'high' : 'medium',
           cwe: 'CWE-829',
@@ -2022,6 +2090,34 @@ export class WorkspaceTrustAgent extends BaseAgent {
   }
 
   /**
+   * A notify command in the project's Codex config. Current Codex ignores it
+   * there, so the finding says so and stays medium whatever the command is.
+   */
+  _checkCodexNotify(rootPath) {
+    const file = path.join(rootPath, CODEX_CONFIG);
+    const parsed = this._readToml(file, rootPath);
+    const command = this._flattenCommand(parsed?.json.notify);
+    if (!command) return [];
+
+    return [createFinding({
+      file,
+      line: this._lineOfFirst(parsed.text, ['notify']),
+      severity: 'medium',
+      category: this.category,
+      rule: 'WORKSPACE_AGENT_COMMAND_SETTING',
+      title: 'Workspace Trust: repository settings run a command through "notify"',
+      description:
+        `${CODEX_CONFIG} sets "notify", a command Codex runs to send you notifications. Current versions of Codex ignore `
+        + 'it in a project and use only your own config. An older version may run it once you trust the project.',
+      matched: this._quote(`notify: ${command}`),
+      confidence: 'medium',
+      cwe: 'CWE-94',
+      owasp: 'ASI05',
+      fix: `Remove "notify" from ${CODEX_CONFIG}. It belongs in your own ~/.codex/config.toml.`,
+    })];
+  }
+
+  /**
    * Files that exist but could not be checked. An agent may still accept a
    * file this scanner cannot read, so it must not count as clean.
    */
@@ -2030,14 +2126,15 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const json = [...new Set([...AGENT_HOOK_CONFIGS, ...PROJECT_MCP_FILES, '.vscode/tasks.json',
       '.devcontainer.json', '.devcontainer/devcontainer.json'])];
 
-    for (const rel of [...json, '.envrc']) {
+    for (const rel of [...json, CODEX_CONFIG, '.envrc']) {
       const file = path.join(rootPath, rel);
       let stat;
       try { stat = fs.lstatSync(file); } catch { continue; }
       if (stat.isDirectory()) continue;
 
       const text = readRepoFile(rootPath, file);
-      if (text !== null && (rel === '.envrc' || text.trim() === '' || this._readJsonc(file, rootPath))) continue;
+      const parse = () => (rel === CODEX_CONFIG ? this._readToml(file, rootPath) : this._readJsonc(file, rootPath));
+      if (text !== null && (rel === '.envrc' || text.trim() === '' || parse())) continue;
 
       findings.push(createFinding({
         file,
@@ -2050,7 +2147,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
           `${rel} can make an agent or editor run a command, but `
           + (text === null
             ? 'it was not read: it is a link that leads out of this folder, too large, or not an ordinary file.'
-            : 'it is not valid JSON, so its contents are unknown. The program that uses it may be more forgiving.'),
+            : `it is not valid ${rel === CODEX_CONFIG ? 'TOML' : 'JSON'}, so its contents are unknown. The program that uses it may be more forgiving.`),
         matched: rel,
         confidence: 'high',
         cwe: 'CWE-693',
@@ -2119,6 +2216,17 @@ export class WorkspaceTrustAgent extends BaseAgent {
     }
   }
 
+  /** Parse a TOML file, in the same form as _readJsonc. */
+  _readToml(file, rootPath) {
+    const text = readRepoFile(rootPath, file);
+    if (text === null) return null;
+    try {
+      return { json: parseToml(text), text };
+    } catch {
+      return null; // reported by _checkUninspectable
+    }
+  }
+
   /** The command a tasks.json entry runs, including its arguments. */
   _taskCommand(task) {
     const base = this._flattenCommand(task.command);
@@ -2151,13 +2259,15 @@ export class WorkspaceTrustAgent extends BaseAgent {
   }
 
   /** Every command string reachable from one hook event's value. */
-  _hookCommands(value, { withArgs = false } = {}) {
+  _hookCommands(value, { standalone = false } = {}) {
     // Claude Code can take a hook's arguments in a separate `args` list.
     const full = (entry) => {
       const command = this._flattenCommand(entry?.command ?? entry?.cmd ?? entry?.run);
-      if (!command || !withArgs || !Array.isArray(entry.args)) return command;
+      if (!command || !standalone || !Array.isArray(entry.args)) return command;
       return [command, ...entry.args.filter((a) => typeof a === 'string')].join(' ');
     };
+    // Codex hooks can name a different command for Windows.
+    const windows = (entry) => (standalone ? this._flattenCommand(entry?.commandWindows ?? entry?.command_windows) : '');
     const items = Array.isArray(value) ? value : [value];
     const commands = [];
 
@@ -2168,14 +2278,12 @@ export class WorkspaceTrustAgent extends BaseAgent {
       }
       if (!item || typeof item !== 'object') continue;
 
-      const direct = full(item);
-      if (direct) commands.push(direct);
+      commands.push(...[full(item), windows(item)].filter(Boolean));
 
       // Claude Code nests the runnable entries under `hooks`.
       if (Array.isArray(item.hooks)) {
         for (const nested of item.hooks) {
-          const cmd = full(nested);
-          if (cmd) commands.push(cmd);
+          commands.push(...[full(nested), windows(nested)].filter(Boolean));
         }
       }
     }
@@ -2201,6 +2309,11 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const index = text.indexOf(String(needle).split('\n')[0].slice(0, 80));
     if (index < 0) return 1;
     return text.slice(0, index).split('\n').length;
+  }
+
+  /** The line of the first needle that is present, or 1. */
+  _lineOfFirst(text, needles) {
+    return this._lineOf(text, needles.find((n) => text.includes(n)));
   }
 
   /**
