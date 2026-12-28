@@ -6,6 +6,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **`ship-safe trust` reads `.codex/config.toml`.** It reports the MCP servers,
+  hooks and `notify` command a project sets there. Codex loads this file only
+  after you trust the project, and the findings say so.
+- `ship-safe trust` reports tasks that a dev container's VS Code settings run
+  when the folder opens. They run in the container, so they are medium.
+- `ship-safe trust` reads the separate Windows command a Codex hook can have.
+
+`audit`, `scan` and `ci` results are unchanged.
+
 ## [11.2.2] - 2026-12-28
 
 ### Changed

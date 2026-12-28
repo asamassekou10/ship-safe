@@ -97,6 +97,8 @@ A rule that fires on healthy repositories is worse than no rule, because it teac
 | `WORKSPACE_ENVRC_EXEC` | variable assignments and direnv stdlib helpers such as `layout node` |
 | `WORKSPACE_AGENT_HOOK_CONFIG` | Ship Safe's own `ship-safe guard` hook, and forms `CLAUDE_HOOK_*` already reports (only in a full scan: `ship-safe trust` runs this agent alone, so there it reports every form) |
 | `WORKSPACE_AGENT_COMMAND_SETTING` | plain `aws sso login` and `gcloud auth login`, `NODE_OPTIONS` that loads no code, and in a full scan `.claude/settings.local.json` |
+| `WORKSPACE_DEVCONTAINER_INIT` | dev container tasks without `runOptions.runOn: folderOpen`. Only `ship-safe trust` reports the tasks |
+| `MCP_AUTO_LAUNCH_ON_TRUST` (in `ship-safe trust`) | remote servers that run nothing locally, and Codex servers with `enabled = false` |
 | `WORKSPACE_CONFIG_UNREADABLE` | missing and empty files. Only `ship-safe trust` reports it |
 | `CLAUDE_HOOK_NETWORK` | network calls in `PreToolUse`/`PostToolUse` and other non-startup hooks, and in your own user-scope hooks |
 | `AGENT_BASE_URL_OVERRIDE` | the providers' own hosts, loopback proxies, unexpanded `${VAR}` placeholders, and gateways listed in `trustedBaseUrls` |
@@ -113,6 +115,8 @@ Exempt by the specific evidence, not by the label. The filter exemption matches 
 When a rule overlaps an existing one, decide which owns the overlap and make the other silent there. Do it with an explicit check that names the other rule, so the next person can find both ends of the arrangement.
 
 The hook arrangement has three parts. `CLAUDE_HOOK_SHELL_CMD`, `CLAUDE_HOOK_DOWNLOAD` and `CLAUDE_HOOK_PIPE_EXEC` own the shell, download and pipe forms. `CLAUDE_HOOK_NETWORK` owns the remaining network forms on startup events (`SessionStart`, `Setup`, `UserPromptSubmit`) and stays silent where those three fire; `claudeHookNetworkForm()` in `agent-config-scanner.js` is the single definition of what it claims. `WORKSPACE_AGENT_HOOK_CONFIG` covers everything else, skipping the forms the `CLAUDE_HOOK_*` rules report in the files listed in `AGENT_HOOK_CONFIG_FILES`. A test keeps that file list identical in both agents.
+
+`.codex/config.toml` is not in that list. Only `ship-safe trust` reads it for hooks, MCP servers and `notify`, so a full scan does not report them. `AGENT_BASE_URL_OVERRIDE` reads the same file in a full scan, for model endpoints only.
 
 ### Allowlists a repository cannot use on itself
 
@@ -131,7 +135,7 @@ The two scopes are deliberately unequal. The repository that commits a redirect 
 Some of these rules carry a severity split rather than a fixed level, and the splits are about blast radius rather than about how clever the attack is:
 
 - `WORKSPACE_TASK_AUTORUN` is high when the task reveals a terminal panel and critical when `presentation.reveal` is `silent`. A visible panel is a real chance to notice and close the window.
-- `WORKSPACE_DEVCONTAINER_INIT` is high for `initializeCommand`, which runs on the host before the container exists, and medium for every other lifecycle hook, which runs inside it.
+- `WORKSPACE_DEVCONTAINER_INIT` is high for `initializeCommand`, which runs on the host before the container exists, and medium for every other lifecycle hook and for folder-open tasks in its VS Code settings, which run inside it.
 - `WORKSPACE_AGENT_HOOK_CONFIG` is always critical in a full scan, because that result gates CI. `ship-safe trust` is read by a person, so there it is critical only when the command downloads, uses the network, pipes into an interpreter or hides its code. It is medium only for one recognised shape, a script inside the folder with plain arguments on an event after startup, and high for everything else. Keep that shape an allowlist, so an unfamiliar trick is never rated down.
 - `WORKSPACE_GIT_EXEC_KEY` is medium for an unrecognised command on a key git runs from operations an agent performs itself (diff, log, fetch, merge, gc), and low for keys that need a terminal or a human step (pagers, editors). It goes up one level only when the command itself shows an escalation signal: it runs a file inside the folder, invokes a shell or inline interpreter code, uses command substitution, chains commands, or reaches the network. Recognised toolchain commands are not reported at all.
 
