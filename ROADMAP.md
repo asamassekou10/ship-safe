@@ -10,7 +10,16 @@ rule still needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.2.2, `trust` rates hooks by what they do
+## Just shipped — 11.2.3, `trust` reads the Codex config
+
+`ship-safe trust` now reports the MCP servers, hooks and `notify` command in
+`.codex/config.toml`, and the tasks a dev container runs when its folder opens.
+
+Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.2.2, `trust` rates hooks by what they do
 
 `ship-safe trust` keeps critical for commands that download, use the network,
 pipe into an interpreter or hide their code. Ordinary project hooks are still
@@ -20,7 +29,7 @@ Full detail in the [changelog](CHANGELOG.md).
 
 ---
 
-## Before that — 11.2.1, `trust` reports every startup hook
+## Earlier — 11.2.1, `trust` reports every startup hook
 
 `ship-safe trust` skipped the most dangerous agent hooks and called those
 folders clean. It now reports them, along with repository MCP servers, Cursor

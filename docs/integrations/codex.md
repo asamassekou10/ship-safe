@@ -22,12 +22,12 @@ Codex reads MCP servers from `config.toml`:
 - **User:** `~/.codex/config.toml` (or `$CODEX_HOME/config.toml` if you set `CODEX_HOME`). Applies to every project.
 - **Project:** `.codex/config.toml` in a repository. Codex loads it only after you trust the project.
 
-Pin the package version so the server does not change between sessions. Replace `11.2.2` below with the Ship Safe version you have reviewed.
+Pin the package version so the server does not change between sessions. Replace `11.2.3` below with the Ship Safe version you have reviewed.
 
 ### Register with the CLI
 
 ```bash
-codex mcp add ship-safe -- npx -y ship-safe@11.2.2 mcp
+codex mcp add ship-safe -- npx -y ship-safe@11.2.3 mcp
 ```
 
 This writes a global entry to `~/.codex/config.toml`:
@@ -35,7 +35,7 @@ This writes a global entry to `~/.codex/config.toml`:
 ```toml
 [mcp_servers.ship-safe]
 command = "npx"
-args = ["-y", "ship-safe@11.2.2", "mcp"]
+args = ["-y", "ship-safe@11.2.3", "mcp"]
 ```
 
 ### Set the workspace explicitly
@@ -45,7 +45,7 @@ The Ship Safe MCP server treats its working directory as the MCP workspace: rela
 ```toml
 [mcp_servers.ship-safe]
 command = "npx"
-args = ["-y", "ship-safe@11.2.2", "mcp"]
+args = ["-y", "ship-safe@11.2.3", "mcp"]
 cwd = "/path/to/your/repo"
 startup_timeout_sec = 60
 ```
@@ -88,7 +88,7 @@ For MCP clients that use JSON configuration, the equivalent entry is:
   "mcpServers": {
     "ship-safe": {
       "command": "npx",
-      "args": ["-y", "ship-safe@11.2.2", "mcp"]
+      "args": ["-y", "ship-safe@11.2.3", "mcp"]
     }
   }
 }
@@ -158,7 +158,7 @@ Ask Codex to scan the repository before making security-sensitive changes, revie
 ## Troubleshooting
 
 - **`ship-safe` is missing from `/mcp`:** run `codex mcp list` to confirm the entry exists and is `enabled`. If it lives in a project `.codex/config.toml`, check that you have trusted the project. Then start a new session.
-- **Startup times out on first use:** `npx -y` downloads the package the first time it runs. Run `npx -y ship-safe@11.2.2 --version` once in a terminal, or raise `startup_timeout_sec`.
+- **Startup times out on first use:** `npx -y` downloads the package the first time it runs. Run `npx -y ship-safe@11.2.3 --version` once in a terminal, or raise `startup_timeout_sec`.
 - **`npx` not found:** Codex must find `npx` on its `PATH`. Install Node.js, restart your terminal or editor, or use the full path to `npx` in `command`.
 - **`Not permitted`:** the call needs a folder or a permission the server was not started with. The message names the argument to add. Check `cwd` with `codex mcp get ship-safe`, and see [Permissions](#permissions-112-and-later). 11.1 and earlier say `Path must stay within the MCP workspace`, for writes only.
 - **A relative path scans the wrong directory:** set `cwd` explicitly (see [Set the workspace explicitly](#set-the-workspace-explicitly)), or pass an absolute path.
