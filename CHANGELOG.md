@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [Unreleased]
+## [11.2.4] - 2026-12-28
 
 ### Fixed
 - **`ship-safe trust` reports Gemini CLI settings that run a command:**
