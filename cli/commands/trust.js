@@ -44,6 +44,14 @@ const SEVERITY_COLOR = {
   info: chalk.gray,
 };
 
+/** Rules that report things ordinary projects ship. Below critical, they ask for a look. */
+const REVIEW_RULES = new Set([
+  'WORKSPACE_AGENT_HOOK_CONFIG',
+  'WORKSPACE_AGENT_COMMAND_SETTING',
+  'WORKSPACE_DEVCONTAINER_INIT',
+  'MCP_AUTO_LAUNCH_ON_TRUST',
+]);
+
 export async function trustCommand(targetPath = '.', options = {}) {
   const absolutePath = path.resolve(targetPath);
   const json = Boolean(options.json);
@@ -224,8 +232,10 @@ function renderHuman(rootPath, findings, table, reachability) {
 
   out.write(`${chalk.bold(critical > 0 ? chalk.red(summary) : summary)}\n`);
   out.write(
-    `${chalk.gray(findings.some(isBlocking)
+    `${chalk.gray(findings.some((f) => isBlocking(f) && (f.severity === 'critical' || !REVIEW_RULES.has(f.rule)))
       ? 'Do not open this folder with a coding agent or editor until these are resolved.'
+      : findings.some(isBlocking)
+      ? 'Read what these run before you open this folder with a coding agent or editor.'
       : 'These are low-severity context only; review them, but nothing here blocks opening the folder.')}\n`
   );
   out.write(`${chalk.gray(tableFooter(table))}\n\n`);
