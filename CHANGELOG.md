@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [Unreleased]
+## [11.2.2] - 2026-12-28
 
 ### Changed
 - **`ship-safe trust` no longer rates every agent hook critical.** Critical now
