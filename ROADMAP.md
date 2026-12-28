@@ -10,7 +10,16 @@ rule still needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.2.3, `trust` reads the Codex config
+## Just shipped — 11.2.4, `trust` reads Gemini CLI commands
+
+`ship-safe trust` now reports the settings in `.gemini/settings.json` that run a
+command: `tools.discoveryCommand`, `tools.callCommand` and `mcp.serverCommand`.
+
+Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.2.3, `trust` reads the Codex config
 
 `ship-safe trust` now reports the MCP servers, hooks and `notify` command in
 `.codex/config.toml`, and the tasks a dev container runs when its folder opens.
@@ -19,7 +28,7 @@ Full detail in the [changelog](CHANGELOG.md).
 
 ---
 
-## Before that — 11.2.2, `trust` rates hooks by what they do
+## Earlier — 11.2.2, `trust` rates hooks by what they do
 
 `ship-safe trust` keeps critical for commands that download, use the network,
 pipe into an interpreter or hide their code. Ordinary project hooks are still
