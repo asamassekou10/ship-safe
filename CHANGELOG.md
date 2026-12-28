@@ -6,6 +6,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **`ship-safe trust` reports Gemini CLI settings that run a command:**
+  `tools.discoveryCommand`, `tools.callCommand` and `mcp.serverCommand` in
+  `.gemini/settings.json`. Before, a folder with only these counted as clean.
+
+`audit`, `scan` and `ci` results are unchanged.
+
 ## [11.2.3] - 2026-12-28
 
 ### Fixed
