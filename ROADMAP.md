@@ -10,7 +10,17 @@ rule still needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.2.1, `trust` reports every startup hook
+## Just shipped — 11.2.2, `trust` rates hooks by what they do
+
+`ship-safe trust` keeps critical for commands that download, use the network,
+pipe into an interpreter or hide their code. Ordinary project hooks are still
+reported, at a lower rating and with calmer wording.
+
+Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.2.1, `trust` reports every startup hook
 
 `ship-safe trust` skipped the most dangerous agent hooks and called those
 folders clean. It now reports them, along with repository MCP servers, Cursor
@@ -20,7 +30,7 @@ Full detail in the [changelog](CHANGELOG.md).
 
 ---
 
-## Before that — 11.2.0, an MCP server with limits you set
+## Earlier — 11.2.0, an MCP server with limits you set
 
 The MCP server does only what the person who set it up allows. Reads stay in the
 project unless you add `--root`, and writing files or sending code to an AI

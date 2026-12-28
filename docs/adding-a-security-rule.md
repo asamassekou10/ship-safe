@@ -128,10 +128,11 @@ The two scopes are deliberately unequal. The repository that commits a redirect 
 
 ### Severity should track what the victim can notice or reach
 
-Two of these rules carry a severity split rather than a fixed level, and both splits are about blast radius rather than about how clever the attack is:
+Some of these rules carry a severity split rather than a fixed level, and the splits are about blast radius rather than about how clever the attack is:
 
 - `WORKSPACE_TASK_AUTORUN` is high when the task reveals a terminal panel and critical when `presentation.reveal` is `silent`. A visible panel is a real chance to notice and close the window.
 - `WORKSPACE_DEVCONTAINER_INIT` is high for `initializeCommand`, which runs on the host before the container exists, and medium for every other lifecycle hook, which runs inside it.
+- `WORKSPACE_AGENT_HOOK_CONFIG` is always critical in a full scan, because that result gates CI. `ship-safe trust` is read by a person, so there it is critical only when the command downloads, uses the network, pipes into an interpreter or hides its code. It is medium only for one recognised shape, a script inside the folder with plain arguments on an event after startup, and high for everything else. Keep that shape an allowlist, so an unfamiliar trick is never rated down.
 - `WORKSPACE_GIT_EXEC_KEY` is medium for an unrecognised command on a key git runs from operations an agent performs itself (diff, log, fetch, merge, gc), and low for keys that need a terminal or a human step (pagers, editors). It goes up one level only when the command itself shows an escalation signal: it runs a file inside the folder, invokes a shell or inline interpreter code, uses command substitution, chains commands, or reaches the network. Recognised toolchain commands are not reported at all.
 
 ## What to Avoid

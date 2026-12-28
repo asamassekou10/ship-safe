@@ -6,6 +6,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [11.2.2] - 2026-12-28
+
+### Changed
+- **`ship-safe trust` no longer rates every agent hook critical.** Critical now
+  means the command downloads something, uses the network, pipes into an
+  interpreter or hides its code. Other hooks are high, or medium when they run
+  one script from the folder after the session has started. All of them are still
+  reported and still exit 1. `audit`, `scan` and `ci` ratings are unchanged.
+- When nothing worse is found, `trust` says to read what the commands run
+  instead of "do not open this folder", and says it did not read the scripts.
+- In `trust`, the same dangerous commands are now critical in Claude Code
+  settings, MCP servers and dev container commands that run on your machine.
+
+### Fixed
+- `ship-safe trust` reads hook arguments given in a separate `args` list, which
+  it used to leave out of the report.
+
 ## [11.2.1] - 2026-12-27
 
 Upgrade if you use `ship-safe trust` to check folders before opening them.

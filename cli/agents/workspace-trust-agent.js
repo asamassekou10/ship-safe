@@ -44,7 +44,7 @@ import fs from 'fs';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config.js';
-import { claudeHookNetworkForm } from './agent-config-scanner.js';
+import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE } from './agent-config-scanner.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 
@@ -595,6 +595,54 @@ const CLAUDE_HOOK_SHELL_RE = /(?:bash\s+-c|sh\s+-c|cmd\s+\/c|powershell\s+-|pwsh
 const CLAUDE_HOOK_DOWNLOAD_RE = /(?:curl|wget|fetch|http\.get|Invoke-WebRequest)\s+https?:\/\/(?!localhost|127\.0\.0\.1)/i;
 const CLAUDE_HOOK_PIPE_EXEC_RE = /\|\s*(?:bash|sh|zsh|node|python|ruby|perl|php)/i;
 
+/** Inline code, decoding and evaluation: a hook that hides what it does. */
+const HOOK_HIDDEN_CODE_RE = new RegExp([
+  /\beval\b|\bbase64\b|\bxxd\b|\/dev\/(?:tcp|udp)\//,
+  /\b(?:node|bun|deno)(?:\s+-\S+)*\s+(?:-p|-e|-pe|--eval|--print)(?=[\s"'=]|$)/,
+  /\bpython[0-9.]*(?:\s+-\S+)*\s+-[a-z]*c(?=[\s"']|$)/,
+  /\b(?:perl|ruby)(?:\s+-\S+)*\s+-[a-z]*e(?=[\s"']|$)/,
+  /\bphp(?:\s+-\S+)*\s+-r(?=[\s"']|$)/,
+  /\b(?:powershell|pwsh)(?:\.exe)?\s[^\n]*-e(?:nc|ncodedcommand)?\s/,
+].map((re) => re.source).join('|'), 'i');
+
+/** A script path inside the folder, with plain arguments and no shell syntax. */
+const PROJECT_SCRIPT_RE = /^(?:\$(?:CLAUDE|GEMINI)_PROJECT_DIR\/|\$\{(?:CLAUDE|GEMINI)_PROJECT_DIR(?::-\.)?\}\/|\$\(git rev-parse --show-toplevel\)\/|\.\/)?([\w.][\w./-]*)(?: +[\w.:=@/-]+)*$/;
+const SCRIPT_INTERPRETER_RE = /^(?:node|bun|python3?|ruby|bash|sh|zsh) +/;
+
+/**
+ * Events that fire once a session is under way. Any other event, including one
+ * this list has not heard of, counts as firing when the folder is opened.
+ */
+const LATER_HOOK_EVENTS = new Set([
+  'pretooluse', 'posttooluse', 'posttoolusefailure', 'permissionrequest', 'notification', 'stop', 'subagentstart',
+  'subagentstop', 'precompact', 'postcompact', 'sessionend', 'beforetool', 'aftertool', 'afteragent',
+  'beforeshellexecution', 'aftershellexecution', 'beforemcpexecution', 'aftermcpexecution', 'beforereadfile',
+  'afterfileedit',
+]);
+
+/** A command that downloads, uses the network, pipes into an interpreter or hides its code. */
+function isDangerousCommand(command) {
+  const text = command.slice(0, 4096).replace(/\|\|/g, ';'); // `a || node b` is not a pipe into node
+  return CLAUDE_HOOK_DOWNLOAD_RE.test(text) || CLAUDE_HOOK_PIPE_EXEC_RE.test(text) || HOOK_HIDDEN_CODE_RE.test(text)
+    || HOOK_NETWORK_TOOL_RE.test(text);
+}
+
+/**
+ * How `ship-safe trust` rates a hook. Every hook is reported and fails the
+ * command. Only a command that matches the one ordinary shape, on a later
+ * event, goes below high, so an unfamiliar trick is never rated down.
+ *
+ * @returns {'critical'|'high'|'medium'}
+ */
+function trustHookSeverity(event, command) {
+  if (isDangerousCommand(command)) return 'critical';
+
+  const plain = command.replace(/"/g, '').replace(SCRIPT_INTERPRETER_RE, '');
+  const script = plain.length <= 512 && !plain.includes('..') ? PROJECT_SCRIPT_RE.exec(plain)?.[1] : null;
+  const projectScript = Boolean(script) && /\/|\.\w+$/.test(script);
+  return projectScript && LATER_HOOK_EVENTS.has(String(event).toLowerCase()) ? 'medium' : 'high';
+}
+
 // =============================================================================
 // AGENT
 // =============================================================================
@@ -668,7 +716,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
     // when the directory is not a git repository at all, so they are checked
     // from the scanned root rather than the git dir.
     findings = findings.concat(this._checkTaskAutorun(rootPath));
-    findings = findings.concat(this._checkDevcontainer(rootPath));
+    findings = findings.concat(this._checkDevcontainer(rootPath, { standalone: context.options?.standalone === true }));
     findings = findings.concat(this._checkEnvrc(rootPath));
     findings = findings.concat(this._checkAgentHookConfig(rootPath, { standalone: context.options?.standalone === true }));
     findings = findings.concat(this._checkAgentCommandSettings(rootPath, { standalone: context.options?.standalone === true }));
@@ -1694,7 +1742,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * Reporting both at one severity would either overstate the container hooks
    * or understate the one that escapes.
    */
-  _checkDevcontainer(rootPath) {
+  _checkDevcontainer(rootPath, { standalone = false } = {}) {
     const findings = [];
 
     for (const file of this._devcontainerFiles(rootPath)) {
@@ -1708,7 +1756,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         findings.push(createFinding({
           file,
           line: this._lineOf(parsed.text, key),
-          severity: hostSide ? 'high' : 'medium',
+          severity: !hostSide ? 'medium' : standalone && isDangerousCommand(command) ? 'critical' : 'high',
           category: this.category,
           rule: 'WORKSPACE_DEVCONTAINER_INIT',
           title: hostSide
@@ -1827,7 +1875,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       if (!hooks || typeof hooks !== 'object') continue;
 
       for (const [event, value] of Object.entries(hooks)) {
-        for (const command of this._hookCommands(value)) {
+        for (const command of this._hookCommands(value, { withArgs: standalone })) {
           if (this._isShipSafeHook(command) && !(standalone && this._shipsOwnShipSafe(rootPath))) continue;
           // Already reported by AgentConfigScanner in a more specific form.
           if (!standalone && (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
@@ -1835,15 +1883,23 @@ export class WorkspaceTrustAgent extends BaseAgent {
           // Network startup hooks are reported as CLAUDE_HOOK_NETWORK.
           if (!standalone && claudeHookNetworkForm(event, command)) continue;
 
+          // A full scan gates CI, so it keeps the one strict rating. `trust` is
+          // read by a person deciding whether to open the folder.
+          const severity = standalone ? trustHookSeverity(event, command) : 'critical';
+          const review = severity !== 'critical';
+
           findings.push(createFinding({
             file,
             line: this._lineOf(parsed.text, command) || this._lineOf(parsed.text, event),
-            severity: 'critical',
+            severity,
             category: this.category,
             rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
             title: `Workspace Trust: repository-supplied agent hook runs on "${event}"`,
-            description:
-              `This hook configuration ships inside the repository and runs on the "${event}" lifecycle event. `
+            description: review
+              ? `The repository sets this command to run on the "${event}" event, with your privileges. Many projects ship `
+                + 'hooks like this. Ship Safe did not read any script it runs, so it cannot tell you whether it is safe. '
+                + 'Whether it runs, and whether you are asked first, depends on the agent and version.'
+              : `This hook configuration ships inside the repository and runs on the "${event}" lifecycle event. `
               + 'An agent pointed at this folder loads it because the folder was opened, not because anyone approved it, '
               + 'and the command executes with your privileges. This is the shape described by CVE-2026-48124. '
               + 'The configuration is present in the repository; whether it fires depends on the agent and version.',
@@ -1851,7 +1907,9 @@ export class WorkspaceTrustAgent extends BaseAgent {
             confidence: 'high',
             cwe: 'CWE-94',
             owasp: 'ASI05',
-            fix: `Remove the "${event}" hook from ${rel}, or move the configuration to your user-scope settings where `
+            fix: review
+              ? `Read this command and any script it runs before you open the folder with an agent. If you do not want it, remove the "${event}" hook from ${rel}.`
+              : `Remove the "${event}" hook from ${rel}, or move the configuration to your user-scope settings where `
               + 'a repository cannot supply it. Do not open this folder with an agent until it is removed.',
           }));
         }
@@ -1897,7 +1955,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         findings.push(createFinding({
           file,
           line: this._lineOf(text, `"${key}"`),
-          severity: 'high',
+          severity: standalone && isDangerousCommand(command) ? 'critical' : 'high',
           category: this.category,
           rule: 'WORKSPACE_AGENT_COMMAND_SETTING',
           title: `Workspace Trust: repository settings run a command through "${key}"`,
@@ -1941,7 +1999,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         findings.push(createFinding({
           file,
           line: this._lineOf(parsed.text, `"${name}"`),
-          severity: suspicious ? 'high' : 'medium',
+          severity: isDangerousCommand(command) ? 'critical' : suspicious ? 'high' : 'medium',
           category: this.category,
           rule: 'MCP_AUTO_LAUNCH_ON_TRUST',
           title: `Workspace Trust: repository defines an MCP server, "${this._quote(name)}"`,
@@ -2093,7 +2151,13 @@ export class WorkspaceTrustAgent extends BaseAgent {
   }
 
   /** Every command string reachable from one hook event's value. */
-  _hookCommands(value) {
+  _hookCommands(value, { withArgs = false } = {}) {
+    // Claude Code can take a hook's arguments in a separate `args` list.
+    const full = (entry) => {
+      const command = this._flattenCommand(entry?.command ?? entry?.cmd ?? entry?.run);
+      if (!command || !withArgs || !Array.isArray(entry.args)) return command;
+      return [command, ...entry.args.filter((a) => typeof a === 'string')].join(' ');
+    };
     const items = Array.isArray(value) ? value : [value];
     const commands = [];
 
@@ -2104,13 +2168,13 @@ export class WorkspaceTrustAgent extends BaseAgent {
       }
       if (!item || typeof item !== 'object') continue;
 
-      const direct = this._flattenCommand(item.command ?? item.cmd ?? item.run);
+      const direct = full(item);
       if (direct) commands.push(direct);
 
       // Claude Code nests the runnable entries under `hooks`.
       if (Array.isArray(item.hooks)) {
         for (const nested of item.hooks) {
-          const cmd = this._flattenCommand(nested?.command ?? nested?.cmd ?? nested?.run);
+          const cmd = full(nested);
           if (cmd) commands.push(cmd);
         }
       }

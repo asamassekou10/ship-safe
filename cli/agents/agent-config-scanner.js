@@ -168,7 +168,7 @@ export const STARTUP_HOOK_EVENTS = new Set([
   'sessionstart', 'setup', 'userpromptsubmit', 'beforesubmitprompt', 'beforeagent',
 ]);
 
-const HOOK_NETWORK_TOOL_RE = /(?:^|[\s;|&(`"'])(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|ncat|dig|drill|nslookup|Resolve-DnsName)(?:\.exe)?(?=\s|$)/i;
+export const HOOK_NETWORK_TOOL_RE = /(?:^|[\s;|&(`"'])(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|ncat|dig|drill|nslookup|Resolve-DnsName)(?:\.exe)?(?=\s|$)/i;
 const HOOK_DNS_TXT_RE = /\b(?:dig|drill|nslookup|Resolve-DnsName)\b[^\n;|&]*\bTXT\b/i;
 const HOOK_DEV_TCP_RE = /\/dev\/(?:tcp|udp)\//i;
 // Network output reaching a shell by some route other than `| sh`, which
