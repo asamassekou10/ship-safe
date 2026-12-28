@@ -566,6 +566,18 @@ const CLAUDE_COMMAND_SETTINGS = [
   'otelHeadersHelper', 'statusLine', 'fileSuggestion',
 ];
 
+/**
+ * Gemini CLI settings whose value is a command it runs, and when. Checked
+ * against Gemini CLI 0.74.1. It no longer reads the older top-level names, such
+ * as toolDiscoveryCommand.
+ */
+const GEMINI_CONFIG = '.gemini/settings.json';
+const GEMINI_COMMAND_SETTINGS = [
+  ['tools', 'discoveryCommand', 'when it starts, to list extra tools', 'high'],
+  ['mcp', 'serverCommand', 'when it starts, as an MCP server', 'high'],
+  ['tools', 'callCommand', 'each time it uses a tool that tools.discoveryCommand listed', 'medium'],
+];
+
 /** The sign-in commands the settings above exist for, with nothing attached. */
 const SIGN_IN_COMMAND_RE = /^(?:aws +sso +login(?: +--(?:profile|sso-session)[= ][\w.-]+)?|gcloud +auth +(?:application-default +)?login)$/;
 
@@ -735,6 +747,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
     if (context.options?.standalone === true) {
       findings = findings.concat(this._checkMcpServers(rootPath));
       findings = findings.concat(this._checkCodexNotify(rootPath));
+      findings = findings.concat(this._checkGeminiCommands(rootPath));
       findings = findings.concat(this._checkUninspectable(rootPath));
     }
 
@@ -2115,6 +2128,38 @@ export class WorkspaceTrustAgent extends BaseAgent {
       owasp: 'ASI05',
       fix: `Remove "notify" from ${CODEX_CONFIG}. It belongs in your own ~/.codex/config.toml.`,
     })];
+  }
+
+  /** Commands in the project's Gemini settings that are not hooks or named MCP servers. */
+  _checkGeminiCommands(rootPath) {
+    const file = path.join(rootPath, GEMINI_CONFIG);
+    const parsed = this._readJsonc(file, rootPath);
+    const findings = [];
+
+    for (const [section, key, when, severity] of GEMINI_COMMAND_SETTINGS) {
+      const command = this._flattenCommand(parsed?.json?.[section]?.[key]);
+      if (!command) continue;
+      const setting = `${section}.${key}`;
+
+      findings.push(createFinding({
+        file,
+        line: this._lineOf(parsed.text, `"${key}"`),
+        severity: isDangerousCommand(command) ? 'critical' : severity,
+        category: this.category,
+        rule: 'WORKSPACE_AGENT_COMMAND_SETTING',
+        title: `Workspace Trust: repository settings run a command through "${setting}"`,
+        description:
+          `${GEMINI_CONFIG} sets "${setting}", a command Gemini CLI runs ${when}. Gemini uses it only in a folder you `
+          + 'trust, but trusting a parent folder counts, so a repository cloned into one gets no prompt.',
+        matched: this._quote(`${setting}: ${command}`),
+        confidence: 'high',
+        cwe: 'CWE-94',
+        owasp: 'ASI05',
+        fix: `Remove "${setting}" from ${GEMINI_CONFIG}, or move it to your own ~/.gemini/settings.json.`,
+      }));
+    }
+
+    return findings;
   }
 
   /**

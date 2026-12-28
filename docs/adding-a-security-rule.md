@@ -116,7 +116,7 @@ When a rule overlaps an existing one, decide which owns the overlap and make the
 
 The hook arrangement has three parts. `CLAUDE_HOOK_SHELL_CMD`, `CLAUDE_HOOK_DOWNLOAD` and `CLAUDE_HOOK_PIPE_EXEC` own the shell, download and pipe forms. `CLAUDE_HOOK_NETWORK` owns the remaining network forms on startup events (`SessionStart`, `Setup`, `UserPromptSubmit`) and stays silent where those three fire; `claudeHookNetworkForm()` in `agent-config-scanner.js` is the single definition of what it claims. `WORKSPACE_AGENT_HOOK_CONFIG` covers everything else, skipping the forms the `CLAUDE_HOOK_*` rules report in the files listed in `AGENT_HOOK_CONFIG_FILES`. A test keeps that file list identical in both agents.
 
-`.codex/config.toml` is not in that list. Only `ship-safe trust` reads it for hooks, MCP servers and `notify`, so a full scan does not report them. `AGENT_BASE_URL_OVERRIDE` reads the same file in a full scan, for model endpoints only.
+`.codex/config.toml` is not in that list. Only `ship-safe trust` reads it for hooks, MCP servers and `notify`, so a full scan does not report them. The same goes for the commands in `.gemini/settings.json` that are not hooks or named MCP servers: `tools.discoveryCommand`, `tools.callCommand` and `mcp.serverCommand`. `AGENT_BASE_URL_OVERRIDE` reads the same file in a full scan, for model endpoints only.
 
 ### Allowlists a repository cannot use on itself
 
