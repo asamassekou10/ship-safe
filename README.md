@@ -13,6 +13,24 @@
   <a href="https://github.com/sponsors/asamassekou10"><img src="https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=github" alt="Sponsor" /></a>
 </p>
 
+## Check a repo before your AI agent opens it
+
+A repository can carry config that runs commands when a coding agent or editor opens it. See what would run, before you open it:
+
+```bash
+npx ship-safe trust path/to/repo
+```
+
+<p align="center">
+  <img src=".github/assets/demo-trust.gif" alt="ship-safe trust reporting a Claude Code SessionStart hook that downloads a script and pipes it into a shell" width="800" />
+</p>
+
+It checks agent hooks (Claude Code, Cursor, Codex, Gemini CLI and others), Claude Code settings that run a command, repository MCP servers, VS Code tasks, dev containers, `.envrc`, and git config and hooks. It runs nothing from the folder and uploads nothing.
+
+**A finding means "read this first", not "this repo is malicious".** Plenty of legitimate projects ship hooks, MCP servers and dev containers. The command shows you what each one runs so you can decide. It exits 1 when there is something to review.
+
+It does not read `.codex/config.toml` or source code. For source code, run the full scan below.
+
 ## Ship Safe CLI
 
 Ship Safe runs locally in your repo and works in two layers.
@@ -36,7 +54,7 @@ CONFIRMED — traced end to end (10)
 
 <sub>Real output from <code>ship-safe investigate</code> against OWASP NodeGoat. The tainted value is destructured in a route file and passed into a DAO three directories away.</sub>
 
-Start with one command:
+Scan your own project with one command:
 
 ```bash
 npx ship-safe
@@ -45,10 +63,6 @@ npx ship-safe
 No signup. No API key required for scanning. Works offline for core checks. AI-backed red-team modes use your configured provider when available.
 
 Use `--no-ai` to guarantee a fully local scan. Provider-backed classification, deep analysis, and GPT-Red send bounded context directly to your selected provider after best-effort credential masking. See [Security & Data Flow](https://shipsafe.sh/security) for exact boundaries and context limits.
-
-<p align="center">
-  <img src=".github/assets/demo-repl.gif" alt="Ship Safe REPL demo" width="800" />
-</p>
 
 ---
 
@@ -272,6 +286,10 @@ $ ship-safe
 
 shipsafe ›
 ```
+
+<p align="center">
+  <img src=".github/assets/demo-repl.gif" alt="Ship Safe REPL demo" width="800" />
+</p>
 
 | Command | What it does |
 |---------|-------------|
