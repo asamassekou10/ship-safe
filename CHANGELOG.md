@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [Unreleased]
+## [11.3.0] - 2026-12-29
 
 ### Added
 - **`ship-safe trust` reads agent skills and the scripts they ship.** It reports
