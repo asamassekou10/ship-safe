@@ -87,6 +87,9 @@ npx ship-safe investigate . --verify    # probe leaked keys against their provid
 npx ship-safe trust ~/Downloads/take-home
 npx ship-safe trust . --json
 
+# Before you use a skill: check SKILL.md and every script beside it
+npx ship-safe scan-skill path/to/skill-folder
+
 # What can an AI agent working in this repo actually reach?
 npx ship-safe capabilities .
 

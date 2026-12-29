@@ -10,7 +10,18 @@ rule still needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.2.4, `trust` reads Gemini CLI commands
+## Just shipped — 11.3.0, `trust` checks agent skills
+
+`ship-safe trust` now reads the skills in a folder and the scripts they ship. It
+reports instructions to run a script on install, scripts that decode hidden code
+and run it, and code loaded from a `node_modules` folder inside the skill.
+`ship-safe scan-skill` accepts a whole skill folder.
+
+Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.2.4, `trust` reads Gemini CLI commands
 
 `ship-safe trust` now reports the settings in `.gemini/settings.json` that run a
 command: `tools.discoveryCommand`, `tools.callCommand` and `mcp.serverCommand`.
@@ -19,7 +30,7 @@ Full detail in the [changelog](CHANGELOG.md).
 
 ---
 
-## Before that — 11.2.3, `trust` reads the Codex config
+## Earlier — 11.2.3, `trust` reads the Codex config
 
 `ship-safe trust` now reports the MCP servers, hooks and `notify` command in
 `.codex/config.toml`, and the tasks a dev container runs when its folder opens.
