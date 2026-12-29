@@ -30,7 +30,11 @@ function runMcpRequests(cliPath, cwd, requests) {
 
 test('Claude Code quickstart doc covers pinned stdio setup, boundaries, and removal', () => {
   const doc = fs.readFileSync(path.resolve('docs/integrations/claude-code.md'), 'utf8');
-  assert.match(doc, /ship-safe@11\.2\.0/);
+  // Any exact version, so a release can update the guide without editing this test.
+  const pins = doc.match(/ship-safe@[\w.-]+/g) ?? [];
+  assert.ok(pins.length > 0, 'the guide pins a Ship Safe version');
+  for (const pin of pins) assert.match(pin, /^ship-safe@\d+\.\d+\.\d+$/);
+  assert.match(doc, /Pending approval/);
   assert.match(doc, /\.mcp\.json/);
   assert.match(doc, /ship_safe_status/);
   assert.match(doc, /--root/);
