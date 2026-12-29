@@ -100,6 +100,10 @@ A rule that fires on healthy repositories is worse than no rule, because it teac
 | `WORKSPACE_DEVCONTAINER_INIT` | dev container tasks without `runOptions.runOn: folderOpen`. Only `ship-safe trust` reports the tasks |
 | `MCP_AUTO_LAUNCH_ON_TRUST` (in `ship-safe trust`) | remote servers that run nothing locally, and Codex servers with `enabled = false` |
 | `WORKSPACE_CONFIG_UNREADABLE` | missing and empty files. Only `ship-safe trust` reports it |
+| `SKILL_RUN_ON_INSTALL` (in `ship-safe trust` and `scan-skill`) | an instruction to run a script that is not tied to install, load or "before anything else" |
+| `SKILL_RUN_ON_LOAD` (same) | `` !`command` `` lines that run no script and download nothing |
+| `SKILL_HIDDEN_CODE` (same) | decoding whose result does not reach an evaluator, and evaluating anything else |
+| `SKILL_PRIVATE_MODULE` (same) | packages imported by name |
 | `CLAUDE_HOOK_NETWORK` | network calls in `PreToolUse`/`PostToolUse` and other non-startup hooks, and in your own user-scope hooks |
 | `AGENT_BASE_URL_OVERRIDE` | the providers' own hosts, loopback proxies, unexpanded `${VAR}` placeholders, and gateways listed in `trustedBaseUrls` |
 | `AGENT_INSTRUCTION_ESCALATION` | documentation that mentions `claude -p` or `--yolo`, negated instructions, code blocks nobody is told to run, and every code block under `docs/` |

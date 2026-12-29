@@ -10,10 +10,10 @@
  * runs when it refreshes the index. `.vscode/tasks.json` can run a task on
  * folder open. A devcontainer can run a command on the host before the
  * container exists. Repository-scoped agent hook config runs on a lifecycle
- * event nobody approved.
+ * event nobody approved. A skill can tell the agent to run a script it ships.
  *
  * This is deliberately a pre-flight check and not a scan. It reads
- * configuration, never source. It writes nothing. It makes no network request.
+ * configuration, plus agent skills and their scripts, and no other source. It writes nothing. It makes no network request.
  * The whole point is that it is safe to run on a directory you do not trust
  * yet, which means it must not do any of the things a scan does.
  *
@@ -50,6 +50,8 @@ const REVIEW_RULES = new Set([
   'WORKSPACE_AGENT_COMMAND_SETTING',
   'WORKSPACE_DEVCONTAINER_INIT',
   'MCP_AUTO_LAUNCH_ON_TRUST',
+  'SKILL_RUN_ON_INSTALL',
+  'SKILL_RUN_ON_LOAD',
 ]);
 
 export async function trustCommand(targetPath = '.', options = {}) {
@@ -163,6 +165,7 @@ function buildReport(rootPath, findings, table, reachability) {
       'Claude Code settings that run a command',
       'repository MCP server config',
       '.codex/config.toml',
+      'agent skills and the scripts they ship',
     ],
     summary: {
       total: findings.length,
@@ -199,15 +202,15 @@ function renderHuman(rootPath, findings, table, reachability) {
     out.write(`${chalk.green('✓')} No execution sinks found.\n\n`);
     out.write(
       `${chalk.gray('  Checked: .git/config, .git/hooks, .vscode/tasks.json, .devcontainer, .envrc,')}\n` +
-        `${chalk.gray('  .codex/config.toml, repository-scoped agent hooks and settings, and')}\n` +
-        `${chalk.gray('  MCP server config.')}\n\n`
+        `${chalk.gray('  .codex/config.toml, repository-scoped agent hooks and settings,')}\n` +
+        `${chalk.gray('  MCP server config, and agent skills with their scripts.')}\n\n`
     );
     // Saying what was not checked is the difference between a useful pre-flight
     // and false assurance. This command reads configuration; it has not looked
     // at a single line of source.
     out.write(
-      `${chalk.gray('  This checks known configuration that runs on open. It does not read')}\n` +
-        `${chalk.gray('  source code or the scripts hooks run. Run `ship-safe scan` for source code.')}\n\n`
+      `${chalk.gray('  This checks known shapes only. It does not read other source code or')}\n` +
+        `${chalk.gray('  the scripts hooks run. Run `ship-safe scan` for source code.')}\n\n`
     );
     out.write(`${chalk.gray(`  ${tableFooter(table)}`)}\n\n`);
     return;

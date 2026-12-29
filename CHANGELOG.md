@@ -6,6 +6,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- **`ship-safe trust` reads agent skills and the scripts they ship.** It reports
+  a skill that tells the agent to run a script on install or before anything
+  else, a script that decodes hidden code and runs it, and a script that loads
+  code by path from a `node_modules` folder inside the skill. These are the
+  shapes in JFrog's
+  [LeaderboardCoup research](https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/).
+  Code can be hidden in other ways, so a clean result is not proof.
+- `ship-safe scan-skill` accepts a skill folder and checks every script in it,
+  with the same rules. Before, a folder made it crash.
+
+`audit`, `scan` and `ci` results are unchanged.
+
 ## [11.2.4] - 2026-12-28
 
 ### Fixed

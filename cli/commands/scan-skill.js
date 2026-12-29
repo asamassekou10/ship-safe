@@ -8,7 +8,7 @@
  *
  * USAGE:
  *   ship-safe scan-skill <url>          Analyze a skill from URL
- *   ship-safe scan-skill <path>         Analyze a local skill file
+ *   ship-safe scan-skill <path>         Analyze a local skill folder or file
  *   ship-safe scan-skill . --all        Scan all skills in openclaw.json
  */
 
@@ -24,7 +24,9 @@ import {
   firstNonAllowedUnicodeTagIndex,
   stripAllowedEmojiFlagTags,
 } from '../utils/unicode-tags.js';
+import { readRepoFile } from '../utils/fs-boundary.js';
 import { fetchSafeUrl } from '../utils/remote-fetch.js';
+import { inspectSkillFolder, inspectSkillScript, inspectSkillText } from '../utils/skill-inspect.js';
 import { redactLocalPaths } from '../utils/path-redaction.js';
 
 // =============================================================================
@@ -148,6 +150,7 @@ export async function scanSkillCommand(target, options = {}) {
 
   // Determine if URL or local file
   let content, skillName, source;
+  let folder = null;
   let reportRoot = process.cwd();
 
   if (target.startsWith('http://') || target.startsWith('https://')) {
@@ -163,13 +166,22 @@ export async function scanSkillCommand(target, options = {}) {
       process.exit(1);
     }
   } else {
-    const filePath = path.resolve(target);
+    let filePath = path.resolve(target);
     if (!fs.existsSync(filePath)) {
       output.error(`File not found: ${filePath}`);
       process.exit(1);
     }
+    if (fs.statSync(filePath).isDirectory()) {
+      folder = filePath;
+      const manifest = fs.readdirSync(folder).find((name) => name.toLowerCase() === 'skill.md');
+      if (!manifest || readRepoFile(folder, path.join(folder, manifest)) === null) {
+        output.error(`No readable SKILL.md in ${folder}. Point scan-skill at one skill's folder.`);
+        process.exit(1);
+      }
+      filePath = path.join(folder, manifest);
+    }
     content = fs.readFileSync(filePath, 'utf-8');
-    skillName = path.basename(filePath);
+    skillName = path.basename(folder ?? filePath);
     source = path.basename(filePath);
     reportRoot = path.dirname(filePath);
   }
@@ -180,7 +192,7 @@ export async function scanSkillCommand(target, options = {}) {
     console.log();
   }
 
-  const findings = await analyzeSkill(content, skillName, source);
+  const findings = await analyzeSkill(content, skillName, source, { folder });
 
   if (options.json) {
     console.log(JSON.stringify(redactLocalPaths({ skill: skillName, source, findings, summary: getSummary(findings) }, reportRoot), null, 2));
@@ -194,8 +206,27 @@ export async function scanSkillCommand(target, options = {}) {
 // SKILL ANALYSIS
 // =============================================================================
 
-async function analyzeSkill(content, skillName, source) {
+async function analyzeSkill(content, skillName, source, { folder = null } = {}) {
   const findings = [];
+
+  // Instructions to run a script, and scripts that hide code. With a folder,
+  // this covers every script in it; otherwise only the one file.
+  const inspected = folder ? inspectSkillFolder(folder)
+    : /\.md$|^SKILL/i.test(source.split(/[?#]/)[0]) || /^\uFEFF?---\r?\n/.test(content) ? inspectSkillText(content)
+    : inspectSkillScript(content);
+  for (const f of inspected) {
+    findings.push({
+      check: 'skill-behaviour',
+      rule: f.rule,
+      name: f.title[0].toUpperCase() + f.title.slice(1),
+      severity: f.severity,
+      line: f.line,
+      // eslint-disable-next-line no-control-regex
+      matched: f.matched.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 160),
+      ...(folder ? { file: path.relative(folder, f.file) || '.' } : {}),
+      note: f.description,
+    });
+  }
 
   // 1. Static pattern analysis
   const lines = content.split('\n');
@@ -608,7 +639,7 @@ function printSkillFindings(findings, skillName) {
       : chalk.blue;
 
     console.log(`    ${sevColor(`[${f.severity.toUpperCase()}]`)} ${chalk.white(f.name)}`);
-    if (f.line > 0) console.log(chalk.gray(`      Line ${f.line}: ${f.matched}`));
+    if (f.line > 0) console.log(chalk.gray(`      ${f.file ? `${f.file}:${f.line}` : `Line ${f.line}`}: ${f.matched}`));
     else if (f.matched) console.log(chalk.gray(`      ${f.matched}`));
   }
   console.log();

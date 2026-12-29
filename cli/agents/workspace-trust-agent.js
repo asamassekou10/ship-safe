@@ -47,6 +47,7 @@ import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config
 import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE } from './agent-config-scanner.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { parseToml } from '../utils/toml.js';
+import { findProjectSkills, inspectSkillFolder } from '../utils/skill-inspect.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 
 // =============================================================================
@@ -748,6 +749,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       findings = findings.concat(this._checkMcpServers(rootPath));
       findings = findings.concat(this._checkCodexNotify(rootPath));
       findings = findings.concat(this._checkGeminiCommands(rootPath));
+      findings = findings.concat(this._checkSkills(rootPath));
       findings = findings.concat(this._checkUninspectable(rootPath));
     }
 
@@ -2159,6 +2161,50 @@ export class WorkspaceTrustAgent extends BaseAgent {
       }));
     }
 
+    return findings;
+  }
+
+  /**
+   * Skills the repository ships, and the scripts beside them. An agent loads
+   * these from the folder, and a skill can tell it to run a script.
+   */
+  _checkSkills(rootPath) {
+    const { skills, outside, truncated } = findProjectSkills(rootPath);
+    const finding = (f) => createFinding({
+      ...f,
+      matched: this._quote(f.matched),
+      title: `Workspace Trust: ${f.title}`,
+      category: this.category,
+      confidence: 'high',
+      cwe: f.rule === 'SKILL_NOT_FULLY_READ' ? 'CWE-693' : 'CWE-94',
+      owasp: 'ASI04',
+    });
+
+    const findings = skills.flatMap((dir) => inspectSkillFolder(dir, rootPath).map(finding));
+    for (const link of outside) {
+      findings.push(finding({
+        rule: 'SKILL_NOT_FULLY_READ',
+        severity: 'low',
+        file: link,
+        line: 1,
+        matched: path.relative(rootPath, link),
+        title: 'a skill link was not followed',
+        description: 'This link leads out of the folder or to something missing, so Ship Safe did not read the skill behind it.',
+        fix: 'Check where the link goes before you use the skill.',
+      }));
+    }
+    if (truncated) {
+      findings.push(finding({
+        rule: 'SKILL_NOT_FULLY_READ',
+        severity: 'medium',
+        file: rootPath,
+        line: 1,
+        matched: `more than ${skills.length} skills`,
+        title: 'not every skill was checked',
+        description: `The folder has more skills than Ship Safe reads in one run. It checked the first ${skills.length}.`,
+        fix: 'Run `ship-safe scan-skill <folder>` on the skills you plan to use.',
+      }));
+    }
     return findings;
   }
 
