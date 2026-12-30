@@ -237,6 +237,8 @@ const PATTERNS = [
     rule: 'PATH_TRAVERSAL_FS',
     title: 'Path Traversal in File Operations',
     regex: /(?:readFile|readFileSync|createReadStream|writeFile|writeFileSync|unlink|unlinkSync|stat|statSync)\s*\(\s*(?:req\.|request\.|ctx\.|params|query|`[^`]*\$\{)/g,
+    // The upload middleware picks this path, not the person uploading.
+    isCodeMatch: ({ line, match }) => !/^[^(]*\(\s*(?:req|request)\.files?\b[^,)]*\.path\b/.test(line.slice(match.index)),
     severity: 'critical',
     cwe: 'CWE-22',
     owasp: 'A01:2021',

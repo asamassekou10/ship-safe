@@ -444,7 +444,12 @@ export class Orchestrator {
    */
   deduplicate(findings) {
     const seen = new Set();
+    // The VIBE_ rules restate injection rules for quick scans. One line with one
+    // weakness is one finding, so the specific rule speaks for both.
+    const weakness = (f) => `${f.file}:${f.line}:${f.cwe === 'CWE-95' ? 'CWE-94' : f.cwe}`;
+    const covered = new Set(findings.filter(f => f.cwe && !/^VIBE_/.test(f.rule)).map(weakness));
     return findings.filter(f => {
+      if (/^VIBE_/.test(f.rule) && f.cwe && covered.has(weakness(f))) return false;
       const key = `${f.file}:${f.line}:${f.rule}`;
       if (seen.has(key)) return false;
       seen.add(key);

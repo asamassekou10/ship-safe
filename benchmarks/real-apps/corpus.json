@@ -1,16 +1,21 @@
 {
   "version": "1.0",
-  "chosen": "2026-12-29. The five unseen apps were picked and pinned before the scanner had been run on any of them: popular, maintained, and between them JavaScript, TypeScript, Python and PHP.",
+  "chosen": "2026-12-29. Each round of unseen apps was picked and pinned in a commit before the scanner had been run on any of them. Once a round had been read and learned from, it counted as tuned-on and five new apps took its place.",
   "apps": [
-    { "id": "hermes", "repo": "NousResearch/hermes-agent", "commit": "2dd268692d704703cd095e1230a60f76893ede79", "role": "tuned-on" },
-    { "id": "open-webui", "repo": "open-webui/open-webui", "commit": "8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4", "role": "tuned-on" },
-    { "id": "OpenHands", "repo": "OpenHands/OpenHands", "commit": "0451ea0a9d616bdd23297fc439e4b4eed999dc8a", "role": "tuned-on" },
-    { "id": "excalidraw", "repo": "excalidraw/excalidraw", "commit": "65d0ecd9010eb5aaba3e504ca7c5bf851e36489e", "role": "tuned-on" },
-    { "id": "paperless-ngx", "repo": "paperless-ngx/paperless-ngx", "commit": "ec954f8008a596f524f2795414824f5e528072b3", "role": "tuned-on" },
-    { "id": "uptime-kuma", "repo": "louislam/uptime-kuma", "commit": "45eaf9d33836029ea6376b68468a2e744824db23", "role": "unseen" },
-    { "id": "LibreChat", "repo": "danny-avila/LibreChat", "commit": "1587bdc6226d5f812e98844c5f25fcec46e3d11a", "role": "unseen" },
-    { "id": "Flowise", "repo": "FlowiseAI/Flowise", "commit": "9291856d1ea4a4ceea9f8fef8ce14f4f6c81e8eb", "role": "unseen" },
-    { "id": "mealie", "repo": "mealie-recipes/mealie", "commit": "cf2d7cf99fc111e5a95bea8843835cce67b8ebeb", "role": "unseen" },
-    { "id": "BookStack", "repo": "BookStackApp/BookStack", "commit": "173fd868bc41f676d291984c444b8acca4537c36", "role": "unseen" }
+    {"id": "hermes", "repo": "NousResearch/hermes-agent", "commit": "2dd268692d704703cd095e1230a60f76893ede79", "role": "tuned-on"},
+    {"id": "open-webui", "repo": "open-webui/open-webui", "commit": "8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4", "role": "tuned-on"},
+    {"id": "OpenHands", "repo": "OpenHands/OpenHands", "commit": "0451ea0a9d616bdd23297fc439e4b4eed999dc8a", "role": "tuned-on"},
+    {"id": "excalidraw", "repo": "excalidraw/excalidraw", "commit": "65d0ecd9010eb5aaba3e504ca7c5bf851e36489e", "role": "tuned-on"},
+    {"id": "paperless-ngx", "repo": "paperless-ngx/paperless-ngx", "commit": "ec954f8008a596f524f2795414824f5e528072b3", "role": "tuned-on"},
+    {"id": "uptime-kuma", "repo": "louislam/uptime-kuma", "commit": "45eaf9d33836029ea6376b68468a2e744824db23", "role": "round-1"},
+    {"id": "LibreChat", "repo": "danny-avila/LibreChat", "commit": "1587bdc6226d5f812e98844c5f25fcec46e3d11a", "role": "round-1"},
+    {"id": "Flowise", "repo": "FlowiseAI/Flowise", "commit": "9291856d1ea4a4ceea9f8fef8ce14f4f6c81e8eb", "role": "round-1"},
+    {"id": "mealie", "repo": "mealie-recipes/mealie", "commit": "cf2d7cf99fc111e5a95bea8843835cce67b8ebeb", "role": "round-1"},
+    {"id": "BookStack", "repo": "BookStackApp/BookStack", "commit": "173fd868bc41f676d291984c444b8acca4537c36", "role": "round-1"},
+    {"id": "actual", "repo": "actualbudget/actual", "commit": "4a53775f8c89a9fc1e77ea94d1a5467213394d4e", "role": "unseen"},
+    {"id": "outline", "repo": "outline/outline", "commit": "97d4cccf697da92f046e426de325247e767547ad", "role": "unseen"},
+    {"id": "healthchecks", "repo": "healthchecks/healthchecks", "commit": "5be35706cf0a054fab1aff4d52ec3aa1e9a97ebc", "role": "unseen"},
+    {"id": "wallabag", "repo": "wallabag/wallabag", "commit": "861b9f66424bfa11b69f469a68807c679bf0c6de", "role": "unseen"},
+    {"id": "mem0", "repo": "mem0ai/mem0", "commit": "01e71093f862b7a76d83384433f7be3a955da06e", "role": "unseen"}
   ]
 }

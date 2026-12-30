@@ -37,7 +37,11 @@ export const PROVEN_BY_LINE = new Set([
 
 /** Request data, by the names common frameworks give it. */
 const OUTSIDE_INPUT_RE = new RegExp([
-  String.raw`\b(?:req|request|ctx|c|event)\s*\.\s*(?:req\s*\.\s*)?(?:body|query|params?|headers?|cookies?|url|originalUrl|files?|form|args|values|json|data|GET|POST|FILES|query_params|path_params|queryStringParameters|pathParameters)\b`,
+  String.raw`\b(?:req|request|ctx)\s*\.\s*(?:req\s*\.\s*)?(?:body|query|params?|headers?|cookies?|url|originalUrl|form|args|values|json|data|GET|POST|FILES|query_params|path_params)\b`,
+  // The upload middleware chooses the path and size. The name is the caller's.
+  String.raw`\b(?:req|request)\s*\.\s*files?\b(?!\S*\.(?:path|size|buffer|filename|destination)\b)`,
+  String.raw`\bc\s*\.\s*req\s*\.\s*(?:body|query|param|header|json|text|url)\b`,
+  String.raw`\bevent\s*\.\s*(?:body|queryStringParameters|pathParameters|headers)\b`,
   String.raw`\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b`,
   String.raw`\bsearchParams\s*\.\s*get\b`,
   String.raw`\bparams\[|\br\.(?:URL\.Query|FormValue|PostFormValue)\b`,

@@ -37,6 +37,14 @@ describe('a critical finding needs evidence', () => {
     assert.ok(at(findings, 'CMD_INJECTION_EXEC_TEMPLATE').includes('critical'));
   });
 
+  it('knows the caller does not choose where an upload is stored', async () => {
+    const body = (arg) => `import fs from 'fs';\napp.post('/', async (req, res) => { res.send(await fs.readFile(${arg})); });\n`;
+    assert.deepEqual(at(await scan({ 'src/a.js': body('req.file.path') }), 'PATH_TRAVERSAL_FS'), []);
+    const chosen = await scan({ 'src/a.js': body('req.query.path') });
+    assert.deepEqual(at(chosen, 'PATH_TRAVERSAL_FS'), ['critical']);
+    assert.deepEqual(at(chosen, 'VIBE_PATH_TRAVERSAL'), [], 'one weakness on one line is reported once');
+  });
+
   it('says why a finding was lowered', async () => {
     const findings = await scan({ 'src/load.py': 'import pickle\n\n\ndef load(path):\n    return pickle.loads(open(path, "rb").read())\n' });
     const f = findings.find((x) => x.rule === 'UNSAFE_DESERIALIZE_PICKLE');
@@ -64,8 +72,9 @@ describe('a critical finding needs evidence', () => {
     const hit = (text) => { pattern.lastIndex = 0; return pattern.test(text); };
     const header = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
     assert.ok(hit(`${header}\n`));
-    assert.ok(hit(`KEY="${header}\\nMIIE"`));
+    assert.ok(hit(`KEY="${header}\\nMIIEvQIBADANBgkqhkiG9w0B"`));
     assert.ok(!hit(`placeholder="${header}"`));
+    assert.ok(!hit(`"hint": "${header}\\n...\\n-----END PRIVATE KEY-----"`));
   });
 });
 

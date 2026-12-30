@@ -19,6 +19,9 @@ const PATTERNS = [
     langs: ['js'],   // fetch() is a JS/TS API; the req./ctx. shapes are Express and Koa.
     title: 'SSRF: User Input in fetch()',
     regex: /(?<![\w.])fetch\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|userUrl|untrustedUrl|suppliedUrl|targetUrl|destinationUrl)\b)/gi,
+    // `fetch(request.url)` passes on a request to the same address, as a
+    // service worker does. It does not let the caller choose one.
+    isCodeMatch: ({ line, match }) => !/^[^(]*\(\s*(?:req|request)\.url\s*[,)]/.test(line.slice(match.index)),
     severity: 'critical',
     cwe: 'CWE-918',
     owasp: 'A10:2021',

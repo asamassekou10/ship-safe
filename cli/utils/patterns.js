@@ -74,7 +74,7 @@ export const SECRET_PATTERNS = [
     name: 'Private Key Block',
     // The header with key material after it. The header alone is a form
     // placeholder, or code that checks whether a string is a key.
-    pattern: /-----BEGIN\s+(RSA\s+|EC\s+|DSA\s+|OPENSSH\s+)?PRIVATE\s+KEY-----(?=\s*$|\s*(?:\\r)?\\n|\s+[A-Za-z0-9+/=]{16})/gm,
+    pattern: /-----BEGIN\s+(RSA\s+|EC\s+|DSA\s+|OPENSSH\s+)?PRIVATE\s+KEY-----(?=\s*$|\s*(?:(?:\\r)?\\n|\s)\s*(?:[A-Za-z0-9+/=]{16}|Proc-Type))/gm,
     severity: 'critical',
     description: 'Private keys enable impersonation and decryption. Never commit these.'
   },
@@ -764,7 +764,9 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Private Key in Environment Variable',
-    pattern: /PRIVATE[_-]?KEY["']?\s*[:=]\s*["']([^"']+)["']/gi,
+    // A key is a long run of plain characters. A label such as "Enter your
+    // private key" is not, in any language.
+    pattern: /PRIVATE[_-]?KEY["']?\s*[:=]\s*["']([!#-&(-~]{24,})["']/gi,
     severity: 'high',
     requiresEntropyCheck: true,
     description: 'Private keys should be loaded from files, not hardcoded.'

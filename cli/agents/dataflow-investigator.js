@@ -94,7 +94,7 @@ export const LANGUAGES = {
       { re: /\bctx\.(?:request|query|params|body|headers)\b/,                          what: 'the HTTP request' },
       { re: /\bevent\.(?:body|queryStringParameters|pathParameters|headers)\b/,        what: 'the invocation event' },
       { re: /\b(?:searchParams|URLSearchParams)\b/,                                    what: 'the URL query string' },
-      { re: /\bformData\b/,                                                            what: 'submitted form data' },
+      { re: /\bformData\.get(?:All)?\s*\(/,                                                    what: 'submitted form data' },
       { re: /\bprocess\.argv\b/,          what: 'the command line',  ceiling: 'likely', because: OPERATOR_CONTROLLED },
       { re: /\bprocess\.env\b/,           what: 'the environment',   ceiling: 'likely', because: OPERATOR_CONTROLLED },
       { re: /\bawait\s+(?:req|request)\.(?:json|text|formData)\s*\(/,                  what: 'the HTTP request body' },
