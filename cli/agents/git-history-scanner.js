@@ -11,6 +11,7 @@
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { git, isInsideWorkTree } from '../utils/safe-git.js';
+import { EXAMPLE_PATH } from '../utils/content-scope.js';
 import { SECRET_PATTERNS, SKIP_FILENAMES } from '../utils/patterns.js';
 
 // Compile a fast combined regex from all secret patterns
@@ -113,7 +114,7 @@ export class GitHistoryScanner extends BaseAgent {
             findings.push(createFinding({
               file: path.join(rootPath, currentFile),
               line: 0, // Line number not meaningful in history
-              severity: p.severity,
+              severity: p.severity === 'critical' && EXAMPLE_PATH.test(currentFile) ? 'high' : p.severity,
               category: 'history',
               rule: 'GIT_HISTORY_SECRET',
               title: `Historical Secret: ${p.name}`,

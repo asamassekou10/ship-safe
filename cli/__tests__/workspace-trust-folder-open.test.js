@@ -268,6 +268,20 @@ describe('WorkspaceTrustAgent — repo-scoped agent hooks', () => {
     } finally { cleanup(dir); }
   });
 
+  it('rates a hook that only prints, or runs later, below one that runs at the start', async () => {
+    const rate = async (event, command) => {
+      const dir = tmp();
+      try {
+        write(dir, '.claude/settings.json', JSON.stringify({ hooks: { [event]: [{ hooks: [{ type: 'command', command }] }] } }));
+        return find(await scan(dir), 'WORKSPACE_AGENT_HOOK_CONFIG')?.severity;
+      } finally { cleanup(dir); }
+    };
+    assert.equal(await rate('SessionStart', "[ -d .claude/skills/x ] || echo 'install skill x'"), 'medium');
+    assert.equal(await rate('SessionStart', 'echo "$(id)"'), 'critical');
+    assert.equal(await rate('SessionStart', "echo 'x'; node a.js"), 'critical');
+    assert.equal(await rate('PostToolUse', './scripts/format.sh'), 'medium');
+  });
+
   it('does not flag Ship Safe’s own guard hook', async () => {
     const dir = tmp();
     try {

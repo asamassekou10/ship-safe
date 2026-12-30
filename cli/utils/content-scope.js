@@ -15,6 +15,9 @@ const MARKDOWN_EXTENSIONS = new Set([
   '.rst', '.adoc', '.asciidoc', '.rdoc',
 ]);
 
+/** Files where a credential is most often an example. */
+export const EXAMPLE_PATH = /\.(?:mdx?|rst|adoc|txt)$|(?:^|[\\/])(?:docs?|documentation|examples?|samples?)[\\/]/i;
+
 /** Whether a path is a documentation format with fenced code blocks. */
 export function isDocumentationFile(filePath) {
   return MARKDOWN_EXTENSIONS.has(path.extname(String(filePath || '')).toLowerCase());

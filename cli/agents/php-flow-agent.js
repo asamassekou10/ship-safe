@@ -108,6 +108,7 @@ export class PhpFlowAgent extends BaseAgent {
       const assigned = ASSIGN.exec(line);
       if (!assigned) return;
       const [, name, append, value] = assigned;
+      if (name.startsWith('$_')) return;   // writing to $_SERVER is the script's own doing
       const from = this._origin(value, i + 1, tainted);
       if (from && !NUMERIC.test(value)) {
         const cleaned = new Set(from.cleaned);

@@ -2256,7 +2256,7 @@ describe('SECRET_PATTERNS — X API credentials', async () => {
   }
 
   it('flags an X API OAuth client secret', () => {
-    assert.ok(matches('X API OAuth Client Secret',
+    assert.ok(matches('OAuth Client Secret',
       'client_secret = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9f"'));
   });
 

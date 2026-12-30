@@ -68,6 +68,8 @@ const SUSPICIOUS_NAME_PATTERNS = [
   /^[a-z]+-[a-z]+-[a-z]+-[a-z]+$/, // overly-generic multi-word names
 ];
 
+const INSTALL_FETCH_RE = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n]*(?:https?:|\$|\d{1,3}\.\d)|base64\s+(?:-d|-D|--decode)|\b(?:nc|ncat)\s+\S+\s+\d|powershell\S*\s+-(?:e|enc|c|w)|\/dev\/tcp|\beval\s*["'(]?\s*(?:\$\(|`|atob|Buffer)/i;
+
 export class SupplyChainAudit extends BaseAgent {
   constructor() {
     super('SupplyChainAudit', 'Comprehensive supply chain security audit', 'supply-chain');
@@ -165,7 +167,9 @@ export class SupplyChainAudit extends BaseAgent {
                 findings.push(createFinding({
                   file: pkgPath,
                   line: 0,
-                  severity: 'critical',
+                  // Fetching or decoding something is the attack. Calling the
+                  // project's own shell script is only worth reading.
+                  severity: INSTALL_FETCH_RE.test(cmd) ? 'critical' : 'high',
                   category: 'supply-chain',
                   rule: 'SUSPICIOUS_INSTALL_SCRIPT',
                   title: `Suspicious ${script} Script`,

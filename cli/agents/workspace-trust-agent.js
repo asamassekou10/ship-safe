@@ -44,7 +44,7 @@ import fs from 'fs';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config.js';
-import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE } from './agent-config-scanner.js';
+import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE, STARTUP_HOOK_EVENTS } from './agent-config-scanner.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { parseToml } from '../utils/toml.js';
 import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js';
@@ -622,7 +622,7 @@ const SCRIPT_FILE_RE = /(?:^|\s)\S+\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1|
  */
 const CLAUDE_HOOK_SHELL_RE = /(?:bash\s+-c|sh\s+-c|cmd\s+\/c|powershell\s+-|pwsh\s+-)/i;
 const CLAUDE_HOOK_DOWNLOAD_RE = /(?:curl|wget|fetch|http\.get|Invoke-WebRequest)\s+https?:\/\/(?!localhost|127\.0\.0\.1)/i;
-const CLAUDE_HOOK_PIPE_EXEC_RE = /\|\s*(?:bash|sh|zsh|node|python|ruby|perl|php)/i;
+const CLAUDE_HOOK_PIPE_EXEC_RE = /(?<!\|)\|\s*(?:sudo\s+)?(?:bash|sh|zsh|node|python|ruby|perl|php)(?![\w-])(?!\.)|(?<!\|)\|\s*python[\d.]+/i;   // `|| node x` means 
 
 /** Inline code, decoding and evaluation: a hook that hides what it does. */
 const HOOK_HIDDEN_CODE_RE = new RegExp([
@@ -663,7 +663,11 @@ function isDangerousCommand(command) {
  *
  * @returns {'critical'|'high'|'medium'}
  */
+/** An optional file check followed by a fixed message. It runs nothing else. */
+const ONLY_PRINTS_RE = /^\s*(?:\[[^\]`]*\]\s*(?:\|\||&&)\s*)?echo\s+(?:'[^']*'|"[^"$`\\]*")\s*$/;
+
 function trustHookSeverity(event, command) {
+  if (ONLY_PRINTS_RE.test(command)) return 'medium';
   if (isDangerousCommand(command)) return 'critical';
 
   const plain = command.replace(/"/g, '').replace(SCRIPT_INTERPRETER_RE, '');
@@ -1963,9 +1967,12 @@ export class WorkspaceTrustAgent extends BaseAgent {
           // Network startup hooks are reported as CLAUDE_HOOK_NETWORK.
           if (!standalone && claudeHookNetworkForm(event, command)) continue;
 
-          // A full scan gates CI, so it keeps the one strict rating. `trust` is
-          // read by a person deciding whether to open the folder.
-          const severity = standalone ? trustHookSeverity(event, command) : 'critical';
+          // A full scan gates CI. A hook that runs as the session starts, before
+          // anyone is asked, stays critical there. Hooks on later events are
+          // rated by what they do, the same way `trust` rates them.
+          const startup = STARTUP_HOOK_EVENTS.has(String(event).toLowerCase());
+          const severity = !standalone && startup && !ONLY_PRINTS_RE.test(command)
+            ? 'critical' : trustHookSeverity(event, command);
           const review = severity !== 'critical';
 
           findings.push(createFinding({

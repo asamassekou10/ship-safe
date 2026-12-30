@@ -32,7 +32,7 @@ const PATTERNS = [
     rule: 'SSRF_USER_URL_AXIOS',
     langs: ['js'],   // axios, got, superagent, node-fetch and undici are all npm clients.
     title: 'SSRF: User Input in axios/got/http',
-    regex: /(?<![\w.])(?:axios|got|http|https|request|superagent|node-fetch|undici)(?:\.(?:get|post|put|delete|request))?\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|userUrl|untrustedUrl|suppliedUrl|targetUrl|destinationUrl)\b)/gi,
+    regex: /(?<![\w.])(?:axios|got|http|https|request|superagent|node-fetch|undici)(?:\.(?:get|post|put|delete|request))?\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|userUrl|untrustedUrl|suppliedUrl|targetUrl|destinationUrl)\b)/g,   // case matters: `Request(` is a class
     severity: 'critical',
     cwe: 'CWE-918',
     owasp: 'A10:2021',

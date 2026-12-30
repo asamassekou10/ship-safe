@@ -39,6 +39,7 @@ import {
 } from '../utils/patterns.js';
 import { isHighEntropyMatch, getConfidence } from '../utils/entropy.js';
 import { printBanner } from '../utils/output.js';
+import { EXAMPLE_PATH } from '../utils/content-scope.js';
 import { CacheManager } from '../utils/cache-manager.js';
 import { filterBaseline } from './baseline.js';
 import { SecurityMemory } from '../utils/security-memory.js';
@@ -186,9 +187,13 @@ export async function auditCommand(targetPath = '.', options = {}) {
     // Downgrade secrets in test files (intentional test fixtures)
     const TEST_PATH = /(?:__tests__|\.test\.|\.spec\.|\/test\/|\/tests\/|\/fixtures?\/)/i;
     for (const f of secretFindings) {
-      if (TEST_PATH.test(`/${path.relative(absolutePath, f.file).replaceAll('\\', '/')}`)) {
+      const inProject = `/${path.relative(absolutePath, f.file).replaceAll('\\', '/')}`;
+      if (TEST_PATH.test(inProject)) {
         f.confidence = 'low';
         if (f.severity === 'critical') f.severity = 'medium';
+      } else if (f.severity === 'critical' && EXAMPLE_PATH.test(inProject)) {
+        // Keys in documentation are usually made up. Worth a look, no more.
+        f.severity = 'high';
       }
     }
 

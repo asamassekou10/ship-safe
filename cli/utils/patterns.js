@@ -110,13 +110,13 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Neon Database Connection String',
-    pattern: /postgres(ql)?:\/\/[^:]+:[^@]+@[^.]+\.neon\.tech/g,
+    pattern: /postgres(ql)?:\/\/[^:\s]+:(?![<$*{%]|your|pass(?:word)?@|xxx|user(?:name)?@|secret@)[^@\s]+@[^.\s]+\.neon\.tech/g,
     severity: 'critical',
     description: 'Neon Postgres connection strings contain database credentials.'
   },
   {
     name: 'MongoDB Atlas Connection String',
-    pattern: /mongodb(\+srv)?:\/\/[^:]+:[^@]+@[^.]+\.mongodb\.net/g,
+    pattern: /mongodb(\+srv)?:\/\/[^:\s]+:(?![<$*{%]|your|pass(?:word)?@|xxx|user(?:name)?@|secret@)[^@\s]+@[^.\s]+\.mongodb\.net/g,
     severity: 'critical',
     description: 'MongoDB Atlas connection strings contain database credentials.'
   },
@@ -393,7 +393,7 @@ export const SECRET_PATTERNS = [
   {
     name: 'Auth0 Domain with Credentials',
     pattern: /https:\/\/[^.]+\.auth0\.com.*client_secret/gi,
-    severity: 'critical',
+    severity: 'high',
     description: 'Auth0 URLs with embedded client secrets should never be in code.'
   },
   {
@@ -499,10 +499,13 @@ export const SECRET_PATTERNS = [
     description: 'xAI API keys grant access to Grok models and incur usage charges on your account.'
   },
   {
-    name: 'X API OAuth Client Secret',
+    name: 'OAuth Client Secret',
     pattern: /(?:client[_-]?secret|consumer[_-]?secret)["'\s]*[:=]["'\s]*([A-Za-z0-9_-]{40,60})["']?/gi,
-    severity: 'critical',
-    description: 'An X (Twitter) API OAuth 2.0 client secret. With the matching client ID it lets an attacker complete the OAuth flow as your app — used by the xurl skill to post, reply, and DM on the linked account.'
+    severity: 'high',
+    requiresEntropyCheck: true,
+    // Known by its name and length, not by a format one provider uses, so it
+    // is not enough for critical.
+    description: 'An OAuth client secret written into the code. With the matching client ID it lets someone act as your app.'
   },
   {
     name: 'X API v2 Bearer Token',

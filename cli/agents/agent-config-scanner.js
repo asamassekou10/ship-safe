@@ -153,7 +153,7 @@ export const AGENT_HOOK_CONFIG_FILES = [
 // mirrored in workspace-trust-agent.js as its suppression list.
 const HOOK_SHELL_RE = /(?:bash\s+-c|sh\s+-c|cmd\s+\/c|powershell\s+-|pwsh\s+-)/i;
 const HOOK_DOWNLOAD_RE = /(?:curl|wget|fetch|http\.get|Invoke-WebRequest)\s+https?:\/\/(?!localhost|127\.0\.0\.1)/i;
-const HOOK_PIPE_EXEC_RE = /\|\s*(?:bash|sh|zsh|node|python|ruby|perl|php)/i;
+const HOOK_PIPE_EXEC_RE = /(?<!\|)\|\s*(?:sudo\s+)?(?:bash|sh|zsh|node|python|ruby|perl|php)(?![\w-])(?!\.)|(?<!\|)\|\s*python[\d.]+/i;   // `|| node x` means 
 
 /**
  * Hook events that fire before anyone has been asked anything.
