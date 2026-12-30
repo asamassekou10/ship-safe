@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [Unreleased]
+## [11.4.0] - 2026-12-30
 
 ### Added
 - **`ship-safe trust` reads what a repository can hand to Hermes Agent:**
