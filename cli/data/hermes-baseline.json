@@ -14,9 +14,9 @@
       "affects": "Hermes Agent 0.18.2 and 0.21.0",
       "affectsPinnedRelease": true,
       "sink": "core.fsmonitor",
-      "patchedIn": null,
-      "status": "unpatched at last check",
-      "recordedAt": "2026-09-06",
+      "patchedIn": "0.21.1",
+      "status": "patched upstream in v0.21.1 (tag v2026.9.7)",
+      "recordedAt": "2026-12-29",
       "source": "https://www.manifold.security/blog/ai-coding-agents-git-hijack",
       "note": "The pinned release is affected. Ship Safe pins it for reproducibility of coverage claims; running it is a separate decision."
     }
@@ -102,7 +102,6 @@
       ],
       "boundary": "job identity, lifecycle, subprocess environment, and reachable effects",
       "rules": [
-        "HERMES_CRON_SKILL_INJECTION",
         "HERMES_CRON_UPDATE_LIFECYCLE_GUARD_BYPASS",
         "HERMES_CRON_RETAINED_AUTHORITY"
       ],

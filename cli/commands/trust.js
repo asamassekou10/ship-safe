@@ -156,6 +156,7 @@ function buildReport(rootPath, findings, table, reachability) {
     checked: [
       '.git/config',
       '.git/config.worktree',
+      'agent instruction files, for hidden text',
       '.git/hooks/',
       '.git/modules/*/config',
       '.git/modules/*/hooks/',

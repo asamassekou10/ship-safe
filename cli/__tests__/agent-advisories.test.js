@@ -421,7 +421,7 @@ describe('the shipped advisory table', () => {
     assert.ok(ids.includes('cursor-agent-hook-config'));
 
     const hermes = table.entries.find((e) => e.id === 'hermes-agent-fsmonitor');
-    assert.equal(hermes.patchedIn, null, 'Hermes was unpatched at publication');
+    assert.equal(hermes.patchedIn, '0.21.1');
     assert.equal(hermes.cve, 'CVE-2026-71963');
   });
 });

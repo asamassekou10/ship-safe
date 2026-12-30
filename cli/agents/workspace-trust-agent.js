@@ -48,7 +48,7 @@ import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE } from './agent-config-scan
 import { parseJsonc } from '../utils/jsonc.js';
 import { parseToml } from '../utils/toml.js';
 import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js';
-import { findProjectSkills, inspectSkillFolder } from '../utils/skill-inspect.js';
+import { findProjectSkills, inspectHiddenText, inspectSkillFolder } from '../utils/skill-inspect.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 
 // =============================================================================
@@ -604,6 +604,12 @@ const PROJECT_MCP_FILES = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', 
  */
 const CODEX_CONFIG = '.codex/config.toml';
 
+/** Files an agent reads as instructions when it opens the folder. */
+const INSTRUCTION_FILES = [
+  'AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md', 'GEMINI.md', '.hermes.md', 'HERMES.md', 'SOUL.md',
+  '.cursorrules', '.windsurfrules', '.clinerules', '.github/copilot-instructions.md',
+];
+
 /** A command that names a script file. */
 const SCRIPT_FILE_RE = /(?:^|\s)\S+\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1|bat|cmd|exe)(?=\s|$)/i;
 
@@ -752,6 +758,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       findings = findings.concat(this._checkGeminiCommands(rootPath));
       findings = findings.concat(this._checkSkills(rootPath));
       findings = findings.concat(this._checkHermes(rootPath));
+      findings = findings.concat(this._checkInstructionFiles(rootPath));
       findings = findings.concat(this._checkUninspectable(rootPath));
     }
 
@@ -2170,6 +2177,21 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * Skills the repository ships, and the scripts beside them. An agent loads
    * these from the folder, and a skill can tell it to run a script.
    */
+  _checkInstructionFiles(rootPath) {
+    const findings = [];
+    for (const rel of INSTRUCTION_FILES) {
+      const file = path.join(rootPath, rel);
+      const text = checkRepoPath(rootPath, file).ok ? readRepoFile(rootPath, file) : null;
+      if (text === null) continue;
+      for (const f of inspectHiddenText(text)) {
+        findings.push(createFinding({
+          ...f, file, title: `Workspace Trust: ${f.title}`, category: this.category, confidence: 'high', cwe: 'CWE-116', owasp: 'ASI01',
+        }));
+      }
+    }
+    return findings;
+  }
+
   _checkSkills(rootPath) {
     const { skills, outside, truncated } = findProjectSkills(rootPath);
     const finding = (f) => createFinding({

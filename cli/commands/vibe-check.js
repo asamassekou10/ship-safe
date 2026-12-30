@@ -20,6 +20,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import { buildOrchestrator } from '../agents/index.js';
 import { ScoringEngine } from '../agents/scoring-engine.js';
+import { isSuppressible } from '../agents/base-agent.js';
 import { runDepsAudit } from './deps.js';
 import {
   SECRET_PATTERNS,
@@ -129,8 +130,9 @@ export async function vibeCheckCommand(targetPath = '.', options = {}) {
       const lines = content.split('\n');
       for (let lineNum = 0; lineNum < lines.length; lineNum++) {
         const line = lines[lineNum];
-        if (/ship-safe-ignore/i.test(line)) continue;
+        const marked = /ship-safe-ignore/i.test(line);
         for (const pattern of SECRET_PATTERNS) {
+          if (marked && isSuppressible(pattern.severity)) continue;
           pattern.pattern.lastIndex = 0;
           let match;
           while ((match = pattern.pattern.exec(line)) !== null) {

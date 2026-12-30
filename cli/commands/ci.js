@@ -47,7 +47,7 @@ import {
   isTestFile,
   isExampleFile
 } from '../utils/patterns.js';
-import { normalizeFindingMetadata, postureFindings, projectFindings, resolveCodeScopes } from '../agents/base-agent.js';
+import { isSuppressible, normalizeFindingMetadata, postureFindings, projectFindings, resolveCodeScopes } from '../agents/base-agent.js';
 import { isHighEntropyMatch, getConfidence } from '../utils/entropy.js';
 import { postPRComments } from './watch.js';
 import { compareFindingSets, snapshotFinding } from '../utils/finding-delta.js';
@@ -100,8 +100,9 @@ export async function ciCommand(targetPath = '.', options = {}) {
       const lines = content.split('\n');
       for (let lineNum = 0; lineNum < lines.length; lineNum++) {
         const line = lines[lineNum];
-        if (/ship-safe-ignore/i.test(line)) continue;
+        const marked = /ship-safe-ignore/i.test(line);
         for (const pattern of SECRET_PATTERNS) {
+          if (marked && isSuppressible(pattern.severity)) continue;
           pattern.pattern.lastIndex = 0;
           let match;
           while ((match = pattern.pattern.exec(line)) !== null) {

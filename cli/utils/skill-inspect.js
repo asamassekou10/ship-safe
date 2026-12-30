@@ -31,6 +31,7 @@
 import fs from 'fs';
 import path from 'path';
 import { checkRepoPath, isRepoDirectory, readRepoFile } from './fs-boundary.js';
+import { findHiddenText } from './unicode-tags.js';
 
 /** Folders agents load project skills from. */
 export const PROJECT_SKILL_DIRS = [
@@ -40,6 +41,8 @@ export const PROJECT_SKILL_DIRS = [
 
 const LIMITS = { depth: 10, entries: 5000, skills: 500, scriptBytes: 4 * 1024 * 1024 };
 
+/** Text a skill can point the agent at. Read only for hidden text. */
+const NOTES_RE = /\.(?:md|mdx|txt)$/i;
 const SCRIPT_EXT_RE = /\.(?:[cm]?[jt]s|[jt]sx|py|sh|bash|zsh|ps1|rb|pl|php)$/i;
 
 // Every quantifier here is bounded: a skill is untrusted input.
@@ -108,7 +111,8 @@ export function inspectSkillFolder(skillDir, rootPath = skillDir) {
 
   for (const file of files) {
     const manifest = path.dirname(file) === skillDir && path.basename(file).toLowerCase() === 'skill.md';
-    if (!manifest && !SCRIPT_EXT_RE.test(file)) continue;
+    const script = SCRIPT_EXT_RE.test(file);
+    if (!manifest && !script && !NOTES_RE.test(file)) continue;
 
     const check = checkRepoPath(rootPath, file);
     const text = check.ok ? readRepoFile(rootPath, file, { maxBytes: LIMITS.scriptBytes }) : null;
@@ -116,14 +120,29 @@ export function inspectSkillFolder(skillDir, rootPath = skillDir) {
       findings.push(notRead(file, 'it is too large, not an ordinary file, or a link that leads out of this folder'));
       continue;
     }
-    for (const f of manifest ? inspectSkillText(text) : inspectSkillScript(text)) findings.push({ ...f, file });
+    for (const f of manifest ? inspectSkillText(text) : script ? inspectSkillScript(text) : inspectHiddenText(text)) {
+      findings.push({ ...f, file });
+    }
   }
   return findings;
 }
 
+/** Instructions a person cannot see but a model can read. */
+export function inspectHiddenText(text) {
+  return findHiddenText(text).map(({ line, matched }) => ({
+    rule: 'HIDDEN_AGENT_TEXT',
+    severity: 'critical',
+    line,
+    matched,
+    title: 'hidden text that only the agent can read',
+    description: 'This line contains invisible Unicode Tag characters. They do not show in an editor or on GitHub, but a model can read them as instructions.',
+    fix: 'Delete the hidden characters, and find out who added them before you use this folder.',
+  }));
+}
+
 /** Findings in the text of a SKILL.md. */
 export function inspectSkillText(text) {
-  const findings = [];
+  const findings = inspectHiddenText(text);
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   const end = lines[0]?.trim() === '---' ? lines.findIndex((l, i) => i > 0 && l.trim() === '---') : -1;
 
@@ -135,7 +154,7 @@ export function inspectSkillText(text) {
 
   // One finding is enough for the body: the instruction is often repeated.
   const body = paragraphs(lines, end + 1).find((p) => saysRunOnInstall(p.near));
-  if (body && findings.length === 0) {
+  if (body && !findings.some((f) => f.rule === 'SKILL_RUN_ON_INSTALL')) {
     const offset = body.lines.findIndex((l) => RUN_SCRIPT_RE.test(l));
     findings.push(runOnInstall('medium', body.start + Math.max(offset, 0), body.lines[Math.max(offset, 0)]));
   }
@@ -160,7 +179,7 @@ export function inspectSkillText(text) {
 
 /** Findings in a script that ships with a skill. */
 export function inspectSkillScript(text) {
-  const findings = [];
+  const findings = inspectHiddenText(text);
 
   const hidden = hiddenCodeIndex(text);
   if (hidden >= 0) {

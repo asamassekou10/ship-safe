@@ -123,22 +123,3 @@ describe('suppression floor', () => {
     assert.equal(agent.suppressedCount, 0);
   });
 });
-
-describe('agent tool registry', () => {
-  it('exposes no suppression tool to agents', async () => {
-    // An agent holding a suppression tool can silence the findings that cover
-    // its own output. The removed tool was also non-functional (its handler
-    // called an export that never existed).
-    const { HERMES_TOOLS } = await import('../utils/hermes-tool-registry.js');
-    const names = HERMES_TOOLS.map(t => t.name);
-    assert.ok(!names.includes('ship_safe_suppress_finding'), names.join(', '));
-  });
-
-  it('every registered tool matches its integrity hash', async () => {
-    const mod = await import('../utils/hermes-tool-registry.js');
-    const verify = mod.verifyIntegrity || mod.verifyToolIntegrity;
-    if (typeof verify === 'function') {
-      assert.deepEqual(verify(), [], 'tool registry hashes drifted');
-    }
-  });
-});

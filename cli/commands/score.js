@@ -42,6 +42,7 @@ import { isHighEntropyMatch } from '../utils/entropy.js';
 import { runDepsAudit } from './deps.js';
 import * as output from '../utils/output.js';
 import { ScoringEngine } from '../agents/scoring-engine.js';
+import { isSuppressible } from '../agents/base-agent.js';
 
 // =============================================================================
 // MAIN COMMAND
@@ -353,9 +354,10 @@ function scanFile(filePath) {
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
       const line = lines[lineNum];
 
-      if (/ship-safe-ignore/i.test(line)) continue;
+      const marked = /ship-safe-ignore/i.test(line);
 
       for (const pattern of ALL_PATTERNS) {
+        if (marked && isSuppressible(pattern.severity)) continue;
         pattern.pattern.lastIndex = 0;
 
         let match;

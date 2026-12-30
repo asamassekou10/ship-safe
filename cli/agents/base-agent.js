@@ -45,6 +45,18 @@ export function inferCodeScope(file = '') {
 }
 
 /**
+ * Rules whose finding matters because an agent reads the file, not because the
+ * file is deployed. Markdown is "docs" for a code rule. For these it is the
+ * attack surface, so they are never dropped from the score or the CI gate.
+ */
+export const AGENT_READ_RULES = new Set(['AGENT_CFG_UNICODE_TAGS', 'HERMES_SKILL_UNICODE_TAGS']);
+
+function codeScopeFor(rule, file) {
+  const scope = inferCodeScope(file);
+  return scope === 'docs' && AGENT_READ_RULES.has(rule) ? 'agent-context' : scope;
+}
+
+/**
  * Re-derive every finding's code scope against the root actually being scanned.
  *
  * `inferCodeScope` classifies a path, and at the moment a finding is created the
@@ -65,7 +77,7 @@ export function resolveCodeScopes(findings, rootPath) {
     // A finding outside the scanned tree keeps whatever it was born with:
     // there is no project-relative path to judge it by.
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue;
-    finding.codeScope = inferCodeScope(relative);
+    finding.codeScope = codeScopeFor(finding.rule, relative);
   }
 
   return findings;
@@ -82,7 +94,7 @@ export function normalizeFindingMetadata(finding) {
   const confidence = finding.deterministicConfidence || finding.confidence || 'high';
   return {
     ...finding,
-    codeScope: finding.codeScope || inferCodeScope(finding.file),
+    codeScope: finding.codeScope || codeScopeFor(finding.rule, finding.file),
     evidenceLevel: finding.evidenceLevel || evidenceLevelForConfidence(confidence),
     reachability: finding.reachability || 'unknown',
     exposure: finding.exposure || 'unknown',
@@ -126,7 +138,7 @@ export function createFinding({
   owasp = null,
   fix = null,
   scope = 'project',
-  codeScope = inferCodeScope(file),
+  codeScope = codeScopeFor(rule, file),
   evidenceLevel = evidenceLevelForConfidence(confidence),
   reachability = 'unknown',
   exposure = 'unknown',

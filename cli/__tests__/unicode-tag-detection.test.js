@@ -51,6 +51,7 @@ async function scanSkill(body) {
     const raw = output.find(line => line.startsWith('{'));
     return raw ? JSON.parse(raw).findings : [];
   } finally {
+    process.exitCode = undefined; // the command fails on a critical finding
     console.log = originalLog;
     fs.rmSync(dir, { recursive: true, force: true });
   }

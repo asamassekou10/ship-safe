@@ -17,6 +17,7 @@ import path from 'path';
 import chalk from 'chalk';
 import ora from 'ora';
 import { buildOrchestrator } from '../agents/index.js';
+import { isSuppressible } from '../agents/base-agent.js';
 import { SECRET_PATTERNS, SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE } from '../utils/patterns.js';
 import { isHighEntropyMatch } from '../utils/entropy.js';
 import { findingFingerprint } from '../utils/finding-fingerprint.js';
@@ -58,8 +59,9 @@ async function quickScan(rootPath) {
       const content = fs.readFileSync(file, 'utf-8');
       const lines = content.split('\n');
       for (let i = 0; i < lines.length; i++) {
-        if (/ship-safe-ignore/i.test(lines[i])) continue;
+        const marked = /ship-safe-ignore/i.test(lines[i]);
         for (const p of SECRET_PATTERNS) {
+          if (marked && isSuppressible(p.severity)) continue;
           p.pattern.lastIndex = 0;
           let m;
           while ((m = p.pattern.exec(lines[i])) !== null) {

@@ -74,3 +74,13 @@ export function describeUnicodeTagPayload(line) {
   const decoded = decodeUnicodeTagPayload(sanitized);
   return decoded ? `hidden text: ${JSON.stringify(decoded)}` : 'Unicode Tag characters (U+E0000-U+E007F)';
 }
+
+/** Lines that carry hidden Unicode Tag text, with the text decoded. */
+export function findHiddenText(text) {
+  const hits = [];
+  String(text ?? '').split(/\r?\n/).forEach((line, i) => {
+    const matched = containsUnicodeTag(line) ? describeUnicodeTagPayload(line) : null;
+    if (matched) hits.push({ line: i + 1, column: firstNonAllowedUnicodeTagIndex(line) + 1, matched });
+  });
+  return hits;
+}

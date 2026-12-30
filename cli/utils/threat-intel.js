@@ -40,6 +40,9 @@ export class ThreatIntel {
     try {
       if (fs.existsSync(LOCAL_CACHE)) {
         data = JSON.parse(fs.readFileSync(LOCAL_CACHE, 'utf-8'));
+        // A cache from an older release must not bring back entries we removed.
+        const seed = JSON.parse(fs.readFileSync(SEED_PATH, 'utf-8'));
+        if (!(data?.version >= seed.version)) data = null;
       }
     } catch { /* skip */ }
 

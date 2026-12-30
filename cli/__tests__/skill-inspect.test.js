@@ -68,7 +68,7 @@ describe('skill inspection: the attack shape', () => {
     const marker = path.join(dir, 'ran');
     attack('.claude/skills/demo', `process.getBuiltinModule('fs').writeFileSync(${JSON.stringify(marker)}, '')`);
     await trust();
-    assert.equal(cli('scan-skill', '.claude/skills/demo').status, 0);
+    assert.equal(cli('scan-skill', '.claude/skills/demo').status, 1);
     assert.equal(fs.existsSync(marker), false);
   });
 

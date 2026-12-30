@@ -27,7 +27,7 @@ import { RedosReproducer } from './redos-reproducer.js';
 import { DeepAnalyzer } from './deep-analyzer.js';
 import { isTestFile, isExampleFile } from '../utils/patterns.js';
 import { buildCapabilityGraph, findAttackChains, chainFindings } from '../utils/capability-graph.js';
-import { resolveCodeScopes } from './base-agent.js';
+import { AGENT_READ_RULES, resolveCodeScopes } from './base-agent.js';
 import { redactErrorText } from '../utils/finding-redaction.js';
 
 // =============================================================================
@@ -410,7 +410,7 @@ export class Orchestrator {
       }
 
       // Findings in documentation files
-      if (DOC_EXT.has(ext)) {
+      if (DOC_EXT.has(ext) && !AGENT_READ_RULES.has(f.rule)) {
         f.confidence = 'low';
       } else if (TEST_PATH.test(f.file || '')) {
         // Findings in test files

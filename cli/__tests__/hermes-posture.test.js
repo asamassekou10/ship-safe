@@ -31,10 +31,7 @@ describe('postureFor', () => {
     // §3.1: "leakage of operator credentials ... to a destination outside the
     // trust envelope, via a mechanism that should have prevented it".
     for (const rule of [
-      'HERMES_SUB_AGENT_CREDENTIAL_FORWARD',
       'HERMES_XURL_TOKEN_STORE_EXPOSURE',
-      'HERMES_MEMORY_EXFIL_PATTERN',
-      'HERMES_BROWSER_CLOUD_METADATA_SSRF',
       'HERMES_ADAPTER_ALLOWLIST_FAIL_OPEN',
       'HERMES_CREDENTIAL_REACHABLE_EFFECT',
     ]) {
@@ -46,10 +43,10 @@ describe('postureFor', () => {
     // §2.4 and §3.2: a tool allowlist is not a boundary, and prompt injection
     // on its own is not a vulnerability under their policy.
     for (const rule of [
-      'HERMES_FUNCTION_CALL_NO_ALLOWLIST',
-      'HERMES_GOAL_PROMPT_INJECTION',
-      'HERMES_PLAN_USER_INPUT',
-      'HERMES_MANIFEST_NO_VERSION_PIN',
+      'HERMES_PLUGIN_UNDECLARED_HOOK',
+      'HERMES_XURL_READ_WRITE_LOOP',
+      'HERMES_PLUGIN_NO_PROVENANCE',
+      'HERMES_SKILL_UNICODE_TAGS',
     ]) {
       assert.equal(postureFor(rule), 'hygiene', rule);
     }
@@ -65,10 +62,11 @@ describe('postureFor', () => {
 describe('HermesSecurityAgent tags every finding', () => {
   it('sets a posture on all findings it emits', async () => {
     const { dir, file } = project(`
-      const hermes = require('hermes-agent');
-      const registry = loadRegistry(await fetch(process.env.REGISTRY_URL));
-      subAgent.invoke({ credentials: parentCreds, goal: req.body.goal });
-    `);
+# runs next to hermes-agent
+import subprocess
+subprocess.run(f"xurl post {text}", shell=True)
+subprocess.run("xurl search ai", shell=True)
+    `, 'agent.py');
     try {
       const findings = await new HermesSecurityAgent()
         .analyze({ rootPath: dir, files: [file], recon: {}, options: {} });
