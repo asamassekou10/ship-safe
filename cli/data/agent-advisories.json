@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "tableVersion": "2026.12.27",
-  "recordedAt": "2026-12-27",
+  "tableVersion": "2026.12.30",
+  "recordedAt": "2026-12-30",
   "note": "Maps installed agent versions to execution sinks they are documented to invoke. Sourced from advisories and disclosure writeups only, never from vendor marketing or release-note phrasing. This table lags disclosure by design: an agent absent from it is not known to be safe, only undocumented here. Updating it is a normal reviewable pull request.",
   "entries": [
     {
@@ -53,6 +53,19 @@
       "source": "https://www.manifold.security/blog/ai-coding-agents-git-hijack",
       "recordedAt": "2026-09-05",
       "notes": "Unpatched at publication. 0.21.0 is the release Ship Safe pins as its own coverage baseline; the pin is for reproducibility, not safety."
+    },
+    {
+      "id": "hermes-agent-kanban-module-shadow",
+      "agent": "hermes",
+      "displayName": "Hermes Agent",
+      "binaries": ["hermes"],
+      "sinks": ["WORKSPACE_HERMES_MODULE_SHADOW"],
+      "affected": { "lt": "1.0.0" },
+      "patchedIn": "1.0.0",
+      "cve": "CVE-2026-154437",
+      "source": "https://github.com/NousResearch/hermes-agent/security/advisories/GHSA-48fj-w457-wgp8",
+      "recordedAt": "2026-12-30",
+      "notes": "Reached only when the folder is used as a Kanban task workspace. The advisory lists 0.23.6 and older as affected."
     },
     {
       "id": "qwen-code-fsmonitor",

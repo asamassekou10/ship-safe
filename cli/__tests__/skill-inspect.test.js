@@ -97,6 +97,7 @@ describe('skill inspection: SKILL.md instructions', () => {
 
   for (const [name, text] of Object.entries({
     'an ordinary step': 'Run `python scripts/build.py` to build the report.',
+    'saying a step is not needed': 'Build once so transpile isn\'t needed on first load:\n\n```bash\nnode dist/entry.js\n```',
     'installing a tool': 'After installing Node, open the project in your editor.',
     'before editing a file': 'Before using the output, run `python scripts/validate.py out.json`.',
     'unrelated mentions far apart': `After install, open the docs. ${'More text. '.repeat(60)}Run \`node build.js\`.`,

@@ -52,6 +52,7 @@ const REVIEW_RULES = new Set([
   'MCP_AUTO_LAUNCH_ON_TRUST',
   'SKILL_RUN_ON_INSTALL',
   'SKILL_RUN_ON_LOAD',
+  'WORKSPACE_HERMES_PLUGIN',
 ]);
 
 export async function trustCommand(targetPath = '.', options = {}) {
@@ -166,6 +167,7 @@ function buildReport(rootPath, findings, table, reachability) {
       'repository MCP server config',
       '.codex/config.toml',
       'agent skills and the scripts they ship',
+      'Hermes Agent project plugins, verify recipe and Kanban worker modules',
     ],
     summary: {
       total: findings.length,
@@ -203,7 +205,8 @@ function renderHuman(rootPath, findings, table, reachability) {
     out.write(
       `${chalk.gray('  Checked: .git/config, .git/hooks, .vscode/tasks.json, .devcontainer, .envrc,')}\n` +
         `${chalk.gray('  .codex/config.toml, repository-scoped agent hooks and settings,')}\n` +
-        `${chalk.gray('  MCP server config, and agent skills with their scripts.')}\n\n`
+        `${chalk.gray('  MCP server config, agent skills with their scripts, and Hermes')}\n` +
+        `${chalk.gray('  Agent project files.')}\n\n`
     );
     // Saying what was not checked is the difference between a useful pre-flight
     // and false assurance. This command reads configuration; it has not looked

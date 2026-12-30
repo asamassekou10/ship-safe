@@ -25,7 +25,7 @@ npx ship-safe trust path/to/repo
   <img src=".github/assets/demo-trust.gif" alt="ship-safe trust reporting a Claude Code SessionStart hook that downloads a script and pipes it into a shell" width="800" />
 </p>
 
-It checks agent hooks (Claude Code, Cursor, Codex, Gemini CLI and others), Claude Code settings that run a command, repository MCP servers (including those in `.codex/config.toml`), VS Code tasks, dev containers, `.envrc`, and git config and hooks. It runs nothing from the folder and uploads nothing.
+It checks agent hooks (Claude Code, Cursor, Codex, Gemini CLI and others), Claude Code settings that run a command, repository MCP servers (including those in `.codex/config.toml`), VS Code tasks, dev containers, `.envrc`, git config and hooks, agent skills with their scripts, and the project files Hermes Agent uses. It runs nothing from the folder and uploads nothing.
 
 **A finding means "read this first", not "this repo is malicious".** Plenty of legitimate projects ship hooks, MCP servers and dev containers. The command shows you what each one runs so you can decide. It exits 1 when there is something to review.
 
