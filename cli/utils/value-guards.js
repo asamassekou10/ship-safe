@@ -157,6 +157,8 @@ function judgeCondition(condition, subject, ctx, at, depth = 0) {
     const yes = { verdict: 'settles', when: true };
     const no = { verdict: 'settles', when: false };
     const is = (pattern) => new RegExp(pattern).test(t);
+    // A signature made with the app's own secret: nobody else could have written this value.
+    if (is(`^(?:[\\w$]+\\.)*(?:compare_digest|timingSafeEqual|hash_equals)\\s*\\([\\s\\S]*(?<![\\w$.])${subject}(?![\\w$])`)) return yes;
     const S = subject;
     const wrapped = String.raw`(?:String\(\s*|str\(\s*)?${S}(?:\s+as\s+[\w.<>[\] ]+)?(?:\.(?:toLowerCase|toUpperCase|trim|lower|upper|strip|toString)\(\))*\s*\)?`;
 

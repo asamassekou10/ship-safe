@@ -1,6 +1,6 @@
 {
   "version": "12.0",
-  "of": 269,
+  "of": 298,
   "labelledBy": "Written by the project after reading the code. look = worth a careful reviewer's time, noise = nothing to act on. Not yet checked by anyone outside it.",
   "sample": [
     {
@@ -95,6 +95,13 @@
       "why": "The team id goes into the SQL as text. The user ids beside it are checked and it is not."
     },
     {
+      "app": "hermes",
+      "rule": "JWT_VERIFY_DISABLED",
+      "at": "plugins/dashboard_auth/nous/__init__.py:127",
+      "label": "noise",
+      "why": "It reads the claims early to sort tokens. The signature is checked in the next step, as the comment says."
+    },
+    {
       "app": "documenso",
       "rule": "Private Key Block",
       "at": "apps/docs/content/docs/self-hosting/configuration/storage.mdx:379",
@@ -144,6 +151,13 @@
       "why": "An example command in the developer guide. A copy of CLAUDE.md."
     },
     {
+      "app": "open-webui",
+      "rule": "SSRF_PYTHON_REQUESTS",
+      "at": "backend/open_webui/routers/configs.py:528",
+      "label": "noise",
+      "why": "A test of a server address that only an administrator can enter."
+    },
+    {
       "app": "hermes",
       "rule": "HEADER_INJECTION",
       "at": "evals/desktop_mcp_oauth/renderer_lifecycle.mjs:86",
@@ -156,13 +170,6 @@
       "at": "src/khoj/search_type/text_search.py:92",
       "label": "noise",
       "why": "Loads a file the app wrote itself."
-    },
-    {
-      "app": "open-webui",
-      "rule": "JWT_VERIFY_DISABLED",
-      "at": "backend/open_webui/utils/oauth.py:2566",
-      "label": "noise",
-      "why": "Reads the issuer first, to pick the key. The signature is checked after that."
     },
     {
       "app": "hermes",
@@ -212,6 +219,13 @@
       "at": "src/khoj/search_type/text_search.py:53",
       "label": "noise",
       "why": "Loads a file the app wrote itself."
+    },
+    {
+      "app": "khoj",
+      "rule": "SSRF_PYTHON_REQUESTS",
+      "at": "src/khoj/processor/conversation/utils.py:1061",
+      "label": "noise",
+      "why": "The addresses are of images the app stored itself."
     },
     {
       "app": "OpenHands",
@@ -268,20 +282,6 @@
       "at": "scripts/update-test/HANDOFF.md:12",
       "label": "noise",
       "why": "A test note for maintainers. The script is from their own repository, at a fixed commit."
-    },
-    {
-      "app": "uptime-kuma",
-      "rule": "TLS_REJECT_UNAUTH_FALSE",
-      "at": "server/notification-providers/teltonika.js:51",
-      "label": "noise",
-      "why": "Only when the person setting up the router ticks a box that says so."
-    },
-    {
-      "app": "excalidraw",
-      "rule": "CICD_CURL_PIPE_BASH",
-      "at": ".github/workflows/sentry-production.yml:28",
-      "label": "look",
-      "why": "The release job runs a script from the web that is not pinned, next to its Sentry token."
     }
   ]
 }

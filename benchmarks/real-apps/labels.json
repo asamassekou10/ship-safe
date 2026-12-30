@@ -126,6 +126,10 @@
       "PATH_TRAVERSAL_FS|dockerized_labs/ssrf_lab/app.py:22": {
         "label": "real",
         "why": "The file name from the form is opened and shown, so ../ reaches other files."
+      },
+      "UNSAFE_DESERIALIZE_YAML|dockerized_labs/a9_uckv_lab/app.py:62": {
+        "label": "real",
+        "why": "An uploaded file is read by a YAML loader that can build any Python object. The lab says so itself."
       }
     },
     "hermes": {

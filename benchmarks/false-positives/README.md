@@ -56,7 +56,7 @@ contributor credit map, and two rules whose absence-assertions could not fail on
 input like theirs. The preceding snapshot was **662** findings; the 11.0.0
 candidate now reports **654**, about a 90% reduction from that initial scan.
 
-**In 12.0 it reports 556 findings, 2 of them critical.** Most of that drop is one
+**In 12.0 it reports 555 findings, 5 of them critical.** Most of that drop is one
 change: a critical finding now needs evidence, and without it a finding is high
 at most. The paragraphs below describe the runs before it.
 

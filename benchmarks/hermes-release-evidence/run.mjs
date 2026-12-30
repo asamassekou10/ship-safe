@@ -110,7 +110,8 @@ function inspectSide(scenario, side, expected) {
   const auditJsonResult = runCli('audit', [
     rootPath, '--hermes-only', '--no-deps', '--no-ai', '--no-cache', '--json',
   ]);
-  if (auditJsonResult.status !== 0) fail(scenario.id + ' ' + side + ' audit JSON exited ' + auditJsonResult.status);
+  // 1 means it found something below the pass mark, which the vulnerable side should.
+  if (![0, 1].includes(auditJsonResult.status)) fail(scenario.id + ' ' + side + ' audit JSON exited ' + auditJsonResult.status);
   const auditJson = parseOutput(auditJsonResult, scenario.id + ' ' + side + ' audit JSON');
   const finding = (auditJson.findings || []).find((item) => item.rule === scenario.rule);
   if (Boolean(finding) !== expected) {
@@ -120,7 +121,7 @@ function inspectSide(scenario, side, expected) {
   const auditSarifResult = runCli('audit', [
     rootPath, '--hermes-only', '--no-deps', '--no-ai', '--no-cache', '--sarif',
   ]);
-  if (auditSarifResult.status !== 0) fail(scenario.id + ' ' + side + ' audit SARIF exited ' + auditSarifResult.status);
+  if (![0, 1].includes(auditSarifResult.status)) fail(scenario.id + ' ' + side + ' audit SARIF exited ' + auditSarifResult.status);
   const auditSarif = parseOutput(auditSarifResult, scenario.id + ' ' + side + ' audit SARIF');
   const sarifFinding = findSarifResult(auditSarif, scenario.rule);
   if (Boolean(sarifFinding) !== expected) {

@@ -4,8 +4,8 @@
     {
       "id": "hermes",
       "role": "tuned-on",
-      "findings": 1572,
-      "high": 95,
+      "findings": 1546,
+      "high": 108,
       "criticals": [
         {
           "key": "PATH_TRAVERSAL_FS|scripts/whatsapp-bridge/bridge.js:1094",
@@ -24,15 +24,15 @@
     {
       "id": "open-webui",
       "role": "tuned-on",
-      "findings": 178,
-      "high": 3,
+      "findings": 181,
+      "high": 8,
       "criticals": []
     },
     {
       "id": "OpenHands",
       "role": "tuned-on",
-      "findings": 198,
-      "high": 10,
+      "findings": 186,
+      "high": 11,
       "criticals": []
     },
     {
@@ -46,7 +46,7 @@
       "id": "paperless-ngx",
       "role": "tuned-on",
       "findings": 61,
-      "high": 2,
+      "high": 3,
       "criticals": []
     },
     {
@@ -71,8 +71,8 @@
     {
       "id": "Flowise",
       "role": "round-1",
-      "findings": 531,
-      "high": 34,
+      "findings": 530,
+      "high": 35,
       "criticals": []
     },
     {
@@ -85,29 +85,29 @@
     {
       "id": "BookStack",
       "role": "round-1",
-      "findings": 72,
+      "findings": 86,
       "high": 0,
       "criticals": []
     },
     {
       "id": "actual",
       "role": "round-2",
-      "findings": 227,
-      "high": 16,
+      "findings": 226,
+      "high": 19,
       "criticals": []
     },
     {
       "id": "outline",
       "role": "round-2",
-      "findings": 208,
+      "findings": 209,
       "high": 24,
       "criticals": []
     },
     {
       "id": "healthchecks",
       "role": "round-2",
-      "findings": 61,
-      "high": 0,
+      "findings": 63,
+      "high": 1,
       "criticals": []
     },
     {
@@ -120,22 +120,22 @@
     {
       "id": "mem0",
       "role": "round-2",
-      "findings": 448,
+      "findings": 453,
       "high": 14,
       "criticals": []
     },
     {
       "id": "firefly-iii",
       "role": "round-3",
-      "findings": 90,
-      "high": 1,
+      "findings": 91,
+      "high": 0,
       "criticals": []
     },
     {
       "id": "wiki",
       "role": "round-3",
-      "findings": 159,
-      "high": 16,
+      "findings": 162,
+      "high": 18,
       "criticals": []
     },
     {
@@ -149,21 +149,21 @@
       "id": "saleor",
       "role": "round-3",
       "findings": 39,
-      "high": 2,
+      "high": 3,
       "criticals": []
     },
     {
       "id": "khoj",
       "role": "round-3",
-      "findings": 168,
-      "high": 5,
+      "findings": 169,
+      "high": 7,
       "criticals": []
     },
     {
       "id": "juice-shop",
       "role": "vulnerable",
       "findings": 336,
-      "high": 39,
+      "high": 40,
       "criticals": [
         {
           "key": "Private Key Block|lib/insecurity.ts:21",
@@ -251,7 +251,7 @@
       "id": "pygoat",
       "role": "vulnerable",
       "findings": 168,
-      "high": 17,
+      "high": 20,
       "criticals": [
         {
           "key": "AWS Access Key ID|dockerized_labs/sec_misconfig/app.py:58",
@@ -260,6 +260,10 @@
         {
           "key": "Stripe Live Secret Key|dockerized_labs/sec_misconfig/app.py:60",
           "label": "look"
+        },
+        {
+          "key": "UNSAFE_DESERIALIZE_YAML|dockerized_labs/a9_uckv_lab/app.py:62",
+          "label": "real"
         },
         {
           "key": "PYTHON_SUBPROCESS_SHELL|dockerized_labs/command_injection_lab/app.py:30",
@@ -274,11 +278,11 @@
           "label": "real"
         },
         {
-          "key": "PATH_TRAVERSAL_FS|dockerized_labs/ssrf_lab/app.py:22",
+          "key": "PYTHON_SQL_FSTRING|dockerized_labs/sql_injection_lab/app.py:51",
           "label": "real"
         },
         {
-          "key": "PYTHON_SQL_FSTRING|dockerized_labs/sql_injection_lab/app.py:51",
+          "key": "PATH_TRAVERSAL_FS|dockerized_labs/ssrf_lab/app.py:22",
           "label": "real"
         },
         {

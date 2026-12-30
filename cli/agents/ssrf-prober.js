@@ -11,6 +11,7 @@
 
 import path from 'path';
 import { CLOUD_METADATA_PATTERN } from '../utils/ssrf-destinations.js';
+import { onlyForAdmins } from '../utils/admin-gate.js';
 import { BaseAgent, isInsideJavaScriptNonCode } from './base-agent.js';
 
 const PATTERNS = [
@@ -202,7 +203,12 @@ export class SSRFProber extends BaseAgent {
 
     let findings = [];
     for (const file of codeFiles) {
-      findings = findings.concat(this.scanFileWithPatterns(file, PATTERNS));
+      const found = this.scanFileWithPatterns(file, PATTERNS);
+      if (found.length) {
+        const lines = (this.readFile(file) ?? '').split(/\r?\n/);
+        for (const f of found) if (onlyForAdmins(lines, f.line)) f.adminOnly = true;
+      }
+      findings = findings.concat(found);
     }
     return findings;
   }

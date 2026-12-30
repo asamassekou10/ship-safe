@@ -251,6 +251,52 @@ describe('code, second round', () => {
   });
 });
 
+describe('values passed on', () => {
+  it('in an object, past two callers, and with `const x = call(value)`', () => {
+    const found = audit({
+      'orders.js': "const { pool } = require('./db');\nasync function list({ status, column }) {\n  const text = `SELECT id FROM orders WHERE status = $1 ORDER BY ${column} LIMIT 50`;\n  return pool.query(text, [status]);\n}\nmodule.exports = { list };\n",
+      'route.js': "const orders = require('./orders');\nmodule.exports = async (req, res) => {\n  const { sort, status } = req.query;\n  res.json(await orders.list({\n    status,\n    column: sort,\n  }));\n};\n",
+      'git.py': 'import subprocess\ndef _capture(cmd: str):\n    return subprocess.run(cmd, shell=True)\ndef commits(repo_id: int, ref: str):\n    return _capture(f"git -C /srv/{repo_id} log {ref}")\n',
+      'main.py': 'from fastapi import FastAPI\nfrom git import commits\napp = FastAPI()\n@app.get("/r/{repo_id}")\ndef r(repo_id: int, branch: str = "main"):\n    return commits(repo_id, branch)\n',
+      'formula.js': "function compile(source) {\n  return new Function('row', `return (${source});`);\n}\nmodule.exports = { compile };\n",
+      'calc.js': "const { compile } = require('./formula');\nmodule.exports = (req, res) => {\n  const calculate = compile(req.body.formula);\n  res.json(calculate(1));\n};\n",
+    });
+    assert.ok(at(found, 'orders.js', 3).includes('critical') || at(found, 'orders.js', 4).includes('critical'));
+    assert.deepEqual(at(found, 'git.py', 3), ['critical']);
+    assert.ok(at(found, 'formula.js', 2).includes('critical'));
+  });
+
+  it('and what stops them there', () => {
+    const found = audit({
+      'orders.js': "const { pool } = require('./db');\nconst COLUMNS = new Map([['date', 'made_at']]);\nasync function list({ column, way }) {\n  const by = COLUMNS.get(column) ?? 'id';\n  const dir = way === 'asc' ? 'ASC' : 'DESC';\n  const text = `SELECT id FROM orders ORDER BY ${by} ${dir}`;\n  return pool.query(text);\n}\nmodule.exports = { list };\n",
+      'route.js': "const orders = require('./orders');\nmodule.exports = async (req, res) => {\n  const { sort, dir } = req.query;\n  res.json(await orders.list({ column: sort, way: dir }));\n};\n",
+      'file.ts': "import path from 'node:path';\nimport { createReadStream } from 'node:fs';\nconst ROOT = path.resolve('data');\nfunction locate(name: string): string | null {\n  const full = path.resolve(ROOT, name);\n  return full.startsWith(ROOT + path.sep) ? full : null;\n}\nexport function h(req, res) {\n  const full = locate(String(req.query.name ?? ''));\n  if (full === null) return res.sendStatus(404);\n  createReadStream(full).pipe(res);\n}\n",
+    });
+    assert.deepEqual([...at(found, 'orders.js', 6), ...at(found, 'orders.js', 7), ...at(found, 'file.ts', 11)].filter((s) => /critical|high/.test(s)), []);
+  });
+
+  it('an address only an administrator can set is high', () => {
+    const app = (gate) => `import requests\nfrom fastapi import FastAPI, Depends\nfrom auth import get_admin_user, get_user\napp = FastAPI()\n@app.get("/v")\ndef v(url: str, user=Depends(${gate})):\n    return requests.get(url).text\n`;
+    assert.deepEqual(at(audit({ 'a.py': app('get_admin_user') }), 'a.py', 7), ['high']);
+    assert.deepEqual(at(audit({ 'a.py': app('get_user') }), 'a.py', 7), ['critical']);
+  });
+
+  it('a signature check, and a path the operator sets', () => {
+    const app = (check) => `import hmac, pickle\nfrom flask import Flask, request\napp = Flask(__name__)\ndef verify(payload):\n    sig = payload[:32]\n    data = payload[32:]\n${check}    return data\n@app.post("/l")\ndef l():\n    return str(pickle.loads(verify(request.data)))\n`;
+    const file = { 'w.py': 'import os\nroot = os.environ.get("CELL")\nif not os.path.isabs(root):\n    root = "/tmp"\nwith open(os.path.join(root, "a.txt"), "w") as f:\n    f.write("x")\n' };
+    assert.ok(at(audit({ 'a.py': app('').replace('verify(request.data)', 'verify(p)').replace('def l():\n', 'def l():\n    p = request.data\n') }), 'a.py', 11).includes('critical'));
+    const signed = audit({ 'a.py': app('    if not hmac.compare_digest(sig, sign(data)):\n        raise ValueError\n').replace('verify(request.data)', 'verify(p)').replace('def l():\n', 'def l():\n    p = request.data\n'), ...file });
+    assert.ok(!at(signed, 'a.py', 13).includes('critical'));
+    assert.deepEqual(at(signed, 'w.py', 5).filter((s) => /critical|high/.test(s)), []);
+  });
+
+  it('PHP: escaping without quotes around the value', () => {
+    const page = (sql) => `<?php\n$id = mysqli_real_escape_string($db, $_GET['id']);\n$rows = mysqli_query($db, "${sql}");\n`;
+    assert.ok(at(audit({ 'a.php': page('SELECT * FROM t WHERE id = $id') }), 'a.php', 3).includes('critical'));
+    assert.deepEqual(at(audit({ 'a.php': page("SELECT * FROM t WHERE id = '$id'") }), 'a.php', 3), []);
+  });
+});
+
 describe('score', () => {
   it('stays inside the grade it is shown with', () => {
     const finding = (severity) => ({ severity, category: 'injection', file: 'src/a.js', line: 1, rule: 'X', confidence: 'high' });

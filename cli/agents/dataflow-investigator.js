@@ -39,6 +39,7 @@
  * pass that learned nothing.
  */
 
+import { onlyForAdmins } from '../utils/admin-gate.js';
 import fs from 'fs';
 import { bodyEnd, guardOn, patternSettles, settledChoice, splitAt } from '../utils/value-guards.js';
 import path from 'path';
@@ -218,6 +219,8 @@ const VERDICT_CEILINGS = new Map([
 
 const MAX_HOPS = 12;
 const MAX_SEEDS = 4;
+/** How many callers up a value is followed. */
+const MAX_BOUNDARIES = 3;
 
 /** Assignments looked up for one value before the trace gives up. */
 const MAX_STEPS = 60;
@@ -283,6 +286,9 @@ export class DataflowInvestigator {
       const trace = this._trace({ ...finding, line: stepOf(lines, finding) }, lines, languageFor(finding.file));
       if (!trace) continue;
       if (trace.check) finding.uncheckedGuard = { line: trace.check, through: trace.through ?? null };
+      // Where the value comes in decides who can send it.
+      const entry = trace.hops.at(-1);
+      if (/^SSRF/.test(finding.rule) && entry && onlyForAdmins(this._read(entry.file || finding.file, fileCache) ?? [], entry.line)) finding.adminOnly = true;
       for (const hop of trace.hops) hop.line = (this._read(hop.file || finding.file, fileCache)?.origin?.[hop.line - 1] ?? hop.line);
 
       const ceiling = VERDICT_CEILINGS.get(finding.rule);
@@ -410,7 +416,10 @@ export class DataflowInvestigator {
           hops: hops.slice(),
         };
       }
-      return this._walk(seed, finding.line, lines, hops.slice(), 0, finding.file, lang);
+      const walked = this._walk(seed, finding.line, lines, hops.slice(), 0, finding.file, lang);
+      // `loads(verify(payload))`: what arrives is what `verify` hands back.
+      if (walked && walked.verdict !== 'refuted' && this._stopsHere(seed, sinkLine, lines, lang, finding.file)) return null;
+      return walked;
     });
 
     // One tainted input is enough to confirm: the sink receives a value the
@@ -760,6 +769,22 @@ export class DataflowInvestigator {
     return null;
   }
 
+  /** Whether every use of `name` on this line goes into a function of the project that does not hand it back. */
+  _stopsHere(name, line, lines, lang, file) {
+    const uses = [...line.matchAll(new RegExp(`(?<![\\w$.])${name.replaceAll('$', '\\$')}(?![\\w$])`, 'g'))];
+    if (!uses.length) return false;
+    const calls = [...line.matchAll(/(?<![\w$.])(?:[A-Za-z_$][\w$]*\.){0,2}[A-Za-z_$][\w$]*\s*\(/g)].slice(0, 20).flatMap((m) => {
+      const close = matchingParen(line, m.index + m[0].length - 1);
+      const own = close === -1 ? null : this._projectCall(line.slice(m.index, close + 1), lines, lang, file);
+      return own?.found ? [{ from: m.index, to: close, own }] : [];
+    });
+    return calls.length > 0 && uses.every((u) => calls.some(({ from, to, own }) => {
+      if (u.index <= from || u.index >= to) return false;
+      const k = own.args.findIndex((a) => new RegExp(`(?<![\\w$.])${name.replaceAll('$', '\\$')}(?![\\w$])`).test(a));
+      return Boolean(own.found.params[k]) && !this._returnsParameter(own.found, own.found.params[k]);
+    }));
+  }
+
   /** Whether a function hands the text of a parameter back to its caller. */
   _returnsParameter(fn, param) {
     const lang = LANGUAGES[fn.lang];
@@ -779,7 +804,8 @@ export class DataflowInvestigator {
       const made = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?\+?=(?![=>])\s*(.+?);?\s*$/.exec(wholeStatement(fn.lines, i, lang));
       if (made && i > fn.at && reads(made[2])) carries.add(made[1]);
       const value = /\breturn\s+(.+?);?\s*\}?\s*$/.exec(line)?.[1] ?? (i === fn.at ? /=>\s*(?!\{)(.+?);?\s*$/.exec(line)?.[1] : null);
-      if (!value || !reads(value)) continue;
+      const choice = value && settledChoice(value, context, i);
+      if (!value || !reads(choice ?? value)) continue;
       const guards = [...carries].map((n) => guardOn(n.replaceAll('$', '\\$'), context, fn.at + 1, i + 1));
       if (!guards.some(Boolean)) return true;
     }
@@ -864,23 +890,30 @@ export class DataflowInvestigator {
    * abstains on the majority of genuine findings.
    */
   _walkIntoCallers(name, fromLine, lines, hops, depth, file, lang) {
-    if (hops.some((h) => h.crossed)) return null;     // one boundary, not a call tree
+    // A route, a service and a helper: three boundaries, not a whole call tree.
+    if (hops.filter((h) => h.crossed).length >= MAX_BOUNDARIES) return null;
 
     // Innermost first, so the closest function that actually declares this
     // parameter wins when nested scopes share a name.
     const scopes = enclosingFunctions(lines, fromLine, file, lang);
-    const enclosing = scopes.find((scope) => scope.name && scope.params.includes(name));
+    const enclosing = scopes.find((scope) => scope.name && (scope.params.includes(name) || scope.params.fields?.has(name)));
     if (!enclosing) return null;                      // not a parameter; genuinely unknown
 
-    const index = enclosing.params.indexOf(name);
+    const field = enclosing.params.includes(name) ? null : enclosing.params.fields.get(name);
+    const index = field ? field.index : enclosing.params.indexOf(name);
     const sites = this._callSites(enclosing.name, enclosing.file);
     if (!sites.length) return null;
 
     const verdicts = [];
+    // One caller that could not be read keeps the rest from clearing the value.
+    let unread = false;
 
     for (const site of sites) {
-      const argument = site.args[index];
+      // A function that calls itself says nothing new.
+      if (hops.some((h) => h.crossed && h.file === site.file && h.line === site.line)) continue;
+      let argument = site.args[index];
       if (argument === undefined) return null;        // arity mismatch: not the same function
+      if (field) argument = fieldOf(argument, field.key);
 
       const callerLines = this._read(site.file, this._fileCache);
       if (!callerLines) return null;
@@ -926,28 +959,25 @@ export class DataflowInvestigator {
       const own = this._projectCall(argument, callerLines, callerLang, site.file);
       if (own) {
         const through = this._throughFunction(own, argument, name, site.line - 1, callerLines, [...hops, hop], depth + 1, site.file, callerLang);
-        if (!through) return null;
-        verdicts.push(through);
+        if (through) verdicts.push(through); else unread = true;
         continue;
       }
 
-      // The argument is itself an identifier — resolve it in the caller.
-      const [argName] = identifiersIn(argument, callerLang);
-      if (!argName) return null;
-
-      const traced = this._walk(argName, site.line, callerLines, [...hops, hop], depth + 1, site.file, callerLang);
-      if (!traced) return null;                       // one unresolved caller ends it
-      verdicts.push(traced);
+      // Every name in the argument counts: `f"log {repo_id} {ref}"` carries two.
+      const names = valueNames(argument, callerLang).filter((id) => !isImported(callerLines, id, callerLang)).slice(0, MAX_SEEDS);
+      if (!names.length) { unread = true; continue; }
+      const traces = names.map((id) => this._walk(id, site.line, callerLines, [...hops, hop], depth + 1, site.file, callerLang));
+      const open = traces.find((t) => t && t.verdict !== 'refuted');
+      if (open) verdicts.push(open);
+      else if (traces.every(Boolean)) verdicts.push(traces[0]);
+      else unread = true;
     }
-
-    if (!verdicts.length) return null;
 
     // Same rule as a sink with several inputs: one tainted caller is enough to
     // confirm, and refutation requires every call site to be safe.
     const tainted = verdicts.find((v) => v.verdict === 'confirmed' || v.verdict === 'likely');
     if (tainted) return tainted;
-    if (verdicts.every((v) => v.verdict === 'refuted')) return verdicts[0];
-    return null;
+    return verdicts.length && !unread ? verdicts[0] : null;
   }
 
   /** Call sites of a function, excluding its own definition. */
@@ -1020,7 +1050,7 @@ function carriedValue(expr, lang) {
   return text.replace(/(?<![\w$.])([A-Za-z_$][\w$]*)\[([^\][]*(?:\[[^\]]*\])?[^\][]*)\]/g, (all, owner, key) => (
     // An upper-case name is a table written in the code: only its values come out.
     /^[A-Z][A-Z0-9_]+$/.test(owner) && !/^(?:ENV|ARGV)$/.test(owner) ? '0'
-      : /^(?:req|request|event|ctx)$/.test(owner) || !lang.sources.some((s) => s.re.test(key)) ? all : `${owner}[0]`))
+      : /^(?:req|request|event|ctx)$/.test(owner) || !(lang.sources.some((s) => s.re.test(key)) || /^\s*(?:[A-Za-z_$][\w$]*|str\(\w+\))\s*$/.test(key)) ? all : `${owner}[0]`))
     .replace(/(?<![\w$.])(?!(?:req|request|event|ctx)\.)([A-Za-z_$][\w$]*(?:\.[\w$]+)+)\[([^\][]*)\]/g, (all, owner, key) => (
       lang.sources.some((s) => s.re.test(key)) ? `${owner}[0]` : all))
     .replace(/(?<![\w$.])[A-Z][A-Z0-9_]+\.get\s*\([^()]*\)/g, (all) => (/^(?:ENV|ARGV|GET|POST|COOKIES|META|FILES|REQUEST)\./.test(all) ? all : '0'));
@@ -1076,8 +1106,10 @@ function withoutLookups(text) {
     if (end === -1) break;
     // `app.get('/x', handler)` registers a route. Nothing is looked up.
     if (/=>|\bfunction\b|^\s*['"`]\//.test(text.slice(hit.index + hit[0].length, end))) continue;
-    text = text.slice(0, hit.index) + hit[1] + text.slice(end + 1);
-    re.lastIndex = hit.index + hit[1].length;
+    // An upper-case name is a table written in the code.
+    const kept = /^[A-Z][A-Z0-9_]+$/.test(hit[1]) && !/^(?:ENV|ARGV|GET|POST|COOKIES|META|FILES|REQUEST)$/.test(hit[1]) ? '0' : hit[1];
+    text = text.slice(0, hit.index) + kept + text.slice(end + 1);
+    re.lastIndex = hit.index + kept.length;
   }
   return text;
 }
@@ -1711,7 +1743,7 @@ function dedupeHops(hops) {
  * barrier this pass cannot see through, and a barrier it cannot see through is
  * not a path it may confirm.
  */
-const PASSTHROUGH_CALL = /\b(?:JSON\.parse|Object\.fromEntries|decodeURI(?:Component)?|unescape|atob|Buffer\.from|String|toString|trim|slice|substring|substr|split|join|concat|replace|toLowerCase|toUpperCase|normalize|json|loads|str|b64decode|unquote(?:_plus)?|bytes|strip|encode|decode|path\.(?:resolve|abspath|realpath|normpath|expanduser)|Path)\s*$/;
+const PASSTHROUGH_CALL = /\b(?:JSON\.parse|Object\.fromEntries|decodeURI(?:Component)?|unescape|atob|Buffer\.from|String|toString|trim|slice|substring|substr|split|join|concat|replace|toLowerCase|toUpperCase|normalize|json|loads|str|(?:urlsafe_|standard_)?b(?:16|32|64)decode|unhexlify|fromhex|decompress|unquote(?:_plus)?|bytes|strip|encode|decode|path\.(?:resolve|abspath|realpath|normpath|expanduser)|Path)\s*$/;
 
 /**
  * True when the only place an untrusted source appears is inside the arguments
@@ -1989,10 +2021,33 @@ function splitParams(text, lang = LANGUAGES.js) {
     ? params.filter((param) => !/^\s*(?:self|cls)\s*$/.test(param))
     : params;
 
-  return positional.map((param) => {
+  const names = positional.map((param) => {
     const cleaned = param.replace(/=[\s\S]*$/, '').replace(/:[\s\S]*$/, '').trim();
     return /^[A-Za-z_$][\w$]*$/.test(cleaned) ? cleaned : '';
   });
+  // `function list({ status, column: by })` takes one object apart.
+  names.fields = new Map();
+  positional.forEach((param, index) => {
+    const inner = lang.id === 'js' ? /^\s*\{([\s\S]*?)\}/.exec(param)?.[1] : null;
+    for (const part of inner ? splitTopLevel(inner) : []) {
+      const m = /^\s*([A-Za-z_$][\w$]*)\s*(?::\s*([A-Za-z_$][\w$]*))?\s*(?:=[\s\S]*)?$/.exec(part);
+      if (m) names.fields.set(m[2] ?? m[1], { index, key: m[1] });
+    }
+  });
+  return names;
+}
+
+/** What `{ status, column: sort }` holds under `key`. For a plain name it is that name's field. */
+function fieldOf(argument, key) {
+  const literal = /^\s*\{([\s\S]*)\}\s*$/.exec(argument)?.[1];
+  if (literal === undefined) return /^\s*[\w$.]+\s*$/.test(argument) ? `${argument.trim()}.${key}` : argument;
+  let spread = null;
+  for (const part of splitTopLevel(literal)) {
+    const m = /^\s*["']?([A-Za-z_$][\w$]*)["']?\s*(?::\s*([\s\S]+))?$/.exec(part);
+    if (m?.[1] === key) return (m[2] ?? m[1]).trim();
+    spread = /^\s*\.\.\.\s*([\w$.]+)/.exec(part)?.[1] ?? spread;
+  }
+  return spread ? `${spread}.${key}` : 'undefined';
 }
 
 /** Split on commas that are not inside brackets, braces, parens, or quotes. */
@@ -2057,9 +2112,13 @@ function buildCallIndex(files, rootPath, cache) {
         // regex, and counting the definition as its own caller traces a
         // parameter to itself.
         const before = line.slice(0, match.index).trimEnd();
-        if (/\b(?:function|class|def)$/.test(before) || /(?:const|let|var)\s+[\w$.]*\s*=?\s*$/.test(before)) continue;
+        if (/\b(?:function|class|def)$/.test(before)) continue;
 
-        const args = splitTopLevel(argumentText(line, match.index + match[0].length));
+        // `list({` goes on below. A callback does too, and is not read further.
+        const start = match.index + match[0].length;
+        const whole = /^\s*(?:\{\s*(?:[\w$"'.]+\s*[:,].*)?)?$|,\s*$/.test(line.slice(start)) && !/=>|\bfunction\b/.test(line.slice(start))
+          ? [line, ...lines.slice(i + 1, i + 16)].join(' ') : line;
+        const args = splitTopLevel(argumentText(whole, start));
         if (!index.has(name)) index.set(name, []);
         index.get(name).push({ file, line: i + 1, args });
       }

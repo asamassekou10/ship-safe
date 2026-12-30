@@ -221,7 +221,9 @@ export class PhpFlowAgent extends BaseAgent {
       }
       for (const sink of SINKS) {
         if (reported.has(sink.rule)) continue;
-        if (!sink.re.test(line) || sink.safe.test(line) || origin.cleaned.has(sink.rule)) continue;
+        // Escaping stops a value from leaving its quotes. Without quotes there is nothing to leave.
+        const bare = sink.rule === 'PHP_SQL_INJECTION' && [...tainted.keys()].some((name) => new RegExp(`(?:=|<|>|\\bLIMIT|\\bOFFSET|\\bBY|\\bIN\\s*\\()\\s*\\{?\\${name}(?!\\w)`, 'i').test(line));
+        if (!sink.re.test(line) || sink.safe.test(line) || (origin.cleaned.has(sink.rule) && !bare)) continue;
         // The request value has to come after the call, not decide whether it runs.
         const rest = line.slice(line.search(sink.re));
         // For SQL that means inside the string, or joined to it. A value in

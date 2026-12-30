@@ -44,7 +44,7 @@ All agents run in parallel. Each skips projects it does not apply to.
 |------|------|---------------------|
 | **VerifierAgent** | heuristic | Pattern check around the finding. Never states more than "likely" |
 | **DeepAnalyzer** | analysis | LLM taint reading of the finding and its file, with the citation validated |
-| **DataflowInvestigator** | dataflow | Traces the value back to its origin, across one function boundary and into other files. JavaScript, TypeScript, and Python |
+| **DataflowInvestigator** | dataflow | Traces the value back to its origin, through up to three function calls and into other files. JavaScript, TypeScript, and Python |
 | **AbsenceInvestigator** | presence | Searches the project, or the handler, for the control a rule says is missing |
 | **LiteralContextInvestigator** | presence | Decides findings about a written-in value by what surrounds it — prose, a help string, or a reserved address |
 | **CapabilityGraph** | chain | Builds attack chains from configuration no single file contains |

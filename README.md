@@ -67,7 +67,7 @@ We ran it on 22 pinned apps and read the code behind every critical.
 | | Criticals | Real | Worth a look | False |
 | --- | ---: | ---: | ---: | ---: |
 | 20 maintained apps | 4 | 0 | 1 | 3 |
-| 2 apps built to be vulnerable | 28 | 14 | 10 | 4 |
+| 2 apps built to be vulnerable | 29 | 15 | 10 | 4 |
 
 Those numbers come after we tuned on these apps. On apps it had never met, the first run was wrong far more often: 1 of 22 criticals was useful in the first round, 4 of 14 in the second, 0 of 1 in the third. We fixed the causes each time. The [benchmark](benchmarks/real-apps/) has a label and a reason for every critical in the table, and what it does not show.
 
@@ -80,7 +80,7 @@ On four libraries with no known holes it reports 36 findings in total and no cri
 | [flask](https://github.com/pallets/flask) | 17 | 0 | B |
 | [chalk](https://github.com/chalk/chalk) | 4 | 0 | A |
 
-**High findings are noisier.** The 20 maintained apps get 269 of them, about 13 each. We read 40 picked by a hash, and 6 deserved a look ([list with reasons](benchmarks/real-apps/high-sample.json)). So start with the criticals. Large apps often get a D or an F. The grade counts everything we would look at, so read it as a to-do list and not as a verdict on the project.
+**High findings are noisier.** The 20 maintained apps get 298 of them, about 15 each. We read 40 picked by a hash, and 5 deserved a look ([list with reasons](benchmarks/real-apps/high-sample.json)). So start with the criticals. Large apps often get a D or an F. The grade counts everything we would look at, so read it as a to-do list and not as a verdict on the project.
 
 ### See the reasoning
 
@@ -105,7 +105,7 @@ CONFIRMED: traced end to end
 
 <sub>Output from OWASP NodeGoat. The value is read in a route file and used in a data file.</sub>
 
-It follows values through JavaScript, TypeScript and Python, across one function call and into other files, and through PHP inside one file, with the request objects of Laravel and Symfony. It reads the checks on the way, such as an allow list or a check that a path stays in one folder, also when they are in a function of the project. A value that is checked in a way it cannot judge is high and not critical, and the finding names the line of that check. "Unresolved" means unknown, not safe.
+It follows values through JavaScript, TypeScript and Python, through objects and up to three function calls, also into other files, and through PHP inside one file, with the request objects of Laravel and Symfony. It reads the checks on the way, such as an allow list or a check that a path stays in one folder, also when they are in a function of the project. A value that is checked in a way it cannot judge is high and not critical, and the finding names the line of that check. A server request that only an administrator can steer is high. "Unresolved" means unknown, not safe.
 
 ### Fix
 

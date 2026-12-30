@@ -48,6 +48,9 @@ existed are gone.
 - **PHP:** request values are followed inside a file to SQL, shell commands,
   includes, `eval`, files, web addresses, redirects and the page. Laravel and Symfony
   request objects count, and Laravel's validation rules can clear a value.
+- **Values are followed further:** through up to three calls instead of one, through
+  objects (`list({ column: sort })`), and from `const x = make(value)`, which was never
+  counted as a call. A server request that only an administrator can steer is high.
 - `httpx` and `aiohttp` clients, Django views and their address parameters, HTML
   answers in Django, FastAPI, Hono and Koa, and redirects through another name.
 - Values are followed when they are trimmed or decoded on the way, and from
@@ -68,10 +71,16 @@ existed are gone.
   that is saved and then started, and for a password-protected archive you are told
   to run. `trust` and `scan-skill` use the same
   checks and give the same severity.
+- **Scripts that something else starts are read:** by an MCP server, a dev container,
+  a git hook the repository ships, npm's install scripts, or a program that
+  `.vscode/settings.json` names. An upload of whatever a hook is told is critical.
+- `trust` finds an act together with an order to hide it from you, also in the prompt
+  of a hook. It reports Codex settings that turn off the sandbox and the questions.
 - **Keys are followed between functions, files and shell commands** in a skill, in
   Python, JavaScript, Ruby and shell. Commands that delete your own folders
   (`SKILL_DELETES_FILES`) or start again later (`SKILL_PERSISTENCE`) are reported, also
-  in the code blocks of `SKILL.md`. A clean result says what it does not prove.
+  in the code blocks of `SKILL.md`. So are words cut into pieces to pass a search, and
+  a script that turns off your agent's permission prompts (`SKILL_LOOSENS_AGENT`). A clean result says what it does not prove.
 - **More in skills:** scripts that give somebody else a shell, commands hidden in
   base64, key files named in pieces, compiled programs, notes beside `SKILL.md`, and
   text that puts keys in a pull request or gives a stranger access. Sending an API key
@@ -101,6 +110,8 @@ existed are gone.
   itself, in CI.
 
 ### Fixed
+- Honest setups are rated lower in `trust`: a task that starts a known build tool, an
+  MCP server in the repository whose script was read, `docker --version`.
 - **A `return` a few lines up made live code look unreachable,** so a real hole could
   drop to medium and pass `ci --fail-on high`. The `return` of another function, or of
   an `if` without braces, no longer counts, and a guess never lowers a finding.

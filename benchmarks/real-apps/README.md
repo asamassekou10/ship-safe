@@ -24,7 +24,7 @@ longer reported. The labels, each with a reason, are in
 | Apps | Criticals | Real | Worth a look | False |
 | --- | ---: | ---: | ---: | ---: |
 | 20 maintained apps | 4 | 0 | 1 | 3 |
-| 2 apps built to be vulnerable | 28 | 14 | 10 | 4 |
+| 2 apps built to be vulnerable | 29 | 15 | 10 | 4 |
 
 These are the numbers after we learned from every one of these apps, so they
 show the rules fit, not how they do on code they have not met.
@@ -58,11 +58,11 @@ few left on maintained apps, a percentage says little, so read the counts.
   apps say something about that, and we missed several of their holes until we
   read them: values that are trimmed or decoded on the way, `shell=True` on its
   own line, quotes inside SQL strings, and PHP altogether.
-- Much about findings below critical. The 20 maintained apps get 269 high
+- Much about findings below critical. The 20 maintained apps get 298 high
   findings, down from 1,987 before three cold reviews made us narrow the rules. We
   read 40 of them, picked by a hash of each finding so that nobody chooses
-  ([list with reasons](high-sample.json), [script](sample.mjs)): 6 deserved a look,
-  34 did not, and none was a proven hole.
+  ([list with reasons](high-sample.json), [script](sample.mjs)): 5 deserved a look,
+  35 did not, and none was a proven hole.
 - An outside opinion. The project wrote the labels itself. If you disagree with
   one, please open an issue.
 - Dependency advisories. They change daily, so this runs with `--no-deps`.

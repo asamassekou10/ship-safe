@@ -36,7 +36,7 @@ option. `basic` means Ship Safe checks it but a dedicated tool is better.
 
 - **CodeQL** does real interprocedural dataflow. If a tainted value crosses four
   function boundaries before reaching a sink, CodeQL follows it and Ship Safe
-  does not. Ship Safe follows a value across one function call and into other
+  does not. Ship Safe follows a value through up to three function calls and into other
   files in JavaScript, TypeScript and Python, and inside one file in PHP.
 - **Gitleaks** has years of tuned entropy heuristics and detector coverage for
   secrets. Ship Safe scans history too, but Gitleaks is the specialist.

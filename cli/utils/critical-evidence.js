@@ -136,6 +136,7 @@ function quotedIntoSql(finding) {
 /** Whether a finding has something behind it beyond the shape of the line. */
 export function hasCriticalEvidence(finding) {
   if (!finding.linePattern || PROVEN_BY_LINE.has(finding.rule)) return true;
+  if (finding.adminOnly) return false;
   const evidence = finding.evidence || {};
   if (evidence.verdict === 'refuted' || finding.uncheckedGuard) return false;
   const traced = (evidence.claims || []).some((c) => (
@@ -164,7 +165,7 @@ export function requireCriticalEvidence(findings) {
   const built = new Set(findings.filter((f) => /SQL/.test(f.rule) && !f.needsTrace).map((f) => `${path.resolve(f.file)}:${f.line}`));
   for (const finding of findings) {
     if (finding.needsTrace && !tracedFromRequest(finding)) {
-      if (!finding.uncheckedGuard) continue;
+      if (!finding.uncheckedGuard || finding.evidence?.claims?.some((c) => c.rationale.includes(OPERATOR_CONTROLLED))) continue;
       // The request value gets here, past a check this cannot read. A function
       // between them may well be what makes it safe, so that says less.
       finding.severity = finding.uncheckedGuard.through || finding.severity === 'medium' ? 'medium' : 'high';
@@ -181,7 +182,7 @@ export function requireCriticalEvidence(findings) {
       finding.severityNote = 'Raised to critical: a request value was traced to this line.';
     } else if (finding.severity === 'critical' && !hasCriticalEvidence(finding)) {
       finding.severity = 'high';
-      finding.severityNote = finding.uncheckedGuard
+      finding.severityNote = finding.adminOnly ? 'Lowered from critical: only an administrator of this app can call it.' : finding.uncheckedGuard
         ? `Lowered from critical. ${unread(finding.uncheckedGuard)}`
         : 'Lowered from critical: no outside input was traced to this line.';
     }
