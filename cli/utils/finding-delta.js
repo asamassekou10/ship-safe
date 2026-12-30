@@ -131,10 +131,16 @@ export function compareFindingSets(baseFindings = [], headFindings = [], options
     } else if (previous.length > 0) {
       current.forEach(item => consumedHead.add(item));
       previous.forEach(item => consumedBase.add(item));
+      // Which one is new is unclear. That some are new is not.
+      const files = new Set(previous.map(item => item.file));
+      const extra = Math.max(0, current.length - previous.length);
+      const added = [...current].sort((a, b) => files.has(a.file) - files.has(b.file)).slice(0, extra);
+      introduced.push(...added.map(finding => ({ status: 'introduced', finding, reason: 'more-than-before' })));
+      const rest = current.filter(item => !added.includes(item));
       uncertain.push({
         status: 'uncertain',
         relocationFingerprint: key,
-        current,
+        current: rest,
         previous,
         reason: 'multiple findings share the same path-independent identity',
       });

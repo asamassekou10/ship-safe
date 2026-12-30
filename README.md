@@ -129,16 +129,18 @@ jobs:
       - run: npx ship-safe ci . --sarif results.sarif
 ```
 
-`ci` fails on any critical finding. To fail only on what a pull request adds, compare it with a report from the base branch:
+`ci` fails on any critical finding and on a dependency with a critical known vulnerability. It follows values in JavaScript, TypeScript, Python and PHP. In other languages it looks for keys and a few known lines, so a project mostly in those gets "not rated" and no grade. Add `--fail-on-unchecked` if that should stop a build.
+
+To fail only on what a pull request adds, compare it with a report from the base branch:
 
 ```bash
 # on the base branch
-npx ship-safe ci . --fail-on none --no-deps --write-baseline-report /tmp/base.json
+npx ship-safe ci . --fail-on none --write-baseline-report /tmp/base.json
 # on the pull request
 npx ship-safe ci . --base-report /tmp/base.json --fail-on high
 ```
 
-The base report holds hashes, relative paths, rule names and your ignore rules, and no secrets. In a pull request only ignore rules that are already on the base branch count, so a change cannot hide its own code. `ci` also says which code files it did not check or count. There is a [GitLab version](docs/examples/gitlab-security-workflow.yml), and a GitHub Action that comments on the changed lines:
+The base report holds hashes, relative paths, rule names and your ignore rules, and no secrets. In a pull request only ignore rules, ignore comments and baselines that are already on the base branch count, so a change cannot hide its own code. `ci` also says which code files it did not check or count. There is a [GitLab version](docs/examples/gitlab-security-workflow.yml), and a GitHub Action that comments on the changed lines:
 
 ```yaml
 on: pull_request

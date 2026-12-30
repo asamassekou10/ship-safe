@@ -26,6 +26,8 @@ import { HTMLReporter } from '../agents/html-reporter.js';
 import { SBOMGenerator } from '../agents/sbom-generator.js';
 import { autoDetectProvider } from '../providers/llm-provider.js';
 import { dependencyName, runDepsAudit } from './deps.js';
+import { coverageOf, describeCoverage, gradeShown } from '../utils/coverage.js';
+import { describeLeftOut, leftOut } from '../utils/left-out.js';
 import {
   SECRET_PATTERNS,
   SECURITY_PATTERNS,
@@ -49,7 +51,7 @@ import { SecretsVerifier } from '../utils/secrets-verifier.js';
 import { applyInlineAnnotations } from './autofix.js';
 import { hasEvidence, summarizeEvidence } from '../utils/evidence.js';
 import { STDOUT_WRITE_TIMEOUT_MS, writeStdout } from '../utils/stdout.js';
-import { describeSkipReason, resetBoundaryState, skippedCoverage, summarizeSkipped } from '../utils/fs-boundary.js';
+import { decodeText, describeSkipReason, resetBoundaryState, skippedCoverage, summarizeSkipped } from '../utils/fs-boundary.js';
 import { redactLocalPaths } from '../utils/path-redaction.js';
 import { listPluginFiles } from '../utils/plugin-loader.js';
 
@@ -108,6 +110,10 @@ export async function auditCommand(targetPath = '.', options = {}) {
 
   if (!fs.existsSync(absolutePath)) {
     console.error(chalk.red(`  Path does not exist: ${absolutePath}`));
+    process.exit(1);
+  }
+  if (!fs.statSync(absolutePath).isDirectory()) {
+    console.error(chalk.red(`  ${absolutePath} is a file. Give the project folder. Nothing was checked.`));
     process.exit(1);
   }
 
@@ -183,7 +189,7 @@ export async function auditCommand(targetPath = '.', options = {}) {
 
     if (secretSpinner) secretSpinner.succeed(
       secretFindings.length === 0
-        ? chalk.green(`[Phase 1/4] Secrets: clean${cacheNote}`)
+        ? chalk.green(`[Phase 1/4] Secrets: none found${cacheNote}`)
         : chalk.red(`[Phase 1/4] Secrets: ${secretFindings.length} found${cacheNote}`)
     );
   } catch (err) {
@@ -241,7 +247,7 @@ export async function auditCommand(targetPath = '.', options = {}) {
     const agentCount = agentResults.filter(a => a.success).length;
     if (agentSpinner) agentSpinner.succeed(
       totalAgentFindings === 0
-        ? chalk.green(`[Phase 2/4] ${agentCount} agents: clean`)
+        ? chalk.green(`[Phase 2/4] ${agentCount} agents: nothing found`)
         : chalk.yellow(`[Phase 2/4] ${agentCount} agents: ${totalAgentFindings} finding(s)`)
     );
   } catch (err) {
@@ -251,19 +257,12 @@ export async function auditCommand(targetPath = '.', options = {}) {
 
   // ── Phase 3: Dependency Audit ─────────────────────────────────────────────
   let depVulns = [];
+  let depResult = null;
   if (options.deps !== false) {
     const depSpinner = machineOutput ? null : ora({ text: chalk.white('[Phase 3/4] Auditing dependencies...'), color: 'cyan' }).start();
-    try {
-      const depResult = await runDepsAudit(absolutePath);
-      depVulns = depResult.vulns || [];
-      if (depSpinner) depSpinner.succeed(
-        depVulns.length === 0
-          ? chalk.green('[Phase 3/4] Dependencies: clean')
-          : chalk.red(`[Phase 3/4] Dependencies: ${depVulns.length} CVE(s)`)
-      );
-    } catch {
-      if (depSpinner) depSpinner.succeed(chalk.gray('[Phase 3/4] Dependencies: skipped (no manifest)'));
-    }
+    depResult = await runDepsAudit(absolutePath);
+    depVulns = depResult.vulns;
+    if (depSpinner) depSpinner.stopAndPersist({ symbol: ' ', text: `[Phase 3/4] Dependencies: ${depsStatus(depResult)}` });
   } else if (!machineOutput) {
     console.log(chalk.gray('  [Phase 3/4] Dependencies: skipped (--no-deps)'));
   }
@@ -277,7 +276,7 @@ export async function auditCommand(targetPath = '.', options = {}) {
       legalFindings = await legalAgent.analyze({ rootPath: absolutePath, files: allFiles });
       if (legalSpinner) legalSpinner.succeed(
         legalFindings.length === 0
-          ? chalk.green('[Phase 3b] Legal: clean')
+          ? chalk.green('[Phase 3b] Legal: nothing found')
           : chalk.yellow(`[Phase 3b] Legal: ${legalFindings.length} finding(s)`)
       );
     } catch {
@@ -330,6 +329,10 @@ export async function auditCommand(targetPath = '.', options = {}) {
   // Round score to 1 decimal place to avoid floating-point noise (e.g., 63.300000000000004)
   scoreResult.score = Math.round(scoreResult.score * 10) / 10;
   scoringEngine.saveToHistory(absolutePath, scoreResult, suppressions);
+  const left = leftOut(absolutePath, allFiles, { includeTests: options.includeTests });
+  const coverage = coverageOf(absolutePath, allFiles, { includeTests: options.includeTests, deps: depResult, left });
+  scoreResult.rated = gradeShown(coverage, scoreResult.score);
+  options = { ...options, coverage, depResult, coverageNotes: [...describeCoverage(coverage), ...describeLeftOut(left)] };
 
   // ── Scan Playbook — update with latest recon + scored findings ──────────
   try {
@@ -344,7 +347,7 @@ export async function auditCommand(targetPath = '.', options = {}) {
 
   const gradeColor = scoreResult.score >= 75 ? chalk.green.bold : scoreResult.score >= 60 ? chalk.yellow.bold : chalk.red.bold;
   if (scoreSpinner) scoreSpinner.succeed(
-    chalk.white('[Phase 4/4] Score: ') + gradeColor(`${scoreResult.score}/100 ${scoreResult.grade.letter}`)
+    chalk.white('[Phase 4/4] Score: ') + (scoreResult.rated ? gradeColor(`${scoreResult.score}/100 ${scoreResult.grade.letter}`) : chalk.yellow('not rated'))
   );
 
   // ── AI Classification (optional, with LLM cache) ───────────────────────
@@ -464,10 +467,14 @@ export async function auditCommand(targetPath = '.', options = {}) {
   // stay on the terminal and out of every serialized format.
   const emittedFindings = projectFindings(filteredFindings);
 
+  // Reports that people read get no letter for code that was hardly looked at.
+  const shownScore = scoreResult.rated ? scoreResult
+    : { ...scoreResult, grade: { letter: '–', label: `Not rated. ${options.coverageNotes[0] ?? 'Too little of this code was checked.'}`, color: 'gray' } };
+
   if (options.csv) {
     outputCSV(emittedFindings, depVulns, scoreResult, absolutePath);
   } else if (options.md) {
-    outputMarkdown(scoreResult, emittedFindings, depVulns, remediationPlan, absolutePath);
+    outputMarkdown(shownScore, emittedFindings, depVulns, remediationPlan, absolutePath);
   } else if (options.json) {
     await outputJSON(scoreResult, emittedFindings, depVulns, recon, agentResults, remediationPlan, suppressions, options.compare ? scoringEngine.loadHistory(absolutePath) : null, absolutePath, options);
   } else if (options.sarif) {
@@ -480,7 +487,7 @@ export async function auditCommand(targetPath = '.', options = {}) {
   if (!options.json && !options.sarif && !options.csv && !options.md) {
     const htmlPath = typeof options.html === 'string' ? options.html : 'ship-safe-report.html';
     const reporter = new HTMLReporter();
-    reporter.generateFullReport(scoreResult, filteredFindings, depVulns, recon, remediationPlan, absolutePath, htmlPath);
+    reporter.generateFullReport(shownScore, filteredFindings, depVulns, recon, remediationPlan, absolutePath, htmlPath);
     console.log();
     console.log(chalk.cyan(`  Full report: ${chalk.white.bold(htmlPath)}`));
     console.log(chalk.gray(`  Dashboard:   `) + chalk.cyan('https://shipsafe.sh/app'));
@@ -761,12 +768,15 @@ function printReport(scoreResult, findings, depVulns, recon, plan, rootPath, fil
   console.log(chalk.cyan('  ' + '═'.repeat(56)));
   console.log(
     chalk.white.bold('  Security Score: ') +
-    scoreColor(`${scoreResult.score}/100 `) +
-    gradeColor(scoreResult.grade.letter) +
-    chalk.gray(` — ${scoreResult.grade.label}`)
+    (scoreResult.rated === false
+      ? chalk.yellow.bold('not rated') + chalk.gray(' — too little of this code was checked')
+      : scoreColor(`${scoreResult.score}/100 `) + gradeColor(scoreResult.grade.letter) + chalk.gray(` — ${scoreResult.grade.label}`))
   );
   console.log(chalk.cyan('  ' + '═'.repeat(56)));
   console.log();
+
+  for (const note of options.coverageNotes ?? []) console.log(chalk.yellow(`  ${note}`));
+  if (options.coverageNotes?.length) console.log();
 
   // ── Skipped coverage ────────────────────────────────────────────────────
   const coverage = skippedCoverage(rootPath);
@@ -785,9 +795,11 @@ function printReport(scoreResult, findings, depVulns, recon, plan, rootPath, fil
 
   for (const [key, cat] of Object.entries(scoreResult.categories)) {
     const count = Object.values(cat.counts).reduce((a, b) => a + b, 0);
-    const skipped = count === 0 && options.deps === false && /depend/i.test(cat.label ?? '');
+    const isDeps = /depend/i.test(cat.label ?? '');
+    // A row about code says nothing when hardly any code was read.
+    const skipped = count === 0 && (isDeps ? !options.depResult?.checked.length : key !== 'secrets' && options.coverage?.rated === false);
     const icon = skipped ? chalk.gray('–') : count === 0 ? chalk.green('✔') : chalk.red('✘');
-    const status = skipped ? chalk.gray('not checked') : count === 0 ? chalk.green('clean') : chalk.red(`${count} issue(s)`);
+    const status = skipped ? chalk.gray('not checked') : count === 0 ? chalk.green('none found') : chalk.red(`${count} issue(s)`);
     const deduction = cat.deduction > 0 ? chalk.red(`-${Math.round(cat.deduction * 10) / 10} pts`) : chalk.gray('+0');
     console.log(`  ${icon}  ${chalk.white(cat.label.padEnd(22))} ${status.padEnd(25)} ${deduction}`);
   }
@@ -795,12 +807,12 @@ function printReport(scoreResult, findings, depVulns, recon, plan, rootPath, fil
   // Deps row — only print if not already included in scoreResult.categories
   const hasDepsCategory = Object.values(scoreResult.categories).some(c => c.label?.toLowerCase().includes('depend'));
   if (!hasDepsCategory) {
-    const depIcon = depVulns.length === 0 ? chalk.green('✔') : chalk.red('✘');
-    const depStatus = depVulns.length === 0 ? chalk.green('clean') : chalk.red(`${depVulns.length} CVE(s)`);
+    const depIcon = depVulns.length ? chalk.red('✘') : options.depResult?.checked.length ? chalk.green('✔') : chalk.gray('–');
+    const depStatus = depsStatus(options.depResult);
     console.log(`  ${depIcon}  ${chalk.white('Dependencies'.padEnd(22))} ${depStatus}`);
   }
 
-  console.log(chalk.gray(`\n  Files scanned: ${filesScanned} | Findings: ${findings.length} | CVEs: ${depVulns.length}`));
+  console.log(chalk.gray(`\n  Files scanned: ${filesScanned} | Findings: ${findings.length} | CVEs: ${options.depResult?.checked.length || depVulns.length ? depVulns.length : 'not checked'}`));
 
   // ── Remediation Plan ──────────────────────────────────────────────────────
   if (plan.length > 0) {
@@ -851,7 +863,7 @@ function printReport(scoreResult, findings, depVulns, recon, plan, rootPath, fil
     }
   } else {
     console.log();
-    console.log(chalk.green.bold('  All clear — safe to ship!'));
+    console.log((options.coverage?.rated === false ? chalk.yellow : chalk.green)(`  No findings${options.coverageNotes?.length ? ' in what was checked' : ''}. That does not prove it is safe.`));
   }
 
   // ── Attack Surface ────────────────────────────────────────────────────────
@@ -880,8 +892,10 @@ async function outputJSON(scoreResult, findings, depVulns, recon, agentResults, 
     scoreVersion: scoreResult.scoreVersion,
     score: scoreResult.score,
     postureScore: scoreResult.postureScore,
-    grade: scoreResult.grade.letter,
-    gradeLabel: scoreResult.grade.label,
+    // null when too little of the code was checked for a good grade.
+    grade: scoreResult.rated === false ? null : scoreResult.grade.letter,
+    gradeLabel: scoreResult.rated === false ? 'Not rated' : scoreResult.grade.label,
+    ...(options.coverage ? { coverage: options.coverage } : {}),
     totalFindings: findings.length,
     postureFindings: scoreResult.postureFindings,
     excludedFromPosture: scoreResult.excludedFromPosture,
@@ -1114,7 +1128,7 @@ async function findFiles(rootPath, { includeTests = false } = {}) {
 function scanFileForSecrets(filePath) {
   const findings = [];
   try {
-    const content = fs.readFileSync(filePath, 'utf-8');
+    const content = decodeText(fs.readFileSync(filePath));
     const lines = content.split('\n');
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
       const line = lines[lineNum];
@@ -1146,6 +1160,13 @@ function scanFileForSecrets(filePath) {
     seen.add(key);
     return true;
   });
+}
+
+/** One phrase for a dependency check, or for one that did not happen. */
+function depsStatus(result) {
+  if (result?.vulns.length) return chalk.red(`${result.vulns.length} CVE(s)`);
+  if (result?.checked.length) return chalk.green(`none known in ${result.checked.join(', ')}`);
+  return chalk.gray(result?.notChecked.length ? 'not checked' : result ? 'no manifest found' : 'not checked (--no-deps)');
 }
 
 function deduplicateFindings(findings) {

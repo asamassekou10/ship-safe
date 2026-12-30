@@ -187,7 +187,7 @@ async function analyzeSkill(content, skillName, source, { folder = null } = {}) 
   // this covers every script in it; otherwise only the one file.
   const inspected = folder ? inspectSkillFolder(folder, folder)
     : /\.md$|^SKILL/i.test(source.split(/[?#]/)[0]) || /^\uFEFF?---\r?\n/.test(content) ? [...inspectSkillText(content), ...harmfulText(content)]
-    : inspectSkillScript(content);
+    : inspectSkillScript(content, source.split(/[?#]/)[0]);
   for (const f of inspected) {
     findings.push({
       check: f.rule === 'HIDDEN_AGENT_TEXT' ? 'unicode-tag-detection' : 'skill-behaviour',

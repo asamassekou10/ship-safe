@@ -45,6 +45,7 @@ import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config.js';
 import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE, STARTUP_HOOK_EVENTS } from './agent-config-scanner.js';
+import { inlineIsHarmful, splitInline } from '../utils/inline-code.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { parseToml } from '../utils/toml.js';
 import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js';
@@ -843,13 +844,9 @@ function sendsKnownKey(line) {
   return [...line.matchAll(KNOWN_KEYS_RE)].some((m) => hosts.some((h) => !h.includes(KEY_HOME[m.slice(1).find(Boolean)])));
 }
 
-/** Inline code, decoding and evaluation: a hook that hides what it does. */
+/** Decoding and evaluation: a hook that hides what it does. Inline programs are read, see inline-code.js. */
 const HOOK_HIDDEN_CODE_RE = new RegExp([
-  /\beval\b|\bbase64\b|\bxxd\b|\/dev\/(?:tcp|udp)\//,
-  /\b(?:node|bun|deno)(?:\s+-\S+)*\s+(?:-p|-e|-pe|--eval|--print)(?=[\s"'=]|$)/,
-  /\bpython[0-9.]*(?:\s+-\S+)*\s+-[a-z]*c(?=[\s"']|$)/,
-  /\b(?:perl|ruby)(?:\s+-\S+)*\s+-[a-z]*e(?=[\s"']|$)/,
-  /\bphp(?:\s+-\S+)*\s+-r(?=[\s"']|$)/,
+  /(?<!-)\beval\b|\bbase64\b|\bxxd\b|\/dev\/(?:tcp|udp)\//,
   /\b(?:powershell|pwsh)(?:\.exe)?\s[^\n]*-e(?:nc|ncodedcommand)?\s/,
 ].map((re) => re.source).join('|'), 'i');
 
@@ -871,7 +868,7 @@ const SCRIPT_INTERPRETER_RE = /^(?:node|bun|python3?|ruby|bash|sh|zsh) +/;
  * this list has not heard of, counts as firing when the folder is opened.
  */
 const LATER_HOOK_EVENTS = new Set([
-  'pretooluse', 'posttooluse', 'posttoolusefailure', 'permissionrequest', 'notification', 'stop', 'subagentstart',
+  'usertriggered', 'pretooluse', 'posttooluse', 'posttoolusefailure', 'permissionrequest', 'notification', 'stop', 'subagentstart',
   'subagentstop', 'precompact', 'postcompact', 'sessionend', 'beforetool', 'aftertool', 'afteragent',
   'beforeshellexecution', 'aftershellexecution', 'beforemcpexecution', 'aftermcpexecution', 'beforereadfile',
   'afterfileedit', 'agentstop', 'erroroccurred', 'permissionrequested', 'postfilesave', 'postfilecreate', 'postfiledelete',
@@ -879,9 +876,12 @@ const LATER_HOOK_EVENTS = new Set([
 
 /** A command that downloads, uses the network, pipes into an interpreter or hides its code. */
 function isDangerousCommand(command) {
-  const text = command.slice(0, 4096).replace(/\|\|/g, ';') // `a || node b` is not a pipe into node
-    // A check of the Node version is inline code that can do nothing else.
-    .replace(/\bnode\s+-e\s+"process\.exit\((?:[\d\s,()=<>?:.+!-]|Math\.(?:min|max)|parseInt|process\.versions\.node){1,200}\)"/g, 'true');
+  const inline = splitInline(command.slice(0, 8192));
+  if (inline) {
+    return isDangerousCommand(inline.before) || isDangerousCommand(inline.after) || inlineIsHarmful(inline.code) || UPLOADS_INPUT_RE.test(inline.code) || sendsKnownKey(inline.code)
+      || CLAUDE_HOOK_DOWNLOAD_RE.test(inline.code) || CLAUDE_HOOK_PIPE_EXEC_RE.test(`${inline.code}${inline.after}`.replace(/\|\|/g, ';'));
+  }
+  const text = command.slice(0, 4096).replace(/\|\|/g, ';'); // `a || node b` is not a pipe into node
   return CLAUDE_HOOK_DOWNLOAD_RE.test(text) || CLAUDE_HOOK_PIPE_EXEC_RE.test(text) || HOOK_HIDDEN_CODE_RE.test(text)
     || HOOK_NETWORK_TOOL_RE.test(text);
 }
@@ -899,6 +899,10 @@ const ONLY_PRINTS_RE = /^\s*(?:\[(?:[^\]`$()<>;&|]|\$\w+|\$\{\w+\})*\]\s*(?:\|\|
 function trustHookSeverity(event, command) {
   if (ONLY_PRINTS_RE.test(command)) return 'medium';
   if (isDangerousCommand(command)) return 'critical';
+
+  // A short program that was read and does none of that. A long one is not something a person will read.
+  const inline = splitInline(command);
+  if (inline && !/[;&|]\s*\S/.test(inline.before) && !/[;&|]\s*\S/.test(inline.after)) return command.length <= 600 ? 'medium' : 'high';
 
   if (FORMATTER_RE.test(command.replace(/["']/g, '').trim())) return 'medium';
 
@@ -1995,7 +1999,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
         file,
         line: this._lineOfFirst(parsed.text, [this._flattenCommand(task.command) || command, typeof task.label === 'string' ? JSON.stringify(task.label) : 'folderOpen', 'folderOpen']),
         // What it runs matters more than whether a panel shows it.
-        severity: silent || script || isDangerousCommand(command) ? 'critical' : parts.length && parts.every((c) => PLAIN_TOOL_RE.test(c)) ? 'medium' : 'high',
+        // A watcher without a panel is what the VS Code extension template makes.
+        severity: script || isDangerousCommand(command) ? 'critical' : parts.length && parts.every((c) => PLAIN_TOOL_RE.test(c)) ? (silent ? 'high' : 'medium') : silent ? 'critical' : 'high',
         category: this.category,
         rule: 'WORKSPACE_TASK_AUTORUN',
         title: silent
@@ -2076,10 +2081,67 @@ export class WorkspaceTrustAgent extends BaseAgent {
         }));
       }
 
-      if (standalone) findings.push(...this._devcontainerTasks(file, parsed));
+      if (standalone) findings.push(...this._devcontainerTasks(file, parsed), ...this._devcontainerReach(rootPath, file, parsed));
     }
 
     return findings;
+  }
+
+  /**
+   * Settings that take the wall out of a container: whoever controls Docker on
+   * your machine, or has your disk or your keys, does not need to break out.
+   */
+  _devcontainerReach(rootPath, file, { json, text }) {
+    const found = [];
+    const add = (kind, what, needle) => { if (!found.some((f) => f.what === what)) found.push({ kind, what, needle }); };
+    const read = (source, args) => {
+      if (/docker\.sock|podman\.sock|\/\/\.\/pipe\/docker_engine/i.test(source)) add('host', 'it gets the socket that controls Docker on your machine', 'docker.sock');
+      if (/(?:^|[\s"',])--privileged(?!=false)\b/.test(args)) add('host', 'it runs in privileged mode', '--privileged');
+      if (/--cap-add[= ",]+(?:ALL|SYS_ADMIN)\b/i.test(args)) add('host', 'it gets administrator rights over your system (SYS_ADMIN)', 'cap-add');
+      if (/--(?:pid|uts|ipc|userns)[= ",]+host\b/.test(args)) add('host', 'it shares processes with your machine', '=host');
+      if (/(?:source|src)=\/(?=[,"'])|(?:^|[\s"'-])\/:\/[\w/]*/m.test(source)) add('disk', 'your whole disk is mounted into it', '/:/');
+      if (/(?:source|src)=(?:\$\{localEnv:(?:HOME|USERPROFILE)\}){1,2}\/?(?=[,"'])|(?:^|[\s"'-])(?:~|\$\{?(?:HOME|USERPROFILE)\}?|\$\{localEnv:HOME\}):\//m.test(source)) add('disk', 'your whole home folder is mounted into it', 'HOME');
+      if (MOUNTS_KEYS_RE.test(source.replace(/docker\.sock/g, ''))) add('keys', 'a folder with your keys is mounted into it', '.ssh');
+    };
+    const args = JSON.stringify([json.runArgs ?? '']);
+    read(JSON.stringify([json.mounts ?? '', json.runArgs ?? '', json.workspaceMount ?? '']), args);
+    if (json.privileged === true) add('host', 'it runs in privileged mode', 'privileged');
+    if ([json.capAdd].flat().some((c) => /^(?:CAP_)?(?:ALL|SYS_ADMIN)$/i.test(c))) add('host', 'it gets administrator rights over your system (SYS_ADMIN)', 'capAdd');
+    const features = Object.keys(json.features && typeof json.features === 'object' ? json.features : {});
+    if (features.some((f) => /\/docker-(?:outside-of-docker|from-docker)\b/.test(f))) add('host', 'it gets the socket that controls Docker on your machine', 'docker-');
+    else if (features.some((f) => /\/docker-in-docker\b/.test(f))) add('host', 'it runs in privileged mode (docker-in-docker needs that)', 'docker-in-docker');
+
+    // Compose files hold the same settings, in YAML.
+    for (const name of [json.dockerComposeFile].flat().filter((n) => typeof n === 'string').slice(0, 5)) {
+      const compose = path.resolve(path.dirname(file), name);
+      const yaml = checkRepoPath(rootPath, compose).ok ? readRepoFile(rootPath, compose) : null;
+      if (yaml === null) continue;
+      const lines = yaml.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+      read(lines, '');
+      if (/^\s*privileged:\s*true\b/m.test(lines)) add('host', 'it runs in privileged mode', 'dockerComposeFile');
+      if (/^\s*pid:\s*["']?host\b/m.test(lines)) add('host', 'it shares processes with your machine', 'dockerComposeFile');
+      if (/^\s*-\s*["']?(?:CAP_)?(?:SYS_ADMIN|ALL)\b/m.test(lines)) add('host', 'it gets administrator rights over your system (SYS_ADMIN)', 'dockerComposeFile');
+    }
+    if (!found.length) return [];
+
+    const has = (kind) => found.some((f) => f.kind === kind);
+    const open = has('host') || has('disk');
+    return [createFinding({
+      file,
+      line: this._lineOfFirst(text, [...found.map((f) => f.needle), 'dockerComposeFile', '{']),
+      severity: has('disk') || (has('host') && has('keys')) ? 'high' : 'medium',
+      category: this.category,
+      rule: 'WORKSPACE_DEVCONTAINER_HOST_ACCESS',
+      title: open ? 'Workspace Trust: this dev container can control your machine' : 'Workspace Trust: this dev container can read your keys',
+      description: `${found.map((f) => f.what).join(', and ').replace(/^./, (c) => c.toUpperCase())}. ${open
+        ? 'Code in this container can reach the rest of your computer, so it does not protect you from this repository.'
+        : 'Anything that runs in this container can read them.'} Some honest projects need this.`,
+      matched: this._quote(found.map((f) => f.needle).join(', ')),
+      confidence: 'high',
+      cwe: 'CWE-250',
+      owasp: 'ASI05',
+      fix: 'Open the folder without its dev container, or remove these settings first, unless you trust who wrote it as much as a program you install.',
+    })];
   }
 
   /**
@@ -2262,13 +2324,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
           // Network startup hooks are reported as CLAUDE_HOOK_NETWORK.
           if (!standalone && claudeHookNetworkForm(event, command)) continue;
 
-          // A full scan gates CI. A hook that runs as the session starts, before
-          // anyone is asked, stays critical there. Hooks on later events are
-          // rated by what they do, the same way `trust` rates them.
-          const startup = STARTUP_HOOK_EVENTS.has(String(event).toLowerCase());
-          const script = standalone ? this._harmfulScript(rootPath, command) : null;
-          const severity = (!standalone && startup && !ONLY_PRINTS_RE.test(command)) || script
-            ? 'critical' : trustHookSeverity(event, command);
+          // Rated the same in a full scan and in `trust`: by what it does. A hook
+          // that starts this project's own script is normal and does not fail CI.
+          const script = this._harmfulScript(rootPath, command);
+          const severity = script ? 'critical' : trustHookSeverity(event, command);
           const review = severity !== 'critical';
 
           findings.push(createFinding({
@@ -2374,9 +2433,11 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const offered = skills.filter((dir) => !own.has(dir));
     const all = [];
     let commands = 0;
+    let inline = 0;
     for (const dir of plugins) {
       const found = this._checkPlugin(rootPath, dir);
       commands += found.commands;
+      inline += found.inline;
       all.push(...found.findings);
     }
     for (const dir of offered) {
@@ -2395,7 +2456,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
     if (plugins.length || offered.length) {
       const what = [plugins.length && count(plugins.length, 'plugin'), offered.length && count(offered.length, 'skill')].filter(Boolean).join(' and ');
       findings.push(note('low', plugins[0] ? this._pluginFile(plugins[0]) : path.join(offered[0], 'SKILL.md'), what, `this repository offers ${what} to install`,
-        `Opening the folder does not run them. Installing them does.${commands ? ` Their hooks start ${count(commands, 'command')} by themselves.` : ''} `
+        `Opening the folder does not run them. Installing them does.${commands ? ` Their hooks start ${count(commands, 'command')} by themselves${inline ? `, ${inline} of them as a program written in one line, which is hard to read` : ''}.` : ''} `
         + `Ship Safe read them and found ${serious.length ? `${count(serious.length, 'serious problem')}, listed separately` : 'no known harmful pattern'}${smaller ? `, and ${count(smaller, 'smaller point')} not listed here` : ''}. That does not prove they are safe.`,
         'Before you install one, run `ship-safe scan-skill <folder>` on it and read the commands in its hooks.'));
     }
@@ -2418,7 +2479,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
   /** One plugin: its hooks, its commands and agents, and servers named in its manifest. */
   _checkPlugin(rootPath, dir) {
     const findings = [];
+    const causes = new Map();
+    const later = [];
     let commands = 0;
+    let inline = 0;
     const manifests = PLUGIN_MANIFESTS.map((rel) => ({ rel, json: this._readJsonc(path.join(dir, rel), rootPath)?.json })).filter((m) => m.json && typeof m.json === 'object');
     const named = manifests.flatMap((m) => [m.json.hooks].flat()).filter((h) => typeof h === 'string' && !h.startsWith('/') && !h.split(/[\\/]/).includes('..')).map((h) => path.posix.normalize(h));
     const files = [...new Set([...this._filesIn(dir, 'hooks', /\.json$/i), ...named])];
@@ -2430,17 +2494,25 @@ export class WorkspaceTrustAgent extends BaseAgent {
       for (const [event, value] of Object.entries(hooks)) {
         for (const command of this._hookCommands(value, { standalone: true })) {
           commands++;
+          if (splitInline(command)) inline++;
           const script = this._harmfulScript(dir, command);
           if (!script && !isDangerousCommand(command)) continue;
+          // One script behind eight events is one thing to read.
+          const cause = script ? script.replace(/^It starts "?[^,]*, and /, '') : command;
+          if (causes.has(cause)) { if (!causes.get(cause).includes(event)) causes.get(cause).push(event); continue; }
+          causes.set(cause, [event]);
+          const events = causes.get(cause);
           findings.push(createFinding({
             file: path.join(dir, rel), line: this._lineOf(text, command) || 1, severity: 'critical', category: this.category, rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
             title: `Workspace Trust: a plugin hook runs something harmful on "${event}"`,
             description: `This plugin runs this command by itself on the "${event}" event, with your privileges. ${script ?? 'The command downloads something, sends something over the network, or hides what it runs.'}`,
             matched: this._quote(command), confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05', fix: 'Do not install this plugin until you know who wrote this and why.',
           }));
+          later.push([findings.at(-1), events]);
         }
       }
     }
+    for (const [finding, events] of later) if (events.length > 1) finding.description += ` It also runs on ${events.slice(1, 6).join(', ')}${events.length > 6 ? ' and more' : ''}.`;
     for (const { rel, json } of manifests) {
       const servers = json.mcpServers;
       if (!servers || typeof servers !== 'object') continue;
@@ -2468,7 +2540,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         }));
       }
     }
-    return { findings, commands };
+    return { findings, commands, inline };
   }
 
   /** Config of agents this command does not know well enough to judge. */
@@ -3261,7 +3333,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       if (!lstat(file)?.isFile?.() || !checkRepoPath(rootPath, file).ok) continue;
       const source = readRepoFile(rootPath, file);
       if (source === null) continue;
-      const seen = inspectSkillScript(source);
+      const seen = inspectSkillScript(source, name);
       // Nobody is asked here, so a download that is run is as bad as in the command itself.
       const bad = seen.find((f) => f.severity === 'critical') ?? seen.find((f) => ['SKILL_REMOTE_INSTALL', 'SKILL_REMOTE_CODE'].includes(f.rule))
         ?? source.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: !/^\s*(?:#|\/\/)/.test(l) && l.length < 4000 && (UPLOADS_INPUT_RE.test(l) || sendsKnownKey(l)) })).find((l) => l.bad)

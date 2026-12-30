@@ -39,8 +39,18 @@ existed are gone.
   adds to `.ship-safeignore`, `.gitignore` or the policy file are not used and are
   named. Make a new base report with this version, because an old one does not hold
   the rules.
-- An agent hook in `audit` and `ci` is rated by what it does, as in `trust`. One
-  that runs as the session starts is still critical.
+- **`ci` no longer says PASS for what it did not check.** An empty folder or a single
+  file is an error. A project mostly in a language we barely read gets "not rated"
+  in place of a grade (`"grade": null` in JSON), and the last line says how much was
+  checked. `--fail-on-unchecked` makes that a failure.
+- **A critical CVE in a dependency now fails `ci`,** with the package and the version
+  that fixes it. With `--base-report` only new ones count. A package file we cannot
+  audit is "not checked", with the reason. It used to count as no vulnerabilities.
+- **With `--base-report`, ignore comments and a baseline file that the pull request adds
+  are not used,** and a second copy of a known problem is a new one.
+- An agent hook in `audit` and `ci` is rated by what it does, as in `trust`. Starting
+  the project's own script is high, also at session start. It is critical when the
+  command or the script it starts is harmful.
 - Secrets in tests are medium at most, and in documentation high at most. Every
   command now gives the same key the same severity. A key in an `.env` file is low only
   when git really leaves that file out. `audit` used to look for a line in `.gitignore`,
@@ -52,6 +62,9 @@ existed are gone.
 - `rk_live_` Stripe keys are critical. `NODE_TLS_REJECT_UNAUTHORIZED=0` still is.
 
 ### Added
+- **`trust` names a dev container that can control your machine:** privileged mode, the
+  Docker socket, your whole disk or home folder, or a folder with your keys, also in
+  the compose file it uses (`WORKSPACE_DEVCONTAINER_HOST_ACCESS`).
 - **`trust` reads the plugins and skills a repository offers to install,** with their
   hooks, commands and servers. Before, it gave such a repository a green tick without
   a word about them. It also reads the file an `.envrc` loads.
@@ -133,6 +146,19 @@ existed are gone.
   itself, in CI.
 
 ### Fixed
+- **Inline code was called hidden code.** `node -e "..."` in a hook is read now. It is
+  critical when it uses the network, decodes something, or runs what it was given.
+- Attacks written in a skill's own tests are one medium finding, unless the skill starts
+  that file. `host(env)` in a program is no longer read as a shell command.
+- Documentation about prompt injection was critical as poisoned agent memory. Only a
+  file that an agent loads by itself can be.
+- A list of fixed servers, a path that refuses `..`, the temporary name PHP gives an
+  upload, `999-99-9999`, a comment that names `pull_request_target`, and a call to
+  another function of the same name were critical. A check for `..` no longer counts
+  as a check on a shell command.
+- An AI action that is not pinned is high. `wait-action` is no longer an AI action.
+- Files saved as UTF-16 were skipped, and live routes in a folder named `docs` or `test`
+  were treated as documentation or tests.
 - **Text about an attack was called the attack:** a hook that blocks `rm -rf /`, a
   README that says a command is blocked, a printed install tip, and a script that a
   help text names. A security handbook now gets one medium per file. An order in plain

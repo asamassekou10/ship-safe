@@ -244,7 +244,7 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Resend API Key',
-    pattern: /re_[a-zA-Z0-9]{32,}/g,
+    pattern: /(?<![a-zA-Z0-9_])re_[a-zA-Z0-9]{32,}/g,
     severity: 'high',
     description: 'Resend API keys can send emails from your account and access logs.'
   },
@@ -1224,6 +1224,8 @@ export const TEST_FILE_PATTERNS = [
   /\.spec\.[jt]sx?$/,
   /\.test\.py$/,
   /test_[^/]+\.py$/,
+  /_test\.(?:go|rb|dart|exs)$/,
+  /_spec\.rb$/,
   /__tests__[/\\]/,
   /[/\\]tests?[/\\]/,
   /[/\\]test[/\\]/,
@@ -1254,7 +1256,23 @@ export const TEST_FILE_PATTERNS = [
  * and 2 in `lib/`. A test app that skips security headers is not a defect.
  */
 export function isTestFile(filePath, rootPath = null) {
+  const served = servedFrom(scanRelative(filePath, rootPath));
+  if (served !== null) return TEST_FILE_PATTERNS.some((pattern) => pattern.test(served));
   return TEST_FILE_PATTERNS.some((pattern) => pattern.test(scanRelative(filePath, rootPath)));
+}
+
+/**
+ * A framework serves these files by where they are, so `app/api/docs/route.js`
+ * is a live page about documents and not documentation. What counts is the part
+ * above the folder the framework reads: `examples/shop/app/page.js` stays an example.
+ *
+ * @returns {string|null} that part with the file name, or null for any other file
+ */
+const SERVED_RE = /^(.*[/\\]|)(?:app[/\\](?:[^/\\]+[/\\])*(?:route|page|layout|actions?)\.[cm]?[jt]sx?|pages[/\\]api[/\\].+\.[cm]?[jt]sx?|app[/\\](?:http|controllers|viewmodels|models|services|jobs|views|livewire)[/\\].+\.(?:php|rb|erb))$/i;
+
+export function servedFrom(relative) {
+  const match = SERVED_RE.exec(relative);
+  return match && `${match[1]}${relative.split(/[/\\]/).pop()}`;
 }
 
 /**
@@ -1297,5 +1315,7 @@ export const EXAMPLE_FILE_PATTERNS = [
 ];
 
 export function isExampleFile(filePath, rootPath = null) {
+  const served = servedFrom(scanRelative(filePath, rootPath));
+  if (served !== null) return EXAMPLE_FILE_PATTERNS.some((pattern) => pattern.test(served));
   return EXAMPLE_FILE_PATTERNS.some((pattern) => pattern.test(scanRelative(filePath, rootPath)));
 }

@@ -432,12 +432,25 @@ export function readRegularFile(filePath, {
       off += n;
     }
     const data = off === st.size ? buf : buf.subarray(0, off);
-    return { content: encoding ? data.toString(encoding) : data };
+    return { content: encoding === 'utf8' ? decodeText(data) : encoding ? data.toString(encoding) : data };
   } catch {
     return { error: 'unreadable' };
   } finally {
     try { fs.closeSync(fd); } catch { /* already closed */ }
   }
+}
+
+/** Text from bytes. Editors on Windows save UTF-16, and rules would see none of it. */
+export function decodeText(data) {
+  if (data.length > 1 && data[0] === 0xff && data[1] === 0xfe) return data.subarray(2).toString('utf16le');
+  if (data.length > 1 && data[0] === 0xfe && data[1] === 0xff) return Buffer.from(data.subarray(2, data.length - (data.length % 2))).swap16().toString('utf16le');
+  return data.toString('utf8');
+}
+
+/** Whether the first bytes of a file are not text. */
+export function isBinaryStart(start) {
+  const marked = start.length > 1 && ((start[0] === 0xff && start[1] === 0xfe) || (start[0] === 0xfe && start[1] === 0xff));
+  return !marked && start.includes(0);
 }
 
 /**

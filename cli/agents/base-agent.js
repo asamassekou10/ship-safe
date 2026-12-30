@@ -17,9 +17,10 @@
 
 import fs from 'fs';
 import path from 'path';
+import { isMarked } from '../utils/inline-ignore.js';
 import { commentMask } from '../utils/source-context.js';
 import fg from '../utils/glob.js';
-import { SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE, isTrustedRule, loadGitignorePatterns } from '../utils/patterns.js';
+import { SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE, isTrustedRule, servedFrom, loadGitignorePatterns } from '../utils/patterns.js';
 import {
   censusSymlinks, recordSkipped, readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory,
 } from '../utils/fs-boundary.js';
@@ -35,13 +36,14 @@ const DOC_TEXT_RE = /(?:^|\/)(?:readme|licen[cs]e|copying|notice|authors|contrib
  * meaning of `scope`. Unknown paths stay in posture scoring for compatibility.
  */
 export function inferCodeScope(file = '') {
-  const normalized = String(file).replace(/\\/g, '/').toLowerCase();
+  const whole = String(file).replace(/\\/g, '/').toLowerCase();
+  const normalized = servedFrom(whole) ?? whole;
   const ext = path.extname(normalized);
 
   if (DOC_EXTENSIONS.has(ext) || DOC_TEXT_RE.test(normalized) || /(?:^|\/)docs?(?:\/|$)/.test(normalized)) return 'docs';
   if (/(?:^|\/)(?:fixtures?|testdata|malicious-fixtures?|examples?|samples?|demos?|mocks?)(?:\/|$)/.test(normalized)) return 'fixture';
   if (/(?:^|\/)benchmarks?(?:\/|$)/.test(normalized)) return 'benchmark';
-  if (/(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[^./]+$/.test(normalized)) return 'test';
+  if (/(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[^./]+$|_test\.(?:go|rb|dart|exs)$|_spec\.rb$/.test(normalized)) return 'test';
   if (/(?:^|\/)(?:dist|build|coverage|generated)(?:\/|$)|\.(?:min\.js|map)$/.test(normalized)) return 'generated';
   return normalized ? 'production' : 'unknown';
 }
@@ -580,7 +582,7 @@ export class BaseAgent {
    * asked not to say.
    */
   isSuppressed(line, severity = null) {
-    if (!/ship-safe-ignore/i.test(line)) return false;
+    if (!isMarked(line)) return false;
 
     if (severity !== null && !isSuppressible(severity)) {
       this.floorSuppressionAttempts++;
@@ -625,7 +627,7 @@ export class BaseAgent {
       // Suppression is decided per pattern, not per line: the floor depends on
       // the severity of the specific finding, which isn't known until we know
       // which pattern matched.
-      const lineMarked = /ship-safe-ignore/i.test(line);
+      const lineMarked = isMarked(line);
 
       // Some rules describe code and nothing else. A comment explaining why a
       // codebase *avoids* the cloud metadata endpoint is not a finding about

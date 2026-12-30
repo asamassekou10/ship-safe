@@ -438,7 +438,8 @@ const CONFIG_PATTERNS = [
   {
     rule: 'GO_SQL_SPRINTF',
     title: 'Go: SQL Injection via fmt.Sprintf',
-    regex: /fmt\.Sprintf\s*\(\s*["'](?:SELECT|INSERT|UPDATE|DELETE)\s+[^"']*%/gi,
+    // %d can only be a number. A name in capitals is a constant.
+    regex: /fmt\.Sprintf\s*\(\s*(?:"\s*(?:SELECT|INSERT|UPDATE|DELETE)\s[^"\n]*%[+#]?[svq][^"\n]*"|`\s*(?:SELECT|INSERT|UPDATE|DELETE)\s[^`\n]*%[+#]?[svq][^`\n]*`)\s*,\s*(?![A-Z][A-Z0-9_]*\s*\))/gi,
     severity: 'critical',
     cwe: 'CWE-89',
     owasp: 'A03:2021',

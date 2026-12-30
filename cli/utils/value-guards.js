@@ -495,6 +495,9 @@ function runsBefore(lines, at, use, lang) {
   return true;
 }
 
+/** A condition that only looks for `..` or a leading slash. */
+const ONLY_ABOUT_PATHS = /!?\s*[\w$.?]+\.(?:includes|indexOf|startsWith|find)\(\s*(['"])(?:\.\.?[/\\]*|[/\\]+)\1\s*\)|(['"])(?:\.\.?[/\\]*|[/\\]+)\2\s+(?:not\s+)?in\s+[\w.]+/g;
+
 /**
  * The check on a value between two lines, if there is one.
  *
@@ -519,6 +522,8 @@ export function guardOn(subject, ctx, from, use, depth = 0) {
     const check = /\b(?:el)?if\b/.test(line) ? readIf(lines, i, lang) : null;
     if (check) {
       if (!mentions(check.condition)) continue;
+      // Refusing `..` keeps a path in its folder. It does nothing for a command or a query.
+      if (!/^(?:PATH|API_PATH|SSRF|OPEN_REDIRECT)/.test(ctx.rule ?? '') && !mentions(check.condition.replace(ONLY_ABOUT_PATHS, ' '))) continue;
       const verdict = judgeCondition(check.condition, subject, ctx, i, depth);
       const inside = use - 1 >= check.from && use - 1 < check.to;
       const replaced = new RegExp(`(?:^|[\\s;{)])${subject}\\s*=(?![=>])\\s*(?:'[^']*'|"[^"]*"|-?\\d+|[A-Z][A-Z0-9_]+(?:\\[[^\\]]*\\]|\\.\\w+)?|None|null|undefined)\\s*(?:;|$|\\})`);

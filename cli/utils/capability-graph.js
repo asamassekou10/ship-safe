@@ -464,7 +464,9 @@ export function findAttackChains(graph) {
     chains.push({
       rule: 'CHAIN_AGENT_WRITE_REACHES_CI_CREDENTIALS',
       title: 'Agent write access reaches workflow credentials',
-      severity: triggers.length ? 'critical' : 'high',
+      // `workflow_run` starts the workflow as it is on the default branch, so
+      // by itself it does not let an outsider in.
+      severity: triggers.some((t) => t.trigger !== 'workflow_run') ? 'critical' : 'high',
       steps: [
         ...summarizeCapabilities(granted)
           .filter(canWrite)

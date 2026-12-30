@@ -998,7 +998,14 @@ export class DataflowInvestigator {
   _callSites(name, definedIn) {
     if (!this._callIndex) this._callIndex = buildCallIndex(this._fileList, this._rootPath, this._fileCache);
 
-    const sites = (this._callIndex.get(name) || []).filter((site) => site.line !== undefined);
+    // `writeJson(x)` in a file with its own `writeJson` calls that one.
+    const makes = new RegExp(`(?:\\bfunction\\s*\\*?\\s*|\\bdef\\s+|\\b(?:const|let|var)\\s+)${name.replaceAll('$', '\\$')}(?![\\w$])`);
+    const bare = new RegExp(`(?<![\\w$.])${name.replaceAll('$', '\\$')}\\s*\\(`);
+    const sites = (this._callIndex.get(name) || []).filter((site) => site.line !== undefined).filter((site) => {
+      if (site.file === definedIn) return true;
+      const lines = this._read(site.file, this._fileCache) ?? [];
+      return !bare.test(lines[site.line - 1] ?? '') || !lines.some((l) => l.includes(name) && makes.test(l) && !/\b(?:require|import)\s*\(/.test(l));
+    });
     if (!sites.length || sites.length > MAX_CALL_SITES) return [];
 
     // A common name matched by name alone says nothing about *this* function.
@@ -1138,6 +1145,9 @@ function sanitizersFor(lang, rule) {
  * is BASE, and in `https://api.example.com/${id}` nothing does.
  */
 function addressHead(expr, lang) {
+  // A list of addresses: each one is read by itself.
+  const listed = /^\[([\s\S]*)\](?:\s+as\s+const)?;?$/.exec(String(expr).trim());
+  if (listed) return `[${splitAt(listed[1], [',']).filter((p) => p.trim()).map((p) => addressHead(p, lang)).join(', ')}]`;
   let text = String(expr).trim().replace(/^(?:await\s+)?new\s+URL\s*\(\s*([\s\S]*)\)(?:\.\w+(?:\(\))?)?;?$/, (all, args) => {
     const parts = args.split(/,(?![^([{]*[)\]}])/);
     return parts.length > 1 && parts[1].trim() ? parts[1] : parts[0];

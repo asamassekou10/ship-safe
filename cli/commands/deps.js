@@ -132,7 +132,16 @@ export async function depsCommand(targetPath = '.', options = {}) {
 // PACKAGE MANAGER DETECTION
 // =============================================================================
 
+/** The first package manager here, for the `deps` command. */
 function detectPackageManager(rootPath) {
+  return detectPackageManagers(rootPath)[0] ?? null;
+}
+
+function detectPackageManagers(rootPath) {
+  return [detectNode(rootPath), detectPython(rootPath), detectRuby(rootPath)].filter(Boolean);
+}
+
+function detectNode(rootPath) {
   // Node.js — detect specific lock file first for accuracy
   if (fs.existsSync(path.join(rootPath, 'pnpm-lock.yaml'))) {
     return {
@@ -164,7 +173,10 @@ function detectPackageManager(rootPath) {
     };
   }
 
-  // Python
+  return null;
+}
+
+function detectPython(rootPath) {
   if (fs.existsSync(path.join(rootPath, 'requirements.txt'))) {
     return {
       name: 'pip-audit',
@@ -182,7 +194,10 @@ function detectPackageManager(rootPath) {
     };
   }
 
-  // Ruby
+  return null;
+}
+
+function detectRuby(rootPath) {
   if (fs.existsSync(path.join(rootPath, 'Gemfile.lock'))) {
     return {
       name: 'bundler-audit',
@@ -312,7 +327,7 @@ function runAudit(pm, rootPath) {
       : execSync(pm.auditCommand, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 120_000 }).toString(); // ship-safe-ignore — command is a hardcoded package manager audit command, not user input
   } catch (err) {
     // npm/yarn/pnpm exit with code 1 when vulns found — that's expected
-    if (err.stdout) {
+    if (err.stdout?.length) {
       stdout = err.stdout.toString();
     } else {
       throw err;
@@ -345,8 +360,10 @@ function parseNpmAudit(jsonStr) {
   try {
     data = JSON.parse(jsonStr);
   } catch {
-    return [];
+    throw new Error('the answer was not JSON');
   }
+  // No lockfile, or no network. That is not the same as no problems.
+  if (data.error || (!data.vulnerabilities && !data.advisories)) throw new Error(`${data.error?.code ?? ''} ${data.error?.summary ?? 'no answer'}`);
 
   const vulns = [];
 
@@ -407,12 +424,14 @@ function parseNpmAudit(jsonStr) {
 function parseYarnAudit(ndjsonStr) {
   const vulns = [];
   const seen = new Set();
+  let answered = false;
 
   for (const line of ndjsonStr.split('\n')) {
     if (!line.trim()) continue;
     let obj;
     try { obj = JSON.parse(line); } catch { continue; }
 
+    if (obj.type === 'auditSummary') answered = true;
     if (obj.type !== 'auditAdvisory') continue;
     const adv = obj.data?.advisory;
     if (!adv) continue;
@@ -435,6 +454,7 @@ function parseYarnAudit(ndjsonStr) {
     });
   }
 
+  if (!answered && !vulns.length) throw new Error('no answer');
   return vulns;
 }
 
@@ -447,11 +467,12 @@ function parsePipAudit(jsonStr) {
   try {
     data = JSON.parse(jsonStr);
   } catch {
-    return [];
+    throw new Error('the answer was not JSON');
   }
 
   const vulns = [];
-  for (const pkg of (Array.isArray(data) ? data : [])) {
+  // Newer versions put the list under `dependencies`.
+  for (const pkg of (Array.isArray(data) ? data : data?.dependencies ?? [])) {
     for (const vuln of (pkg.vulns || [])) {
       const fixVersion = vuln.fix_versions?.[0];
       vulns.push({
@@ -474,6 +495,7 @@ function parsePipAudit(jsonStr) {
  * Parse bundler-audit text output (plain text format).
  */
 function parseBundlerAudit(text) {
+  if (!/^Name:|no vulnerabilities found/im.test(text)) throw new Error('no answer');
   const vulns = [];
   const blocks = text.split(/\n(?=Name:)/);
 
@@ -622,17 +644,55 @@ function printDepFindings(vulns, pm) {
 
 /**
  * Run the dependency audit for a given path and return normalized vulnerabilities.
- * Returns { pm, vulns } or { pm: null, vulns: [] } if no manifest found.
+ * Every package manager found is asked. `checked` names the manifests that were
+ * checked, and `notChecked` the ones that were not, with the reason: no known
+ * problem and no answer must not look the same.
  * Does not print anything — used programmatically by other commands.
  */
 export async function runDepsAudit(rootPath) {
-  const pm = detectPackageManager(rootPath);
-  if (!pm) return { pm: null, vulns: [] };
-
-  try {
-    const vulns = runAudit(pm, rootPath);
-    return { pm, vulns };
-  } catch {
-    return { pm, vulns: [] };
+  const managers = detectPackageManagers(rootPath);
+  const result = { pm: managers[0] ?? null, vulns: [], checked: [], notChecked: otherManifests(rootPath, managers) };
+  for (const pm of managers) {
+    try {
+      result.vulns.push(...runAudit(pm, rootPath));
+      result.checked.push(pm.manifest);
+    } catch (error) {
+      result.notChecked.unshift({ manifest: pm.manifest, why: whyNot(pm, error) });
+    }
   }
+  return result;
+}
+
+function whyNot(pm, error) {
+  if (error?.code === 'ENOENT' || error?.status === 127 || /not found|not recognized/i.test(error?.message ?? '')) {
+    return `${pm.name} is not installed${pm.installHint ? `, run \`${pm.installHint}\`` : ''}`;
+  }
+  if (/ENOLOCK|lockfile/i.test(error?.message ?? '')) return 'there is no lockfile';
+  return `${pm.name} gave no answer${pm.type === 'pip' ? '. It needs a fixed version for every package' : ', is the network reachable?'}`;
+}
+
+/** Manifests this command has no checker for. */
+const NO_CHECKER = { 'composer.lock': 'PHP', 'composer.json': 'PHP', 'go.mod': 'Go', 'pom.xml': 'Java', 'build.gradle': 'Java', 'build.gradle.kts': 'Kotlin', 'Cargo.toml': 'Rust', 'pubspec.yaml': 'Dart', 'mix.exs': 'Elixir', 'Package.swift': 'Swift' };
+const PYTHON_MANIFESTS = ['uv.lock', 'poetry.lock', 'Pipfile.lock', 'Pipfile', 'pyproject.toml'];
+
+function otherManifests(rootPath, managers) {
+  const has = (name) => fs.existsSync(path.join(rootPath, name));
+  const found = [];
+  const languages = new Set();
+  for (const [manifest, language] of Object.entries(NO_CHECKER)) {
+    if (languages.has(language) || !has(manifest)) continue;
+    languages.add(language);
+    found.push({ manifest, why: `Ship Safe has no check for ${language} packages` });
+  }
+  if (!managers.some((m) => m.type === 'pip')) {
+    const manifest = PYTHON_MANIFESTS.find((name) => has(name) && (name !== 'pyproject.toml' || /^\s*dependencies\s*=|\.dependencies\]/m.test(readText(path.join(rootPath, name)))));
+    if (manifest) found.push({ manifest, why: 'only requirements.txt is read for Python' });
+  }
+  if (!has('Gemfile.lock') && has('Gemfile')) found.push({ manifest: 'Gemfile', why: 'there is no Gemfile.lock' });
+  try { if (fs.readdirSync(rootPath).some((n) => /\.(?:cs|fs|vb)proj$|\.sln$/.test(n))) found.push({ manifest: '.NET project', why: 'Ship Safe has no check for .NET packages' }); } catch { /* named as unread */ }
+  return found;
+}
+
+function readText(file) {
+  try { return fs.readFileSync(file, 'utf-8'); } catch { return ''; }
 }

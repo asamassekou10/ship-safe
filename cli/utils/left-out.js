@@ -8,6 +8,7 @@
  * decision the project made.
  */
 
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { inferCodeScope } from '../agents/base-agent.js';
@@ -15,9 +16,10 @@ import { isExampleFile, isTestFile, distrustRules, MAX_FILE_SIZE, readIgnoreLine
 import { readRepoFile } from './fs-boundary.js';
 import { git } from './safe-git.js';
 
-const CODE_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|php|phtml|go|java|kt|cs|rs|swift|c|cc|cpp|h|scala|ex|exs|pl|lua|luau|sh|bash|zsh|ps1|sql|tf|ipynb)$/i;
+const CODE_RE = /\.(?:erb|dart|[cm]?[jt]sx?|vue|svelte|py|rb|php|phtml|go|java|kt|cs|rs|swift|c|cc|cpp|h|scala|ex|exs|pl|lua|luau|sh|bash|zsh|ps1|sql|tf|ipynb)$/i;
 /** Folders a package manager or a tool fills. Nobody expects these to be read. */
 const INSTALLED_RE = /(?:^|\/)(?:node_modules|bower_components|jspm_packages|\.git|\.?venv|site-packages|__pycache__|\.(?:next|nuxt|output|nyc_output|cache|parcel-cache|turbo|vercel|netlify|serverless|yarn|gradle|pytest_cache|mypy_cache|ruff_cache|tox|pnpm|expo|docusaurus|ship-safe))\//;
+const SIDE_FOLDER_RE = /^(?:docs?|documentation|__tests__|tests?|spec|testdata|fixtures?|examples?|samples?|demos?|mocks?|benchmarks?|generated)$/i;
 const MAX_FILES = 50_000;
 
 /** The settings in a repository that hide findings, for a base report. */
@@ -27,10 +29,16 @@ export function hidingSettings(rootPath) {
   return {
     ignore: readIgnoreLines(rootPath, '.ship-safeignore'),
     gitignore: readIgnoreLines(rootPath, '.gitignore'),
+    baseline: baselineHash(rootPath),
     policyRules: Array.isArray(policy.ignoreRules) ? policy.ignoreRules.map(String) : [],
     policySeverities: policy.customSeverityOverrides && typeof policy.customSeverityOverrides === 'object'
       ? Object.fromEntries(Object.entries(policy.customSeverityOverrides).map(([k, v]) => [k, String(v)])) : {},
   };
+}
+
+function baselineHash(rootPath) {
+  const text = readRepoFile(rootPath, path.join(rootPath, '.ship-safe/baseline.json'));
+  return text === null ? null : crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
 }
 
 /**
@@ -58,7 +66,7 @@ function trackedButIgnored(rootPath) {
 }
 
 /** Every file of the project, relative: from git where there is one. */
-function projectFiles(rootPath) {
+export function projectFiles(rootPath) {
   try {
     const listed = git(['ls-files', '-z', '-co', '--exclude-standard'], { cwd: rootPath, timeout: 20_000 }).split('\0').filter(Boolean);
     if (listed.length) return listed.slice(0, MAX_FILES);
@@ -92,10 +100,12 @@ export function leftOut(rootPath, scanned, { includeTests = false } = {}) {
     const skipped = parts.slice(0, -1).findIndex((p) => SKIP_DIRS.has(p));
     if (skipped >= 0) { count('folders', `${parts.slice(0, skipped + 1).join('/')}/`); continue; }
     const absolute = path.join(rootPath, rel);
-    const where = parts.length > 1 ? `${parts[0]}/` : rel;
+    const named = parts.slice(0, -1).findIndex((p) => SIDE_FOLDER_RE.test(p));
+    const where = named >= 0 ? `${parts.slice(0, named + 1).join('/')}/` : parts.length > 1 ? `${parts[0]}/` : rel;
+    if (/\.min\.js$/.test(rel) && named < 0) { count('folders', `${where}${where.endsWith('/') ? '*.min.js' : ''}`); continue; }
     if (!includeTests && (isTestFile(absolute, rootPath) || isExampleFile(absolute, rootPath)
       || ['test', 'fixture', 'benchmark', 'docs', 'generated'].includes(inferCodeScope(rel)))) { count('notCounted', where); continue; }
-    if (read.has(rel) || /\.min\.js$/.test(rel)) continue;
+    if (read.has(rel)) continue;
     // Links and large files are named elsewhere.
     const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
     if (stat?.isFile() && stat.size <= MAX_FILE_SIZE) count('ignored', hasIgnore ? '.ship-safeignore or .gitignore' : '.gitignore');
@@ -111,7 +121,7 @@ export function describeLeftOut(left) {
   const names = (list) => `${list.slice(0, 5).map((e) => e.name).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`;
   return [
     left.ignored.length && `Not checked: ${files(total(left.ignored))} left out by ${names(left.ignored)}`,
-    left.folders.length && `Not checked: ${files(total(left.folders))} in ${names(left.folders)} (names that usually hold build output or copies)`,
+    left.folders.length && `Not checked: ${files(total(left.folders))} in ${names(left.folders)} (names that usually mean build output or copies)`,
     left.notCounted.length && `Not counted: ${files(total(left.notCounted))} for tests, examples or docs in ${names(left.notCounted)} (add --include-tests to count them)`,
   ].filter(Boolean);
 }

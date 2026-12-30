@@ -22,6 +22,7 @@ import { buildOrchestrator } from '../agents/index.js';
 import { ScoringEngine } from '../agents/scoring-engine.js';
 import { isSuppressible } from '../agents/base-agent.js';
 import { runDepsAudit } from './deps.js';
+import { coverageOf, describeCoverage, gradeShown } from '../utils/coverage.js';
 import {
   SECRET_PATTERNS,
   SKIP_DIRS,
@@ -158,9 +159,11 @@ export async function vibeCheckCommand(targetPath = '.', options = {}) {
 
   // ── Dependency Audit ─────────────────────────────────────────────────────
   let depVulns = [];
+  let deps = null;
   try {
     const depResult = await runDepsAudit(absolutePath);
     depVulns = depResult.vulns || [];
+    deps = depResult;
   } catch { /* skip */ }
 
   spinner.stop();
@@ -187,13 +190,19 @@ export async function vibeCheckCommand(targetPath = '.', options = {}) {
   const medium = allFindings.filter(f => f.severity === 'medium').length;
   const low = allFindings.filter(f => f.severity === 'low').length;
 
-  // Big grade display
-  console.log(grade.color(grade.ascii));
+  const coverage = coverageOf(absolutePath, allFiles, { deps });
+  if (gradeShown(coverage, score)) {
+    console.log(grade.color(grade.ascii));
+    console.log();
+    console.log(grade.color(`  ${grade.emoji}  Score: ${score}/100  |  Vibes: ${grade.vibe.toUpperCase()}`));
+    console.log();
+    console.log(grade.color(`  ${grade.message}`));
+  } else {
+    console.log(chalk.yellow('  Not rated. Too little of this code was checked.'));
+  }
   console.log();
-  console.log(grade.color(`  ${grade.emoji}  Score: ${score}/100  |  Vibes: ${grade.vibe.toUpperCase()}`));
-  console.log();
-  console.log(grade.color(`  ${grade.message}`));
-  console.log();
+
+  for (const note of describeCoverage(coverage)) console.log(chalk.yellow(`  ${note}`));
 
   // Severity breakdown
   console.log(chalk.white.bold('  Breakdown:'));
@@ -203,7 +212,7 @@ export async function vibeCheckCommand(targetPath = '.', options = {}) {
   if (low > 0) console.log(`    ${SEV_EMOJI.low} Low: ${low}`);
   if (depVulns.length > 0) console.log(`    📦 Dep CVEs: ${depVulns.length}`);
   if (allFindings.length === 0 && depVulns.length === 0) {
-    console.log(`    ✨ Zero issues found!`);
+    console.log(coverage.rated ? `    ✨ Zero issues found!` : `    🤷 Zero issues found, but most of this code was not checked`);
   }
   console.log(chalk.gray(`    ⏱️  ${duration}s`));
   console.log();

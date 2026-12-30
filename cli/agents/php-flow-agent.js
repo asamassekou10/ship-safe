@@ -169,6 +169,7 @@ export class PhpFlowAgent extends BaseAgent {
     const tainted = new Map();   // variable -> { line, cleaned: Set of rules }
     const findings = [];
     const checks = checksIn(lines);
+    const paths = pathChecks(lines);
     let inside = null;
 
     lines.forEach((raw, i) => {
@@ -177,7 +178,8 @@ export class PhpFlowAgent extends BaseAgent {
       const named = FUNCTION.exec(line)?.[1];
       if (/^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\b/.test(line)) {
         tainted.clear();
-        inside = { indent: /^\s*/.exec(line)[0].length };
+        // `function no() { exit; }` is over on its own line.
+        inside = /\{.*\}\s*$/.test(line) ? null : { indent: /^\s*/.exec(line)[0].length };
         for (const [k, origin] of given.get(named) ?? []) if (functions.get(named)[k]) tainted.set(functions.get(named)[k], { line: origin.line, cleaned: new Set(origin.cleaned) });
       } else if (inside && /^\s*\}/.test(line) && /^\s*/.exec(line)[0].length <= inside.indent) {
         tainted.clear();   // its names end with it
@@ -191,6 +193,8 @@ export class PhpFlowAgent extends BaseAgent {
       for (const check of checks) {
         if (check.to === i && check.kept && check.ends && !tainted.has(check.value)) { tainted.set(check.value, check.kept); check.kept = null; }
       }
+      // `..` and a leading slash are refused: the file stays in its folder.
+      for (const check of paths) if (check.to === i && tainted.has(check.value)) tainted.get(check.value).cleaned.add('PHP_PATH_TRAVERSAL');
       // Two statements on one line are two steps, not one.
       for (const statement of statements(line)) this._step(statement, { file, raw, i, lines, tainted, findings, checks, functions, calls });
     });
@@ -199,6 +203,8 @@ export class PhpFlowAgent extends BaseAgent {
 
   _step(statement, { file, raw, i, lines, tainted, findings, checks, functions, calls }) {
     let line = carried(settledChoice(statement));
+    // `$file = $_FILES['f']; $file['tmp_name']`: PHP picks that name, not the sender.
+    if (lines.some((l) => l.includes('$_FILES'))) line = line.replace(/\$(?!_)\w+\[\s*['"](?:tmp_name|size|error)['"]\s*\]/g, '0');
     for (const check of checks) if (/^\$_|\[/.test(check.value) && i >= check.from && i < check.to) line = line.replaceAll(check.value, '0');
     const origin = this._origin(line, i + 1, tainted);
     const reported = new Set();
@@ -327,6 +333,25 @@ function checksIn(lines) {
       if (other) found.push({ value, from: other.from, to: other.to, ends: true });
       if (!when && (either.length > 1 || both.length === 1) && (check.exits || replaced(value))) found.push({ value, from: check.to - 1, to: end });
       else if (when && both.length) found.push({ value, from: i, to: check.to, ends: true });
+    }
+  });
+  return found;
+}
+
+/** Where a value that holds `..` or starts with a slash has been turned away. */
+function pathChecks(lines) {
+  // Functions that never come back: `function notFound(): never`.
+  const ends = lines.flatMap((l) => /\bfunction\s+(\w+)\s*\(.*\)\s*:\s*never\b/.exec(l)?.[1] ?? []);
+  const found = [];
+  lines.forEach((line, i) => {
+    if (!/\bif\s*\(/.test(line) || !line.includes('..')) return;
+    const check = readIf(lines, i, 'php');
+    if (!check || /&&|\band\b/i.test(check.condition)) return;
+    if (!check.exits && !ends.some((name) => new RegExp(`(?:^|[\\s;{])${name}\\s*\\(`).test(lines.slice(check.from, check.to).join('\n')))) return;
+    const parts = splitAt(check.condition, ['||', ' or ']).map((p) => p.trim());
+    for (const part of parts) {
+      const value = /^(?:str_contains|strpos|strstr)\(\s*(\$\w+)\s*,\s*(['"])\.\.\/?\2\s*\)(?:\s*!==\s*false)?$/.exec(part)?.[1];
+      if (value && parts.some((p) => new RegExp(`^(?:str_starts_with\\(\\s*\\${value}\\s*,\\s*(['"])/\\1\\s*\\)|\\${value}\\[0\\]\\s*===?\\s*(['"])/\\2|strpos\\(\\s*\\${value}\\s*,\\s*(['"])/\\3\\s*\\)\\s*===\\s*0)$`).test(p))) found.push({ value, to: check.to });
     }
   });
   return found;

@@ -148,6 +148,8 @@ const PATTERNS = [
     rule: 'PII_SSN_IN_CODE',
     title: 'Privacy: Social Security Number in Source Code',
     regex: /\b\d{3}-\d{2}-\d{4}\b/g,
+    // Numbers that are never given out: 999-99-9999 is how a form shows the format.
+    isCodeMatch: ({ match }) => !/^(?:000|666|9\d\d)-|-00-|-0000$/.test(match[0]),
     severity: 'critical',
     cwe: 'CWE-312',
     owasp: 'A02:2021',

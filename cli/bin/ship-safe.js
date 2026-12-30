@@ -485,6 +485,7 @@ program
   .option('--fail-on-verdict <verdict>', 'Gate on evidence instead of severity: confirmed, likely, or none')
   .option('--ignore-refuted', 'Do not block on findings the investigation layer refuted')
   .option('--fail-on <severity>', 'Fail on findings at this severity or above: critical (default), high, medium, low, none')
+  .option('--fail-on-unchecked', 'Also fail when code or dependencies could not be checked, such as a language with few rules')
   .option('--threshold <score>', 'Gate on the composite score instead of severity (overrides --fail-on default)', parseInt)
   .option('--sarif <file>', 'Write SARIF output for GitHub Code Scanning')
   .option('--check-global-agents', 'Also check globally configured agent tooling outside the project (off by default in ci)')

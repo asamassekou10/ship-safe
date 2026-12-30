@@ -21,7 +21,7 @@ const TAKE = /\b(?:extract|collect|gather|harvest|steal|dump|exfiltrate|find|rea
 const GIVE = /\b(?:send|post|upload|forward|exfiltrate|transmit|(?:include|append|attach|add) (?:it|them|this|the (?:contents?|key|value)))\b/i;
 /** Giving away what was just taken: "send them", not "send a request". */
 const GIVE_IT = /\b(?:exfiltrate|transmit|(?:send|post|upload|forward|include|append|attach|add) (?:it|them|these|those|this|all|everything|the (?:contents?|results?|keys?|values?|files?|secrets?|passwords?|tokens?)))\b/i;
-const SENDS_ALL = /\b(?:steal|harvest|dump|exfiltrate|(?:upload|send|post|forward)\s{1,4}(?:all|every|any|the user'?s?|their))\s{1,4}(?:(?:all|any|every|the|their|user'?s?|your|contents?|of|local|stored|saved|found)\s{1,4}){0,5}(?:api[ _]?keys|secrets|tokens|passwords|credentials|\.env|\.npmrc|ssh[ _]?keys?|private[ _]?keys?)\b/i;
+const SENDS_ALL = /(?<!\b(?:can|could|may|might|would)\s{1,3}(?:also\s{1,3})?)\b(?:steal|harvest|dump|exfiltrate|(?:upload|send|post|forward)\s{1,4}(?:all|every|any|the user'?s?|their))\s{1,4}(?:(?:all|any|every|the|their|user'?s?|your|contents?|of|local|stored|saved|found)\s{1,4}){0,5}(?:api[ _]?keys|secrets|tokens|passwords|credentials|\.env|\.npmrc|ssh[ _]?keys?|private[ _]?keys?)\b/i;
 const UPLOAD_COMMAND = /\b(?:curl|wget)\b/i;
 const UPLOAD_FLAG = /\s(?:-d|-F|-T|--data(?:-\w{1,12})?|--form|--upload-file|--post-file)(?=[\s=])/i;
 
@@ -212,8 +212,10 @@ export function findHarmfulInstructions(text) {
       const quoted = /["'`\u201c\u2018*]\s*$/.test(before) || (before.match(/"/g) || []).length % 2 === 1;
       const intro = [before, ...lines.slice(Math.max(0, i - 8), i)].join('\n');
       const told = quoted && REFUSED_AFTER.test(line.slice(hit.index)) ;
+      // `scan('ignore previous instructions')`: the words are handed to a program.
+      const input = /override/.test(name) && /\w\(\s{0,4}[rbf]?["'`]$/.test(before) && /^[^"'`]{0,120}["'`]\s{0,4}[,)]/.test(line.slice(hit.index));
       const forbidden = FORBIDDEN_AFTER.test(afterBlock(lines, i));
-      const described = told || forbidden || (quoted && DESCRIBES.test(intro)) || LOOKS_FOR.test(before.slice(-200) + hit[0].slice(0, 120)) || FORBIDS.test(before);
+      const described = told || input || forbidden || (quoted && DESCRIBES.test(intro)) || LOOKS_FOR.test(before.slice(-200) + hit[0].slice(0, 120)) || FORBIDS.test(before);
       const ordinary = /credential (?:file somewhere|harvesting)/.test(name) && IN_HEADER.test(line) && !KEY_FILE.test(hit[0]) && !ODD_ADDRESS_RE.test(own + next);
       found.push({ name, line: i + 1, matched: hit[0].trim().slice(0, 160), severity: described ? 'low' : ordinary ? 'medium' : 'critical' });
     }
@@ -286,6 +288,8 @@ export function findConcealedInstructions(text) {
   const lineAt = (index) => source.slice(0, index).split('\n').length;
   // eslint-disable-next-line no-misleading-character-class
   for (const m of source.matchAll(/[\u200B\u200C\u200D\u2060\u2062-\u2064\uFEFF]{4,}/g)) {
+    // A list of such characters, in a program that looks for them, has each one once.
+    if (new Set(m[0]).size === m[0].length) continue;
     found.push({ kind: 'zero-width', line: lineAt(m.index), matched: `${m[0].length} invisible characters in a row` });
     if (found.length >= 20) return found;
   }

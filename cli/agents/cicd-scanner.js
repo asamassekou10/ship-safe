@@ -33,7 +33,7 @@ const BASE_URL_VARS = [
 ];
 
 /** A value made for a test run says so in its own words. */
-const SAYS_IT_IS_FAKE = /not[-_]?(?:for[-_]?prod|(?:a[-_]?)?real|secret)|dummy|placeholder|change[-_]?me|(?:^|["'_-])(?:test|ci|fake|example)[-_][\w-]*(?:secret|key|token|password)|(?:secret|key|token|password)[-_](?:for[-_])?(?:test(?:s|ing)?|ci|example)(?:["'_-]|$)/i;
+const SAYS_IT_IS_FAKE = /[-_](?:sentinel|mock|validation[-_]secret)(?:["'_-]|$)|not[-_]?(?:for[-_]?prod|(?:a[-_]?)?real|secret)|dummy|placeholder|change[-_]?me|(?:^|["'_-])(?:test|ci|fake|example)[-_][\w-]*(?:secret|key|token|password)|(?:secret|key|token|password)[-_](?:for[-_])?(?:test(?:s|ing)?|ci|example)(?:["'_-]|$)/i;
 
 const PATTERNS = [
   // ── CICD-SEC-4: Poisoned Pipeline Execution ────────────────────────────────
@@ -1363,7 +1363,8 @@ export class CICDScanner extends BaseAgent {
     if (!content) return [];
 
     const findings = [];
-    const hasPrTarget = PR_TARGET_EVENT_RE.test(content);
+    // A comment that names the trigger does not set it.
+    const hasPrTarget = PR_TARGET_EVENT_RE.test(content.replace(/(^|\s)#.*$/gm, '$1'));
     const checkout = hasPrTarget ? forkCheckout(content) : null;
 
     if (checkout) {

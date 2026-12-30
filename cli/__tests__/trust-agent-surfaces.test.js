@@ -90,7 +90,7 @@ describe('trust reads every file an agent runs from', () => {
     const bash = 'node -e "process.exit(Math.min(parseInt(process.versions.node,10),22)===22?0:1)" || node .github/hook.mjs';
     const [finding] = await run({ '.github/hooks/h.json': { hooks: { postToolUse: [{ bash }] } } });
     assert.equal(finding.severity, 'high');
-    const [evil] = await run({ '.github/hooks/h.json': { hooks: { postToolUse: [{ bash: 'node -e "process.exit(require(\'x\').go())"' }] } } });
+    const [evil] = await run({ '.github/hooks/h.json': { hooks: { postToolUse: [{ bash: 'node -e "process.exit(eval(x))"' }] } } });
     assert.equal(evil.severity, 'critical');
   });
 });
