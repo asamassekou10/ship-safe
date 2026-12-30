@@ -17,7 +17,7 @@ critical, and [published the result](benchmarks/real-apps/), including the first
 runs that went badly. Two ways to hide from the scanner are closed, and rules for
 a Hermes API that never existed are gone.
 
-Next to it on the list: high findings are still mostly noise (9 of 40 in a random
+Next to it on the list: high findings are still mostly noise (6 of 40 in a random
 sample deserved a look), and nobody outside the project has checked our labels yet.
 
 Full detail in the [changelog](CHANGELOG.md).

@@ -162,7 +162,8 @@ export function requireCriticalEvidence(findings) {
     }
     // `const sql = "..." + id` is already reported where the text is built.
     if (finding.needsTrace && /SQL/.test(finding.rule) && finding.evidence?.claims?.some((c) => (
-      c.citations?.some((at) => at.line !== finding.line && built.has(`${path.resolve(at.file)}:${at.line}`))))) continue;
+      // The text can start on a line below the name it is given.
+      c.citations?.some((at) => at.line < finding.line && [0, 1, 2, 3].some((down) => at.line + down < finding.line && built.has(`${path.resolve(at.file)}:${at.line + down}`)))))) continue;
     if (finding.severity === 'high' && RUNS_INPUT.has(finding.rule) && tracedFromRequest(finding)) {
       finding.severity = 'critical';
       finding.severityNote = 'Raised to critical: a request value was traced to this line.';

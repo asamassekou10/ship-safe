@@ -78,8 +78,8 @@
       "grade": "F",
       "verdicts": {
         "confirmed": 1,
-        "likely": 86,
-        "unknown": 298,
+        "likely": 87,
+        "unknown": 297,
         "refuted": 159
       }
     }

@@ -81,7 +81,7 @@ it was a year ago.
 
 The other half of picking a scanner is how much triage it creates. We publish a
 [false-positive benchmark](../benchmarks/false-positives/) measuring Ship Safe on
-mature projects with no known active vulnerabilities: 37 findings across express,
+mature projects with no known active vulnerabilities: 36 findings across express,
 requests, flask and chalk, none of them critical. On real apps there are many more,
 and the [real-app benchmark](../benchmarks/real-apps/) says how many.
 

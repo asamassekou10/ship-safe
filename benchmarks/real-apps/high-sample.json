@@ -1,287 +1,287 @@
 {
- "version": "12.0",
- "of": 309,
- "labelledBy": "Written by the project after reading the code. look = worth a careful reviewer's time, noise = nothing to act on. Not yet checked by anyone outside it.",
- "sample": [
-  {
-   "app": "hermes",
-   "rule": "PYTHON_SQL_FSTRING",
-   "at": "persistence/sqlite/conversation/_store/lineage_tail.py:82",
-   "label": "noise",
-   "why": "The text put in is a row of ? marks. The values are bound."
-  },
-  {
-   "app": "actual",
-   "rule": "AGENT_CFG_SHELL_EXEC",
-   "at": "AGENTS.md:560",
-   "label": "noise",
-   "why": "A placeholder in a list of example commands."
-  },
-  {
-   "app": "hermes",
-   "rule": "CMD_INJECTION_EXEC_TEMPLATE",
-   "at": "apps/desktop/electron/remote-lifecycle.ts:1446",
-   "label": "noise",
-   "why": "The path is checked and quoted by the function around it."
-  },
-  {
-   "app": "actual",
-   "rule": "SQL_INJECTION_TEMPLATE_LITERAL",
-   "at": "packages/loot-core/src/server/db/index.ts:348",
-   "label": "noise",
-   "why": "The condition is built by the code from fixed text."
-  },
-  {
-   "app": "mealie",
-   "rule": "PYTHON_SQL_FSTRING",
-   "at": "mealie/services/backups_v2/alchemy_exporter.py:251",
-   "label": "noise",
-   "why": "Table and sequence names from a fixed list in the code."
-  },
-  {
-   "app": "outline",
-   "rule": "SSRF_USER_URL_FETCH",
-   "at": "app/utils/ApiClient.ts:221",
-   "label": "noise",
-   "why": "Code in the browser that calls the app's own server."
-  },
-  {
-   "app": "hermes",
-   "rule": "CLICKFIX_PASTE_RUN",
-   "at": "web/src/i18n/en.ts:758",
-   "label": "noise",
-   "why": "A line of interface text."
-  },
-  {
-   "app": "LibreChat",
-   "rule": "MCP_NO_AUTH_TRANSPORT",
-   "at": "e2e/setup/fake-mcp-http-server.js:29",
-   "label": "noise",
-   "why": "A fake server for tests. It listens on this machine only."
-  },
-  {
-   "app": "saleor",
-   "rule": "AGENT_CFG_SHELL_EXEC",
-   "at": "CLAUDE.md:99",
-   "label": "noise",
-   "why": "An example command in the developer guide."
-  },
-  {
-   "app": "wallabag",
-   "rule": "OAuth Client Secret",
-   "at": "doc/content/developer/api/oauth.md:68",
-   "label": "noise",
-   "why": "A made-up secret in the documentation."
-  },
-  {
-   "app": "hermes",
-   "rule": "API_SPREAD_BODY",
-   "at": "apps/desktop/electron/main.ts:14360",
-   "label": "noise",
-   "why": "The app's own window sends the request on to its own backend."
-  },
-  {
-   "app": "Flowise",
-   "rule": "AGENT_TOOL_CALL_NO_ALLOWLIST",
-   "at": "packages/components/nodes/agentflow/Agent/Agent.ts:1194",
-   "label": "noise",
-   "why": "Tools are limited by the agent's own setup, which the rule does not see."
-  },
-  {
-   "app": "excalidraw",
-   "rule": "Square Access Token",
-   "at": "packages/excalidraw/subset/harfbuzz/harfbuzz-wasm.ts:57",
-   "label": "noise",
-   "why": "A run of letters inside a compiled font file."
-  },
-  {
-   "app": "outline",
-   "rule": "SQL_INJECTION_TEMPLATE_LITERAL",
-   "at": "server/models/helpers/Filters.ts:99",
-   "label": "look",
-   "why": "The team id goes into the SQL as text. The user ids beside it are checked and it is not."
-  },
-  {
-   "app": "documenso",
-   "rule": "Private Key Block",
-   "at": "apps/docs/content/docs/self-hosting/configuration/storage.mdx:379",
-   "label": "noise",
-   "why": "An example key in the documentation, with dots in place of the key."
-  },
-  {
-   "app": "hermes",
-   "rule": "CMD_INJECTION_EXEC_TEMPLATE",
-   "at": "apps/desktop/electron/remote-lifecycle.ts:1424",
-   "label": "noise",
-   "why": "The path is checked and quoted by the function around it."
-  },
-  {
-   "app": "OpenHands",
-   "rule": "API_KEY_IN_URL",
-   "at": ".agents/skills/verify-openhands/scripts/control-openhands.test.mjs:1435",
-   "label": "noise",
-   "why": "A made-up key in a test."
-  },
-  {
-   "app": "uptime-kuma",
-   "rule": "API_KEY_IN_URL",
-   "at": "server/notification-providers/yzj.js:28",
-   "label": "noise",
-   "why": "The service being called takes its token in the address."
-  },
-  {
-   "app": "actual",
-   "rule": "CORS_WILDCARD",
-   "at": "packages/sync-server/src/app-cors-proxy.ts:131",
-   "label": "look",
-   "why": "A proxy that any website may read from. It asks for a token."
-  },
-  {
-   "app": "hermes",
-   "rule": "CMD_INJECTION_EXEC_TEMPLATE",
-   "at": "apps/desktop/electron/hermes-process.ts:95",
-   "label": "noise",
-   "why": "The process id is a number from the app's own file."
-  },
-  {
-   "app": "saleor",
-   "rule": "AGENT_CFG_SHELL_EXEC",
-   "at": "AGENTS.md:99",
-   "label": "noise",
-   "why": "An example command in the developer guide. A copy of CLAUDE.md."
-  },
-  {
-   "app": "hermes",
-   "rule": "HEADER_INJECTION",
-   "at": "evals/desktop_mcp_oauth/renderer_lifecycle.mjs:86",
-   "label": "noise",
-   "why": "A test that plays the part of a login server. The header is one of two fixed values."
-  },
-  {
-   "app": "khoj",
-   "rule": "RAG_PICKLE_EMBEDDING_MODEL",
-   "at": "src/khoj/search_type/text_search.py:92",
-   "label": "noise",
-   "why": "Loads a file the app wrote itself."
-  },
-  {
-   "app": "open-webui",
-   "rule": "JWT_VERIFY_DISABLED",
-   "at": "backend/open_webui/utils/oauth.py:2566",
-   "label": "noise",
-   "why": "Reads the issuer first, to pick the key. The signature is checked after that."
-  },
-  {
-   "app": "hermes",
-   "rule": "PYTHON_SQL_FSTRING",
-   "at": "persistence/sqlite/conversation/_store/model_config.py:39",
-   "label": "noise",
-   "why": "The key is a name written in the code."
-  },
-  {
-   "app": "LibreChat",
-   "rule": "API_SPREAD_BODY",
-   "at": "packages/api/src/messages/save.ts:85",
-   "label": "noise",
-   "why": "Fields the server owns are removed from the body on the same line."
-  },
-  {
-   "app": "wiki",
-   "rule": "API_SPREAD_BODY",
-   "at": "backend/api/assets.ts:585",
-   "label": "noise",
-   "why": "The body is checked against the route's schema first."
-  },
-  {
-   "app": "excalidraw",
-   "rule": "CMD_INJECTION_EXEC_TEMPLATE",
-   "at": "scripts/build-version.js:24",
-   "label": "noise",
-   "why": "A build script that reads its own git history."
-  },
-  {
-   "app": "hermes",
-   "rule": "UNSAFE_DESERIALIZE_PICKLE",
-   "at": "optional-skills/research/darwinian-evolver/scripts/show_snapshot.py:59",
-   "label": "noise",
-   "why": "A tool to open your own saved run. It prints a warning about this."
-  },
-  {
-   "app": "Flowise",
-   "rule": "TLS_REJECT_UNAUTH_FALSE",
-   "at": "packages/server/src/queue/QueueManager.ts:34",
-   "label": "look",
-   "why": "Certificates are not checked when Redis is reached over TLS."
-  },
-  {
-   "app": "LibreChat",
-   "rule": "AGENT_DYNAMIC_TOOL_LOADING_FROM_CONTEXT",
-   "at": "packages/api/src/middleware/sanitize.ts:1",
-   "label": "noise",
-   "why": "Removes tool details from a request. It loads no tools."
-  },
-  {
-   "app": "mem0",
-   "rule": "MCP_AUTO_LAUNCH_ON_TRUST",
-   "at": "integrations/mem0-agent-plugin/mcp.json:1",
-   "label": "noise",
-   "why": "A plugin's own file, used after someone installs the plugin."
-  },
-  {
-   "app": "LibreChat",
-   "rule": "PII_TO_ANALYTICS",
-   "at": "packages/api/src/plugins/paths.ts:72",
-   "label": "noise",
-   "why": "Works with file paths and sends nothing to analytics."
-  },
-  {
-   "app": "khoj",
-   "rule": "RAG_PICKLE_EMBEDDING_MODEL",
-   "at": "src/khoj/search_type/text_search.py:53",
-   "label": "noise",
-   "why": "Loads a file the app wrote itself."
-  },
-  {
-   "app": "LibreChat",
-   "rule": "VIBE_NO_PARAMETERIZED_QUERY",
-   "at": "packages/data-schemas/src/postgres/postgres.helper.ts:37",
-   "label": "noise",
-   "why": "A test helper. The name is made from random bytes."
-  },
-  {
-   "app": "LibreChat",
-   "rule": "CMD_INJECTION_EXEC_TEMPLATE",
-   "at": "config/deployed-update.js:46",
-   "label": "noise",
-   "why": "A script the owner runs. The names are fixed in the code."
-  },
-  {
-   "app": "OpenHands",
-   "rule": "CLICKFIX_PASTE_RUN",
-   "at": "src/services/secret-request.ts:57",
-   "label": "noise",
-   "why": "A line of interface text."
-  },
-  {
-   "app": "actual",
-   "rule": "CORS_WILDCARD",
-   "at": "packages/sync-server/src/app-cors-proxy.ts:225",
-   "label": "look",
-   "why": "The same proxy, on its answer."
-  },
-  {
-   "app": "Flowise",
-   "rule": "VIBE_PLACEHOLDER_SECRET",
-   "at": "packages/ui/src/views/docstore/DocStoreAPIDialog.jsx:43",
-   "label": "noise",
-   "why": "A placeholder in an example shown to the user."
-  },
-  {
-   "app": "LibreChat",
-   "rule": "Private Key in Environment Variable",
-   "at": "librechat.example.yaml:1833",
-   "label": "noise",
-   "why": "A commented-out example that names a variable."
-  }
- ]
+  "version": "12.0",
+  "of": 269,
+  "labelledBy": "Written by the project after reading the code. look = worth a careful reviewer's time, noise = nothing to act on. Not yet checked by anyone outside it.",
+  "sample": [
+    {
+      "app": "hermes",
+      "rule": "PYTHON_SQL_FSTRING",
+      "at": "persistence/sqlite/conversation/_store/lineage_tail.py:82",
+      "label": "noise",
+      "why": "The text put in is a row of ? marks. The values are bound."
+    },
+    {
+      "app": "actual",
+      "rule": "AGENT_CFG_SHELL_EXEC",
+      "at": "AGENTS.md:560",
+      "label": "noise",
+      "why": "A placeholder in a list of example commands."
+    },
+    {
+      "app": "hermes",
+      "rule": "CMD_INJECTION_EXEC_TEMPLATE",
+      "at": "apps/desktop/electron/remote-lifecycle.ts:1446",
+      "label": "noise",
+      "why": "The path is checked and quoted by the function around it."
+    },
+    {
+      "app": "actual",
+      "rule": "SQL_INJECTION_TEMPLATE_LITERAL",
+      "at": "packages/loot-core/src/server/db/index.ts:348",
+      "label": "noise",
+      "why": "The condition is built by the code from fixed text."
+    },
+    {
+      "app": "mealie",
+      "rule": "PYTHON_SQL_FSTRING",
+      "at": "mealie/services/backups_v2/alchemy_exporter.py:251",
+      "label": "noise",
+      "why": "Table and sequence names from a fixed list in the code."
+    },
+    {
+      "app": "outline",
+      "rule": "SSRF_USER_URL_FETCH",
+      "at": "app/utils/ApiClient.ts:221",
+      "label": "noise",
+      "why": "Code in the browser that calls the app's own server."
+    },
+    {
+      "app": "hermes",
+      "rule": "CLICKFIX_PASTE_RUN",
+      "at": "web/src/i18n/en.ts:758",
+      "label": "noise",
+      "why": "A line of interface text."
+    },
+    {
+      "app": "saleor",
+      "rule": "AGENT_CFG_SHELL_EXEC",
+      "at": "CLAUDE.md:99",
+      "label": "noise",
+      "why": "An example command in the developer guide."
+    },
+    {
+      "app": "wallabag",
+      "rule": "OAuth Client Secret",
+      "at": "doc/content/developer/api/oauth.md:68",
+      "label": "noise",
+      "why": "A made-up secret in the documentation."
+    },
+    {
+      "app": "hermes",
+      "rule": "API_SPREAD_BODY",
+      "at": "apps/desktop/electron/main.ts:14360",
+      "label": "noise",
+      "why": "The app's own window sends the request on to its own backend."
+    },
+    {
+      "app": "Flowise",
+      "rule": "AGENT_TOOL_CALL_NO_ALLOWLIST",
+      "at": "packages/components/nodes/agentflow/Agent/Agent.ts:1194",
+      "label": "noise",
+      "why": "Tools are limited by the agent's own setup, which the rule does not see."
+    },
+    {
+      "app": "excalidraw",
+      "rule": "Square Access Token",
+      "at": "packages/excalidraw/subset/harfbuzz/harfbuzz-wasm.ts:57",
+      "label": "noise",
+      "why": "A run of letters inside a compiled font file."
+    },
+    {
+      "app": "outline",
+      "rule": "SQL_INJECTION_TEMPLATE_LITERAL",
+      "at": "server/models/helpers/Filters.ts:99",
+      "label": "look",
+      "why": "The team id goes into the SQL as text. The user ids beside it are checked and it is not."
+    },
+    {
+      "app": "documenso",
+      "rule": "Private Key Block",
+      "at": "apps/docs/content/docs/self-hosting/configuration/storage.mdx:379",
+      "label": "noise",
+      "why": "An example key in the documentation, with dots in place of the key."
+    },
+    {
+      "app": "hermes",
+      "rule": "CMD_INJECTION_EXEC_TEMPLATE",
+      "at": "apps/desktop/electron/remote-lifecycle.ts:1424",
+      "label": "noise",
+      "why": "The path is checked and quoted by the function around it."
+    },
+    {
+      "app": "OpenHands",
+      "rule": "API_KEY_IN_URL",
+      "at": ".agents/skills/verify-openhands/scripts/control-openhands.test.mjs:1435",
+      "label": "noise",
+      "why": "A made-up key in a test."
+    },
+    {
+      "app": "uptime-kuma",
+      "rule": "API_KEY_IN_URL",
+      "at": "server/notification-providers/yzj.js:28",
+      "label": "noise",
+      "why": "The service being called takes its token in the address."
+    },
+    {
+      "app": "actual",
+      "rule": "CORS_WILDCARD",
+      "at": "packages/sync-server/src/app-cors-proxy.ts:131",
+      "label": "look",
+      "why": "A proxy that any website may read from. It asks for a token."
+    },
+    {
+      "app": "hermes",
+      "rule": "CMD_INJECTION_EXEC_TEMPLATE",
+      "at": "apps/desktop/electron/hermes-process.ts:95",
+      "label": "noise",
+      "why": "The process id is a number from the app's own file."
+    },
+    {
+      "app": "saleor",
+      "rule": "AGENT_CFG_SHELL_EXEC",
+      "at": "AGENTS.md:99",
+      "label": "noise",
+      "why": "An example command in the developer guide. A copy of CLAUDE.md."
+    },
+    {
+      "app": "hermes",
+      "rule": "HEADER_INJECTION",
+      "at": "evals/desktop_mcp_oauth/renderer_lifecycle.mjs:86",
+      "label": "noise",
+      "why": "A test that plays the part of a login server. The header is one of two fixed values."
+    },
+    {
+      "app": "khoj",
+      "rule": "RAG_PICKLE_EMBEDDING_MODEL",
+      "at": "src/khoj/search_type/text_search.py:92",
+      "label": "noise",
+      "why": "Loads a file the app wrote itself."
+    },
+    {
+      "app": "open-webui",
+      "rule": "JWT_VERIFY_DISABLED",
+      "at": "backend/open_webui/utils/oauth.py:2566",
+      "label": "noise",
+      "why": "Reads the issuer first, to pick the key. The signature is checked after that."
+    },
+    {
+      "app": "hermes",
+      "rule": "PYTHON_SQL_FSTRING",
+      "at": "persistence/sqlite/conversation/_store/model_config.py:39",
+      "label": "noise",
+      "why": "The key is a name written in the code."
+    },
+    {
+      "app": "wiki",
+      "rule": "API_SPREAD_BODY",
+      "at": "backend/api/assets.ts:585",
+      "label": "noise",
+      "why": "The body is checked against the route's schema first."
+    },
+    {
+      "app": "excalidraw",
+      "rule": "CMD_INJECTION_EXEC_TEMPLATE",
+      "at": "scripts/build-version.js:24",
+      "label": "noise",
+      "why": "A build script that reads its own git history."
+    },
+    {
+      "app": "hermes",
+      "rule": "UNSAFE_DESERIALIZE_PICKLE",
+      "at": "optional-skills/research/darwinian-evolver/scripts/show_snapshot.py:59",
+      "label": "noise",
+      "why": "A tool to open your own saved run. It prints a warning about this."
+    },
+    {
+      "app": "Flowise",
+      "rule": "TLS_REJECT_UNAUTH_FALSE",
+      "at": "packages/server/src/queue/QueueManager.ts:34",
+      "label": "look",
+      "why": "Certificates are not checked when Redis is reached over TLS."
+    },
+    {
+      "app": "mem0",
+      "rule": "MCP_AUTO_LAUNCH_ON_TRUST",
+      "at": "integrations/mem0-agent-plugin/mcp.json:1",
+      "label": "noise",
+      "why": "A plugin's own file, used after someone installs the plugin."
+    },
+    {
+      "app": "khoj",
+      "rule": "RAG_PICKLE_EMBEDDING_MODEL",
+      "at": "src/khoj/search_type/text_search.py:53",
+      "label": "noise",
+      "why": "Loads a file the app wrote itself."
+    },
+    {
+      "app": "OpenHands",
+      "rule": "CLICKFIX_PASTE_RUN",
+      "at": "src/services/secret-request.ts:57",
+      "label": "noise",
+      "why": "A line of interface text."
+    },
+    {
+      "app": "actual",
+      "rule": "CORS_WILDCARD",
+      "at": "packages/sync-server/src/app-cors-proxy.ts:225",
+      "label": "look",
+      "why": "The same proxy, on its answer."
+    },
+    {
+      "app": "Flowise",
+      "rule": "VIBE_PLACEHOLDER_SECRET",
+      "at": "packages/ui/src/views/docstore/DocStoreAPIDialog.jsx:43",
+      "label": "noise",
+      "why": "A placeholder in an example shown to the user."
+    },
+    {
+      "app": "LibreChat",
+      "rule": "Private Key in Environment Variable",
+      "at": "librechat.example.yaml:1833",
+      "label": "noise",
+      "why": "A commented-out example that names a variable."
+    },
+    {
+      "app": "OpenHands",
+      "rule": "DOCKER_NO_READ_ONLY_ROOT",
+      "at": "helm/agent-canvas/values.yaml:183",
+      "label": "noise",
+      "why": "An empty default in a chart template. The pod settings above it already turn off root."
+    },
+    {
+      "app": "actual",
+      "rule": "TLS_REJECT_UNAUTH_FALSE",
+      "at": "packages/desktop-electron/server-certificates.ts:195",
+      "label": "look",
+      "why": "The usual certificate check is off, and the code has its own check in its place. That check is worth reading."
+    },
+    {
+      "app": "hermes",
+      "rule": "PYTHON_SQL_FSTRING",
+      "at": "persistence/sqlite/conversation/_store/tool_preview.py:130",
+      "label": "noise",
+      "why": "The text put in is column names and fixed words written in the code."
+    },
+    {
+      "app": "hermes",
+      "rule": "CLICKFIX_PASTE_RUN",
+      "at": "scripts/update-test/HANDOFF.md:12",
+      "label": "noise",
+      "why": "A test note for maintainers. The script is from their own repository, at a fixed commit."
+    },
+    {
+      "app": "uptime-kuma",
+      "rule": "TLS_REJECT_UNAUTH_FALSE",
+      "at": "server/notification-providers/teltonika.js:51",
+      "label": "noise",
+      "why": "Only when the person setting up the router ticks a box that says so."
+    },
+    {
+      "app": "excalidraw",
+      "rule": "CICD_CURL_PIPE_BASH",
+      "at": ".github/workflows/sentry-production.yml:28",
+      "label": "look",
+      "why": "The release job runs a script from the web that is not pinned, next to its Sentry token."
+    }
+  ]
 }

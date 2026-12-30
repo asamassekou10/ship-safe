@@ -4,7 +4,7 @@
     {
       "id": "hermes",
       "role": "tuned-on",
-      "findings": 1542,
+      "findings": 1572,
       "high": 95,
       "criticals": [
         {
@@ -25,13 +25,13 @@
       "id": "open-webui",
       "role": "tuned-on",
       "findings": 178,
-      "high": 4,
+      "high": 3,
       "criticals": []
     },
     {
       "id": "OpenHands",
       "role": "tuned-on",
-      "findings": 185,
+      "findings": 198,
       "high": 10,
       "criticals": []
     },
@@ -64,15 +64,15 @@
     {
       "id": "LibreChat",
       "role": "round-1",
-      "findings": 1694,
-      "high": 38,
+      "findings": 41,
+      "high": 1,
       "criticals": []
     },
     {
       "id": "Flowise",
       "role": "round-1",
-      "findings": 528,
-      "high": 36,
+      "findings": 531,
+      "high": 34,
       "criticals": []
     },
     {
@@ -92,7 +92,7 @@
     {
       "id": "actual",
       "role": "round-2",
-      "findings": 223,
+      "findings": 227,
       "high": 16,
       "criticals": []
     },
@@ -162,8 +162,8 @@
     {
       "id": "juice-shop",
       "role": "vulnerable",
-      "findings": 333,
-      "high": 38,
+      "findings": 336,
+      "high": 39,
       "criticals": [
         {
           "key": "Private Key Block|lib/insecurity.ts:21",
@@ -242,15 +242,15 @@
           "label": "look"
         },
         {
-          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/unionSqlInjectionChallenge_3.ts:10",
-          "label": "look"
+          "key": "SSRF_USER_URL_FETCH|routes/profileImageUrlUpload.ts:24",
+          "label": "real"
         }
       ]
     },
     {
       "id": "pygoat",
       "role": "vulnerable",
-      "findings": 167,
+      "findings": 168,
       "high": 17,
       "criticals": [
         {
@@ -271,6 +271,10 @@
         },
         {
           "key": "UNSAFE_DESERIALIZE_PICKLE|dockerized_labs/insec_des_lab/main.py:40",
+          "label": "real"
+        },
+        {
+          "key": "PATH_TRAVERSAL_FS|dockerized_labs/ssrf_lab/app.py:22",
           "label": "real"
         },
         {
