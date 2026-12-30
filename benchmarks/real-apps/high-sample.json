@@ -1,0 +1,247 @@
+{
+ "version": "12.0",
+ "of": 1220,
+ "labelledBy": "the project, from the reported line",
+ "sample": [
+  {
+   "app": "excalidraw",
+   "rule": "GIT_HISTORY_SECRET",
+   "at": ".env.production:0",
+   "label": "look"
+  },
+  {
+   "app": "OpenHands",
+   "rule": "API_KEY_IN_URL",
+   "at": ".agents/skills/verify-openhands/scripts/control-openhands.test.mjs:1454",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "AGENT_ENV_FILE_ACCESS",
+   "at": "scripts/ci/verify_uv_lock.py:150",
+   "label": "noise"
+  },
+  {
+   "app": "Flowise",
+   "rule": "SQL_INJECTION_TEMPLATE_LITERAL",
+   "at": "packages/components/nodes/memory/AgentMemory/MySQLAgentMemory/mysqlSaver.ts:126",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "API_NO_AUTH_CHECK",
+   "at": "scripts/whatsapp-bridge/bridge.js:1045",
+   "label": "look"
+  },
+  {
+   "app": "documenso",
+   "rule": "GIT_HISTORY_SECRET",
+   "at": "apps/docs/content/docs/self-hosting/configuration/database.mdx:0",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "SQL_INJECTION_CONCAT",
+   "at": "persistence/sqlite/conversation/_store/usage.py:25",
+   "label": "noise"
+  },
+  {
+   "app": "Flowise",
+   "rule": "SQL_INJECTION_TEMPLATE_LITERAL",
+   "at": "packages/components/nodes/memory/AgentMemory/PostgresAgentMemory/pgSaver.ts:85",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "DEBUG_MODE_PRODUCTION",
+   "at": "hermes_cli/plugins.py:108",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "PYTHON_SQL_FSTRING",
+   "at": "persistence/sqlite/conversation/_store/uid_projection.py:434",
+   "label": "noise"
+  },
+  {
+   "app": "khoj",
+   "rule": "XSS_DANGEROUS_HTML",
+   "at": "src/interface/web/app/components/chatWoot/ChatwootWidget.tsx:10",
+   "label": "noise"
+  },
+  {
+   "app": "open-webui",
+   "rule": "RAG_EMBEDDING_API_EXPOSED",
+   "at": "backend/open_webui/routers/retrieval.py:463",
+   "label": "look"
+  },
+  {
+   "app": "firefly-iii",
+   "rule": "XSS_INNERHTML",
+   "at": "public/v1/lib/leaflet/leaflet-src.js:5414",
+   "label": "noise"
+  },
+  {
+   "app": "Flowise",
+   "rule": "RAG_UNSANITIZED_INGESTION",
+   "at": "packages/components/nodes/vectorstores/MongoDBAtlas/core.ts:100",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "CMD_INJECTION_EXEC_TEMPLATE",
+   "at": "apps/desktop/electron/remote-lifecycle.ts:1384",
+   "label": "look"
+  },
+  {
+   "app": "hermes",
+   "rule": "AGENT_CREDENTIAL_FORWARDING",
+   "at": "evals/compaction/scripts/codex_arm.py:160",
+   "label": "noise"
+  },
+  {
+   "app": "OpenHands",
+   "rule": "XSS_INNERHTML",
+   "at": "src/components/features/chat/mono-component.tsx:6",
+   "label": "look"
+  },
+  {
+   "app": "hermes",
+   "rule": "AGENT_REMOTE_EXEC_INSTRUCTION",
+   "at": "apps/docs/content/zh-Hans/getting-started/nix-setup.md:18",
+   "label": "noise"
+  },
+  {
+   "app": "actual",
+   "rule": "PII_IN_CONSOLE_LOG",
+   "at": "packages/sync-server/src/scripts/reset-password.ts:40",
+   "label": "noise"
+  },
+  {
+   "app": "mem0",
+   "rule": "AGENT_REMOTE_EXEC_INSTRUCTION",
+   "at": "docs/migration/oss-to-platform.mdx:61",
+   "label": "noise"
+  },
+  {
+   "app": "LibreChat",
+   "rule": "AGENT_ENV_FILE_ACCESS",
+   "at": "e2e/byom/run.mjs:41",
+   "label": "noise"
+  },
+  {
+   "app": "uptime-kuma",
+   "rule": "CMD_INJECTION_EXEC_TEMPLATE",
+   "at": "extra/rebase-pr.js:29",
+   "label": "noise"
+  },
+  {
+   "app": "outline",
+   "rule": "XSS_INNERHTML",
+   "at": "shared/editor/nodes/CheckboxItemView.ts:41",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "CODE_INJECTION_EVAL_GENERIC",
+   "at": "evals/first_token_overhead/desktop_driver.py:150",
+   "label": "noise"
+  },
+  {
+   "app": "actual",
+   "rule": "CORS_WILDCARD",
+   "at": "packages/sync-server/src/app-cors-proxy.ts:131",
+   "label": "look"
+  },
+  {
+   "app": "outline",
+   "rule": "DEPCONF_NO_SCOPE_REGISTRY",
+   "at": "package.json:0",
+   "label": "noise"
+  },
+  {
+   "app": "actual",
+   "rule": "DEPCONF_NO_SCOPE_REGISTRY",
+   "at": "package.json:0",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "CMD_INJECTION_EXEC_TEMPLATE",
+   "at": "apps/desktop/electron/remote-lifecycle.ts:245",
+   "label": "noise"
+  },
+  {
+   "app": "khoj",
+   "rule": "COMPOSE_AGENT_UNRESTRICTED_NETWORK",
+   "at": "docker-compose.yml:15",
+   "label": "noise"
+  },
+  {
+   "app": "LibreChat",
+   "rule": "PII_IN_CONSOLE_LOG",
+   "at": "config/reset-password.js:47",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "LLM_OUTPUT_TO_HTML",
+   "at": "apps/docs/src/components/mermaid.tsx:22",
+   "label": "noise"
+  },
+  {
+   "app": "OpenHands",
+   "rule": "CLICKFIX_PASTE_RUN",
+   "at": "src/services/secret-request.ts:57",
+   "label": "noise"
+  },
+  {
+   "app": "khoj",
+   "rule": "DOCKER_NO_USER",
+   "at": "Dockerfile:1",
+   "label": "look"
+  },
+  {
+   "app": "hermes",
+   "rule": "SQL_INJECTION_CONCAT",
+   "at": "cron/incidents.py:289",
+   "label": "noise"
+  },
+  {
+   "app": "Flowise",
+   "rule": "RAG_NO_TENANT_ISOLATION",
+   "at": "packages/components/nodes/vectorstores/Milvus/Milvus.ts:368",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "PYTHON_SUBPROCESS_SHELL",
+   "at": "gateway/session_shell.py:69",
+   "label": "look"
+  },
+  {
+   "app": "khoj",
+   "rule": "XSS_INNERHTML",
+   "at": "src/interface/desktop/chatutils.js:276",
+   "label": "look"
+  },
+  {
+   "app": "mem0",
+   "rule": "AGENT_ESCALATED_PERMISSIONS",
+   "at": "server/alembic/versions/004_unique_admin_role.py:26",
+   "label": "noise"
+  },
+  {
+   "app": "hermes",
+   "rule": "LLM_OUTPUT_TO_SHELL",
+   "at": "hermes_cli/source_releases.py:428",
+   "label": "noise"
+  },
+  {
+   "app": "LibreChat",
+   "rule": "AGENT_NETWORK_AND_FILE_ACCESS",
+   "at": "packages/api/src/agents/automations/call.ts:3",
+   "label": "noise"
+  }
+ ]
+}

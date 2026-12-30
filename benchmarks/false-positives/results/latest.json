@@ -7,15 +7,15 @@
       "id": "express",
       "repo": "expressjs/express",
       "commit": "a3714473feb3d2908add734d340e7755fd85e0a3",
-      "findings": 10,
+      "findings": 9,
       "critical": 0,
-      "high": 4,
-      "score": 88.2,
-      "grade": "B",
+      "high": 1,
+      "score": 90.2,
+      "grade": "A",
       "verdicts": {
         "confirmed": 0,
         "likely": 2,
-        "unknown": 7,
+        "unknown": 6,
         "refuted": 1
       }
     },
@@ -57,9 +57,9 @@
       "commit": "661317e6f91fe7c90306c2c48ea9354562ee9146",
       "findings": 4,
       "critical": 0,
-      "high": 4,
-      "score": 89.4,
-      "grade": "B",
+      "high": 1,
+      "score": 91.3,
+      "grade": "A",
       "verdicts": {
         "confirmed": 0,
         "likely": 0,
@@ -71,16 +71,16 @@
       "id": "hermes-agent",
       "repo": "NousResearch/hermes-agent",
       "commit": "743dc94ab90adb0529bb233b8498c6fd6ee0e020",
-      "findings": 636,
+      "findings": 582,
       "critical": 1,
-      "high": 248,
-      "score": 23.8,
+      "high": 192,
+      "score": 25.5,
       "grade": "F",
       "verdicts": {
-        "confirmed": 0,
-        "likely": 96,
-        "unknown": 332,
-        "refuted": 192
+        "confirmed": 1,
+        "likely": 84,
+        "unknown": 311,
+        "refuted": 170
       }
     }
   ],
@@ -90,8 +90,8 @@
       "repo": "OWASP/NodeGoat",
       "commit": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
       "findings": 53,
-      "critical": 9,
-      "high": 12,
+      "critical": 8,
+      "high": 7,
       "verdicts": {
         "confirmed": 6,
         "likely": 14,
@@ -109,13 +109,13 @@
       "id": "DVWA",
       "repo": "digininja/DVWA",
       "commit": "d45ba3c4e7efa7f023f25f58ab4af9912c887057",
-      "findings": 84,
+      "findings": 76,
       "critical": 17,
-      "high": 50,
+      "high": 33,
       "verdicts": {
         "confirmed": 0,
         "likely": 4,
-        "unknown": 71,
+        "unknown": 63,
         "refuted": 1
       },
       "mustDetect": [
@@ -129,12 +129,12 @@
   ],
   "summary": {
     "cleanProjects": 5,
-    "cleanFindings": 674,
+    "cleanFindings": 619,
     "cleanCriticalFindings": 1,
     "vulnerableProjects": 2,
-    "vulnerableFindings": 137,
-    "cleanConfirmed": 0,
-    "cleanRefuted": 197,
+    "vulnerableFindings": 129,
+    "cleanConfirmed": 1,
+    "cleanRefuted": 175,
     "vulnerableConfirmed": 6
   }
 }

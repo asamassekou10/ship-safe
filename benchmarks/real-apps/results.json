@@ -4,43 +4,48 @@
     {
       "id": "hermes",
       "role": "tuned-on",
-      "findings": 1797,
-      "high": 555,
-      "criticals": []
+      "findings": 1629,
+      "high": 377,
+      "criticals": [
+        {
+          "key": "PYTHON_SUBPROCESS_SHELL|.github/codeql/canaries/python/routes.py:80",
+          "label": "false"
+        }
+      ]
     },
     {
       "id": "open-webui",
       "role": "tuned-on",
-      "findings": 263,
-      "high": 107,
+      "findings": 236,
+      "high": 37,
       "criticals": []
     },
     {
       "id": "OpenHands",
       "role": "tuned-on",
-      "findings": 216,
-      "high": 111,
+      "findings": 188,
+      "high": 23,
       "criticals": []
     },
     {
       "id": "excalidraw",
       "role": "tuned-on",
-      "findings": 66,
-      "high": 26,
+      "findings": 60,
+      "high": 20,
       "criticals": []
     },
     {
       "id": "paperless-ngx",
       "role": "tuned-on",
-      "findings": 78,
-      "high": 22,
+      "findings": 65,
+      "high": 9,
       "criticals": []
     },
     {
       "id": "uptime-kuma",
       "role": "round-1",
-      "findings": 240,
-      "high": 68,
+      "findings": 218,
+      "high": 38,
       "criticals": [
         {
           "key": "CORS_CREDENTIALS_WILDCARD|server/util.ts:585",
@@ -51,106 +56,106 @@
     {
       "id": "LibreChat",
       "role": "round-1",
-      "findings": 1917,
-      "high": 675,
+      "findings": 1728,
+      "high": 174,
       "criticals": []
     },
     {
       "id": "Flowise",
       "role": "round-1",
-      "findings": 580,
-      "high": 203,
+      "findings": 549,
+      "high": 113,
       "criticals": []
     },
     {
       "id": "mealie",
       "role": "round-1",
-      "findings": 110,
-      "high": 36,
+      "findings": 96,
+      "high": 22,
       "criticals": []
     },
     {
       "id": "BookStack",
       "role": "round-1",
-      "findings": 92,
-      "high": 61,
+      "findings": 73,
+      "high": 42,
       "criticals": []
     },
     {
       "id": "actual",
       "role": "round-2",
-      "findings": 341,
-      "high": 159,
+      "findings": 245,
+      "high": 62,
       "criticals": []
     },
     {
       "id": "outline",
       "role": "round-2",
-      "findings": 242,
-      "high": 106,
+      "findings": 212,
+      "high": 51,
       "criticals": []
     },
     {
       "id": "healthchecks",
       "role": "round-2",
-      "findings": 62,
-      "high": 36,
+      "findings": 61,
+      "high": 22,
       "criticals": []
     },
     {
       "id": "wallabag",
       "role": "round-2",
-      "findings": 52,
-      "high": 18,
+      "findings": 45,
+      "high": 7,
       "criticals": []
     },
     {
       "id": "mem0",
       "role": "round-2",
-      "findings": 497,
-      "high": 217,
+      "findings": 465,
+      "high": 48,
       "criticals": []
     },
     {
       "id": "firefly-iii",
       "role": "round-3",
-      "findings": 144,
-      "high": 111,
+      "findings": 91,
+      "high": 36,
       "criticals": []
     },
     {
       "id": "wiki",
       "role": "round-3",
-      "findings": 206,
-      "high": 109,
+      "findings": 177,
+      "high": 55,
       "criticals": []
     },
     {
       "id": "documenso",
       "role": "round-3",
-      "findings": 301,
-      "high": 67,
+      "findings": 309,
+      "high": 27,
       "criticals": []
     },
     {
       "id": "saleor",
       "role": "round-3",
-      "findings": 44,
-      "high": 10,
+      "findings": 40,
+      "high": 6,
       "criticals": []
     },
     {
       "id": "khoj",
       "role": "round-3",
-      "findings": 201,
-      "high": 135,
+      "findings": 169,
+      "high": 51,
       "criticals": []
     },
     {
       "id": "juice-shop",
       "role": "vulnerable",
-      "findings": 377,
-      "high": 101,
+      "findings": 343,
+      "high": 63,
       "criticals": [
         {
           "key": "Private Key Block|lib/insecurity.ts:21",
@@ -215,18 +220,14 @@
         {
           "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/unionSqlInjectionChallenge_3.ts:10",
           "label": "look"
-        },
-        {
-          "key": "GIT_HISTORY_SECRET|infrastructure/terraform/networking.tf:0",
-          "label": "real"
         }
       ]
     },
     {
       "id": "pygoat",
       "role": "vulnerable",
-      "findings": 184,
-      "high": 103,
+      "findings": 177,
+      "high": 91,
       "criticals": [
         {
           "key": "AWS Access Key ID|dockerized_labs/sec_misconfig/app.py:58",
@@ -245,11 +246,11 @@
           "label": "real"
         },
         {
-          "key": "PYTHON_SQL_FSTRING|dockerized_labs/sql_injection_lab/app.py:51",
+          "key": "UNSAFE_DESERIALIZE_PICKLE|dockerized_labs/insec_des_lab/main.py:40",
           "label": "real"
         },
         {
-          "key": "UNSAFE_DESERIALIZE_PICKLE|dockerized_labs/insec_des_lab/main.py:40",
+          "key": "PYTHON_SQL_FSTRING|dockerized_labs/sql_injection_lab/app.py:51",
           "label": "real"
         }
       ]

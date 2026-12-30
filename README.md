@@ -66,21 +66,21 @@ We ran it on 22 pinned apps and read the code behind every critical.
 
 | | Criticals | Real | Worth a look | False |
 | --- | ---: | ---: | ---: | ---: |
-| 20 maintained apps | 1 | 0 | 1 | 0 |
-| 2 apps built to be vulnerable | 23 | 11 | 10 | 2 |
+| 20 maintained apps | 2 | 0 | 1 | 1 |
+| 2 apps built to be vulnerable | 22 | 10 | 10 | 2 |
 
 Those numbers come after we tuned on these apps. On apps it had never met, the first run was wrong far more often: 0 of 22 criticals were useful in the first round, 4 of 14 in the second, 0 of 1 in the third. We fixed the causes each time. The [benchmark](benchmarks/real-apps/) has every label, the reasons, and what it does not show.
 
-On four libraries with no known holes it reports 38 findings in total and no criticals ([data](benchmarks/false-positives/)):
+On four libraries with no known holes it reports 37 findings in total and no criticals ([data](benchmarks/false-positives/)):
 
 | | Findings | Critical | Grade |
 | --- | ---: | ---: | :---: |
-| [express](https://github.com/expressjs/express) | 10 | 0 | B |
+| [express](https://github.com/expressjs/express) | 9 | 0 | A |
 | [requests](https://github.com/psf/requests) | 7 | 0 | A |
 | [flask](https://github.com/pallets/flask) | 17 | 0 | B |
-| [chalk](https://github.com/chalk/chalk) | 4 | 0 | B |
+| [chalk](https://github.com/chalk/chalk) | 4 | 0 | A |
 
-Large apps still get many findings below critical, and often a D or an F. The grade counts everything we would look at, so read it as a to-do list and not as a verdict on the project.
+**High findings are much noisier.** The 20 maintained apps get 1,220 of them. We read a random 40, and 9 deserved a look. So start with the criticals. Large apps often get a D or an F. The grade counts everything we would look at, so read it as a to-do list and not as a verdict on the project.
 
 ### See the reasoning
 

@@ -65,7 +65,12 @@ existed are gone.
 - `ci` no longer waits up to 30 seconds after it has finished.
 - `pull_request_target` is reported only when the workflow checks out the pull
   request. An ID or a coordinate is not a card number. `|| node` is not a pipe.
-- One weakness on one line is reported once.
+- One weakness on one line is reported once, and a key that is still in the file is
+  not reported a second time from the git history.
+- **Fewer high findings on safe code.** Fixed text in `innerHTML`, `yaml.load` in
+  JavaScript, the browser's `DOMParser`, functions with "password" in their name,
+  and patterns with a separator in the repeat are no longer reported. An action
+  pinned to a tag, and an upload that keeps its file name, are medium.
 
 ### Removed
 - **Hermes rules for JavaScript functions Hermes never had,** the

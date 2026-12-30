@@ -15,15 +15,16 @@ A label is one of:
 - **look**: not proven, but a careful reviewer would want to see it
 - **false**: wrong, or nothing to act on
 
-A critical without a label fails the run. The labels, each with a reason, are in
+A critical without a label fails the run, and so does a **real** one that is no
+longer reported. The labels, each with a reason, are in
 [`labels.json`](labels.json).
 
 ## Results for 12.0
 
 | Apps | Criticals | Real | Worth a look | False |
 | --- | ---: | ---: | ---: | ---: |
-| 20 maintained apps | 1 | 0 | 1 | 0 |
-| 2 apps built to be vulnerable | 23 | 11 | 10 | 2 |
+| 20 maintained apps | 2 | 0 | 1 | 1 |
+| 2 apps built to be vulnerable | 22 | 10 | 10 | 2 |
 
 These are the numbers after we learned from every one of these apps, so they
 show the rules fit, not how they do on code they have not met.
@@ -52,8 +53,11 @@ few left on maintained apps, a percentage says little, so read the counts.
   apps say something about that, and we missed several of their holes until we
   read them: values that are trimmed or decoded on the way, `shell=True` on its
   own line, quotes inside SQL strings, and PHP altogether.
-- Anything about findings below critical. There are still many, and we have not
-  labelled them.
+- Much about findings below critical. The 20 maintained apps get 1,220 high
+  findings. We drew 40 at random ([list](high-sample.json)) and read the reported line of each: 9 deserved a
+  look, 31 did not, and none was a proven hole. Two cold reviews before the release
+  found the same problem, and eight rules were narrowed because of them. Before
+  that the count was 1,987.
 - An outside opinion. The project wrote the labels itself. If you disagree with
   one, please open an issue.
 - Dependency advisories. They change daily, so this runs with `--no-deps`.
