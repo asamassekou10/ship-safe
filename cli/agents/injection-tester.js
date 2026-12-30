@@ -183,8 +183,9 @@ const PATTERNS = [
   },
   {
     rule: 'XSS_INNERHTML',
+    // Fixed text and a call to a sanitiser are the two safe ways to use it.
     title: 'XSS via innerHTML Assignment',
-    regex: /\.innerHTML\s*=\s*(?!['"]<)/g,
+    regex: /\.innerHTML\s*=(?!=)(?!\s*(?:'[^'\n]*'|"[^"\n]*"|`[^`$\n]*`)\s*(?:[;,)}]|$)|\s*[\w.$]{0,60}(?:sanitize|purify|escapeHtml)\w{0,40}\()/gi,
     severity: 'high',
     cwe: 'CWE-79',
     owasp: 'A03:2021',
@@ -329,8 +330,10 @@ const PATTERNS = [
   },
   {
     rule: 'REDOS_NESTED_QUANTIFIER',
+    // Slow only when one repeat can be split in many ways: `(a+)+`. A fixed
+    // separator, as in `(-[a-z]+)*`, leaves one way to match.
     title: 'ReDoS: Nested Quantifiers in Regex',
-    regex: /\/[^/]*\([^)]*[+*][^)]*\)[+*][^/]*\//g,
+    regex: /\/[^/\n]*\((?:\?:)?(?:\[(?:\\.|[^\]\\])+\]|\\[a-zA-Z.]|[\w.])[+*](?:(?:\[(?:\\.|[^\]\\])+\]|\\[a-zA-Z.]|[\w.])[*?])*\)[+*][^/\n]*\//g,
     severity: 'high',
     cwe: 'CWE-1333',
     owasp: 'A03:2021',
@@ -443,8 +446,9 @@ const PATTERNS = [
   // ── XXE ────────────────────────────────────────────────────────────────────
   {
     rule: 'XXE_PARSER',
+    // The browser's DOMParser never loads external entities.
     title: 'XML External Entity (XXE) Injection',
-    regex: /(?:xml2js|libxmljs|DOMParser|parseString|parseXML)\s*(?:\.\w+\s*)?\(/g,
+    regex: /(?:xml2js|libxmljs|parseString|parseXML)\s*(?:\.\w+\s*)?\(/g,
     severity: 'high',
     cwe: 'CWE-611',
     owasp: 'A05:2017',
@@ -466,6 +470,7 @@ const PATTERNS = [
   },
   {
     rule: 'UNSAFE_DESERIALIZE_YAML',
+    langs: ['python'],   // js-yaml's `load` builds plain data
     title: 'Unsafe Deserialization: yaml.load()',
     regex: /\byaml\.load\s*\(\s*(?!.*Loader\s*=\s*yaml\.SafeLoader)/g,
     severity: 'high',

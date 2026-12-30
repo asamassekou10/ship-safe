@@ -100,7 +100,7 @@ const PATTERNS = [
     // ordinary data models and API response objects.
     regex: /\b(?:file|files\s*\[[^\]\n]+\]|req\s*\.\s*files?\s*(?:\[[^\]\n]+\])?)\s*\.\s*(?:originalname|filename)\b/g,
     skipComments: true,
-    severity: 'high',
+    severity: 'medium',
     cwe: 'CWE-434',
     owasp: 'A04:2021',
     confidence: 'low',

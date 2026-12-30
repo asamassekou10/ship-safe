@@ -109,9 +109,10 @@ const PATTERNS = [
   // ── CICD-SEC-8: Ungoverned Usage of 3rd Party Services ────────────────────
   {
     rule: 'CICD_UNPINNED_ACTION',
+    // Worth doing, and not a hole: someone has to take over the action first.
     title: 'CI/CD: Unpinned GitHub Action (mutable tag)',
     regex: /uses\s*:\s*[\w.-]+\/[\w.-]+@(?![\da-f]{40}\b)[\w./-]+/g,
-    severity: 'high',
+    severity: 'medium',
     cwe: 'CWE-829',
     owasp: 'CICD-SEC-8',
     description: 'GitHub Action not pinned to a full commit SHA. Mutable tags (@main, @master, @v1, @v1.2.3) can be force-pushed to malicious commits — the technique used in the 2026 Trivy/TeamPCP attack that compromised 10,000+ pipelines.',

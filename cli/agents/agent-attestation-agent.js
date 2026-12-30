@@ -79,7 +79,7 @@ const PATTERNS = [
   {
     rule: 'AGENT_MANIFEST_NO_SIGNATURE',
     title: 'Agent: Manifest loaded without signature verification',
-    regex: /(?:loadManifest|readManifest|parseManifest|loadConfig|readConfig|parseConfig)\s*\([^)]{0,80}\)(?!\s*\.(?:verify|checkSignature|assertIntegrity))/gi,
+    regex: /(?<!\bfunction\s)(?<!\bdef\s)\b(?:loadManifest|readManifest|parseManifest)\s*\([^)]{0,80}\)(?!\s*\.(?:verify|checkSignature|assertIntegrity))/gi,
     severity: 'high',
     cwe: 'CWE-345',
     owasp: 'ASI-10',

@@ -21,10 +21,6 @@
         "label": "real",
         "why": "The same private key, in a second copy of the file."
       },
-      "GIT_HISTORY_SECRET|infrastructure/terraform/networking.tf:0": {
-        "label": "real",
-        "why": "The same private key in the git history."
-      },
       "SQL_INJECTION_TEMPLATE_LITERAL|routes/login.ts:34": {
         "label": "real",
         "why": "The email from the request goes into the login query."

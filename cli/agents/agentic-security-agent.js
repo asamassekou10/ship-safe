@@ -111,8 +111,9 @@ const PATTERNS = [
   },
   {
     rule: 'AGENT_CREDENTIAL_FORWARDING',
+    skipComments: true,
     title: 'Agent: Credentials Passed Between Tools',
-    regex: /(?:tool|function|action)[\s\S]{0,300}(?:credential|password|secret|token|apiKey|api_key)[\s\S]{0,100}(?:forward|pass|send|share|propagate|next)/gi,
+    regex: /(?:tool|agent|action)[\s\S]{0,300}(?:credential|password|secret|token|apiKey|api_key)[\s\S]{0,100}(?<![a-z])(?:forward|pass|send|share|propagate)(?:s|es|ed|ing|_\w+)?\b/gi,
     severity: 'high',
     cwe: 'CWE-522',
     owasp: 'A07:2021',
@@ -425,7 +426,7 @@ const AGENT_STRUCTURAL_RULES = [
       // A tool schema read straight off the request, whatever it is then
       // spliced into.
       const toolShapedUntrustedRead =
-        /\b(?:req|request|body|params|query|ctx)\.[\w.]*tool[\w.]*/i.test(content);
+        /\b(?:req|request|body|params|query|ctx)\.(?:\w+\.){0,3}(?:available_?)?(?:tools|tool_?(?:definitions?|schemas?|list))\b/i.test(content);
 
       // The Kimi K3 shape: the schema never lands in a `tools` array at all,
       // it is concatenated into a system or developer message. The tool
