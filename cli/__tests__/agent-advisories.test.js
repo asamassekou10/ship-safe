@@ -404,6 +404,7 @@ describe('the shipped advisory table', () => {
       'WORKSPACE_DEVCONTAINER_INIT',
       'WORKSPACE_ENVRC_EXEC',
       'WORKSPACE_AGENT_HOOK_CONFIG',
+      'WORKSPACE_HERMES_MODULE_SHADOW',
     ]);
 
     for (const entry of table.entries) {

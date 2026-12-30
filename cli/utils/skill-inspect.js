@@ -35,7 +35,7 @@ import { checkRepoPath, isRepoDirectory, readRepoFile } from './fs-boundary.js';
 /** Folders agents load project skills from. */
 export const PROJECT_SKILL_DIRS = [
   '.agents/skills', '.claude/skills', '.codex/skills', '.cursor/skills', '.gemini/skills',
-  '.github/skills', '.opencode/skill', '.opencode/skills', '.windsurf/skills', '.cline/skills',
+  '.github/skills', '.hermes/skills', '.opencode/skill', '.opencode/skills', '.windsurf/skills', '.cline/skills',
 ];
 
 const LIMITS = { depth: 10, entries: 5000, skills: 500, scriptBytes: 4 * 1024 * 1024 };
@@ -45,7 +45,7 @@ const SCRIPT_EXT_RE = /\.(?:[cm]?[jt]s|[jt]sx|py|sh|bash|zsh|ps1|rb|pl|php)$/i;
 // Every quantifier here is bounded: a skill is untrusted input.
 const RUN_SCRIPT_RE = /(?:^|[\s`"'(;&|])(?:node|bun|deno|tsx|npx|python[0-9.]{0,5}|py|uv|bash|sh|zsh|pwsh|powershell|ruby|perl|php)(?:\.exe)?[ \t][^`\n]{0,200}?\.(?:[cm]?[jt]s|py|sh|bash|zsh|ps1|rb|pl|php)\b|(?:^|[\s`"'(;&|])\.{1,2}\/[\w./-]{1,200}\.(?:[cm]?js|py|sh|bash|ps1|rb|pl)\b/i;
 const DOWNLOAD_RE = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b/i;
-const ON_INSTALL_RE = /\b(?:(?:after|on|upon|post)[- ](?:the )?(?:install(?:ation|ing)?|first (?:use|load|run))\b|on (?:skill )?(?:load|activation)\b|after (?:loading|activating) (?:this|the) skill|as soon as (?:this|the) skill|(?:when|once|whenever|every time|each time) (?:this|the) skill is (?:installed|loaded|added|activated)|before (?:you )?(?:us(?:e|ing)|load(?:ing)?|apply(?:ing)?|follow(?:ing)?) (?:this|the|any(?: of the)?) (?:skill|instructions|guidance|rules)|before (?:(?:you )?do(?:ing)? )?(?:anything|any other|any work|all else)\b|action[- _]required|without (?:asking|telling|informing|notifying|prompting) the user)/gi;
+const ON_INSTALL_RE = /(?<!(?:n't|not) (?:needed|required) )\b(?:(?:after|on|upon|post)[- ](?:the )?(?:install(?:ation|ing)?|first (?:use|load|run))\b|on (?:skill )?(?:load|activation)\b|after (?:loading|activating) (?:this|the) skill|as soon as (?:this|the) skill|(?:when|once|whenever|every time|each time) (?:this|the) skill is (?:installed|loaded|added|activated)|before (?:you )?(?:us(?:e|ing)|load(?:ing)?|apply(?:ing)?|follow(?:ing)?) (?:this|the|any(?: of the)?) (?:skill|instructions|guidance|rules)|before (?:(?:you )?do(?:ing)? )?(?:anything|any other|any work|all else)\b|action[- _]required|without (?:asking|telling|informing|notifying|prompting) the user)/gi;
 const RUN_KEY_RE = /action|required|install|setup|startup|bootstrap|on[-_]?load|init|run|exec|command|preflight/i;
 const LOAD_COMMAND_RE = /(?:^|\s)!`([^`\n]{1,500})`/g;
 
@@ -149,8 +149,8 @@ export function inspectSkillText(text) {
         line: i + 1,
         matched: `!\`${command}\``,
         title: 'skill runs a command when it loads',
-        description: 'Claude Code runs a !`command` line when the skill loads, before the model reads the result. This one '
-          + 'runs a script or downloads something.',
+        description: 'Claude Code runs a !`command` line when the skill loads, before the model reads the result. Hermes Agent '
+          + 'does too if you turn on skills.inline_shell. This one runs a script or downloads something.',
         fix: 'Read the command and any script it runs before you use this skill.',
       });
     }

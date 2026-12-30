@@ -47,6 +47,7 @@ import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config
 import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE } from './agent-config-scanner.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { parseToml } from '../utils/toml.js';
+import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js';
 import { findProjectSkills, inspectSkillFolder } from '../utils/skill-inspect.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 
@@ -750,6 +751,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       findings = findings.concat(this._checkCodexNotify(rootPath));
       findings = findings.concat(this._checkGeminiCommands(rootPath));
       findings = findings.concat(this._checkSkills(rootPath));
+      findings = findings.concat(this._checkHermes(rootPath));
       findings = findings.concat(this._checkUninspectable(rootPath));
     }
 
@@ -2208,6 +2210,17 @@ export class WorkspaceTrustAgent extends BaseAgent {
     return findings;
   }
 
+  /** Files Hermes Agent takes from a repository, other than skills. */
+  _checkHermes(rootPath) {
+    return inspectHermesProject(rootPath, isDangerousCommand).map((f) => createFinding({
+      ...f,
+      matched: this._quote(f.matched),
+      title: `Workspace Trust: ${this._quote(f.title)}`,
+      category: this.category,
+      confidence: 'high',
+    }));
+  }
+
   /**
    * Files that exist but could not be checked. An agent may still accept a
    * file this scanner cannot read, so it must not count as clean.
@@ -2215,7 +2228,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkUninspectable(rootPath) {
     const findings = [];
     const json = [...new Set([...AGENT_HOOK_CONFIGS, ...PROJECT_MCP_FILES, '.vscode/tasks.json',
-      '.devcontainer.json', '.devcontainer/devcontainer.json'])];
+      HERMES_RECIPE, '.devcontainer.json', '.devcontainer/devcontainer.json'])];
 
     for (const rel of [...json, CODEX_CONFIG, '.envrc']) {
       const file = path.join(rootPath, rel);

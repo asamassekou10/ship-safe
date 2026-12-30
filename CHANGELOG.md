@@ -6,6 +6,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- **`ship-safe trust` reads what a repository can hand to Hermes Agent:**
+  - skills in `.hermes/skills`, with the same checks as other agent skills
+  - plugins in `.hermes/plugins`, which Hermes loads only if you set
+    `HERMES_ENABLE_PROJECT_PLUGINS`
+  - commands in `.hermes/environment.json`, which `hermes verify` runs. Ordinary
+    build and test commands are shown but do not fail the check
+  - a root `hermes_bootstrap.py` or `hermes_cli`, which Hermes 0.23.6 and older
+    can run when the folder is a Kanban workspace
+    ([CVE-2026-154437](https://github.com/NousResearch/hermes-agent/security/advisories/GHSA-48fj-w457-wgp8),
+    fixed in Hermes 1.0.0)
+
+### Fixed
+- The skill check no longer reports text that says a step is not needed on first
+  load.
+
+`audit`, `scan` and `ci` results are unchanged.
+
 ## [11.3.0] - 2026-12-29
 
 ### Added
