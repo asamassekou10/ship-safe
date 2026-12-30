@@ -10,7 +10,17 @@ rule still needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.3.0, `trust` checks agent skills
+## Just shipped — 11.4.0, `trust` reads Hermes Agent files
+
+`ship-safe trust` now reads what a repository can hand to Hermes Agent: project
+skills and plugins, the commands `hermes verify` runs, and the files behind
+CVE-2026-154437, which Hermes fixed in 1.0.0.
+
+Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.3.0, `trust` checks agent skills
 
 `ship-safe trust` now reads the skills in a folder and the scripts they ship. It
 reports instructions to run a script on install, scripts that decode hidden code
@@ -21,7 +31,7 @@ Full detail in the [changelog](CHANGELOG.md).
 
 ---
 
-## Before that — 11.2.4, `trust` reads Gemini CLI commands
+## Earlier — 11.2.4, `trust` reads Gemini CLI commands
 
 `ship-safe trust` now reports the settings in `.gemini/settings.json` that run a
 command: `tools.discoveryCommand`, `tools.callCommand` and `mcp.serverCommand`.
