@@ -72,6 +72,22 @@
       "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginBenderChallenge_3.ts:15": {
         "label": "false",
         "why": "Only a hash is put into the query. The email is bound."
+      },
+      "NOSQL_INJECTION_WHERE|routes/showProductReviews.ts:36": {
+        "label": "real",
+        "why": "The product id from the request goes into a $where expression when the challenge is switched on."
+      },
+      "PATH_TRAVERSAL_FS|routes/vulnCodeFixes.ts:83": {
+        "label": "false",
+        "why": "The key from the request picks the file, but only when a file in the folder already starts with it. The check is in another function."
+      },
+      "PATH_TRAVERSAL_FS|routes/vulnCodeSnippet.ts:90": {
+        "label": "false",
+        "why": "The key from the request picks the file, but an unknown key stops earlier. The check is in another function."
+      },
+      "SQL_INJECTION_CONCAT|data/static/codefixes/dbSchemaChallenge_1.ts:5": {
+        "label": "look",
+        "why": "Real SQL injection, in a wrong answer of a quiz. The app shows this file and does not run it."
       }
     },
     "pygoat": {
@@ -98,12 +114,24 @@
       "PYTHON_SQL_FSTRING|dockerized_labs/sql_injection_lab/app.py:51": {
         "label": "real",
         "why": "The username and password from the form go into the query."
+      },
+      "SSRF_PYTHON_REQUESTS|dockerized_labs/ssrf_lab/app.py:37": {
+        "label": "real",
+        "why": "The address from the form is fetched, and the answer is shown."
       }
     },
     "hermes": {
       "PYTHON_SUBPROCESS_SHELL|.github/codeql/canaries/python/routes.py:80": {
         "label": "false",
-        "reason": "A test route that is unsafe on purpose, to check that CodeQL reports it. It is never mounted, so there is nothing to act on."
+        "why": "A test route that is unsafe on purpose, to check that CodeQL reports it. It is never mounted, so there is nothing to act on."
+      },
+      "PATH_TRAVERSAL_FS|scripts/whatsapp-bridge/bridge.js:1094": {
+        "label": "false",
+        "why": "Sending a file is what this endpoint is for. It listens on this machine only and callers need its secret."
+      },
+      "SSRF_PYTHON_REQUESTS|.github/codeql/canaries/python/routes.py:86": {
+        "label": "false",
+        "why": "A test route that is unsafe on purpose, to check that CodeQL reports it. It is never mounted, so there is nothing to act on."
       }
     }
   }

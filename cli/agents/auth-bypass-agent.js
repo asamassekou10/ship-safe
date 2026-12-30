@@ -299,7 +299,7 @@ const PATTERNS = [
   {
     rule: 'WEAK_CRYPTO_ECB',
     title: 'Weak Cryptography: ECB Mode',
-    regex: /(?:AES|DES).*ECB|createCipheriv\s*\(\s*['"](?:aes-\d+-ecb|des-ecb)['"]/gi,
+    regex: /\b(?:AES|DES)[\w.\-/ ]{0,20}ECB\b(?!_)|createCipheriv\s*\(\s*['"](?:aes-\d+-ecb|des-ecb)['"]/gi,
     severity: 'high',
     cwe: 'CWE-327',
     owasp: 'A02:2021',

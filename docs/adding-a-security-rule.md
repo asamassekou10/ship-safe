@@ -94,11 +94,16 @@ A rule that fires on healthy repositories is worse than no rule, because it teac
 | `WORKSPACE_GIT_HOOKS_PATH` | husky and lefthook, which redirect hooks by design |
 | `WORKSPACE_GIT_HOOK_PRESENT` | git's shipped `*.sample` hooks |
 | `WORKSPACE_TASK_AUTORUN` | any task without `runOptions.runOn: folderOpen` |
-| `WORKSPACE_ENVRC_EXEC` | variable assignments and direnv stdlib helpers such as `layout node` |
+| `WORKSPACE_ENVRC_EXEC` | variable assignments and direnv stdlib helpers such as `layout node`. `use flake`, `use nix` and `source_env` are `low`, and only in `ship-safe trust` |
 | `WORKSPACE_AGENT_HOOK_CONFIG` | Ship Safe's own `ship-safe guard` hook, and forms `CLAUDE_HOOK_*` already reports (only in a full scan: `ship-safe trust` runs this agent alone, so there it reports every form) |
 | `WORKSPACE_AGENT_COMMAND_SETTING` | plain `aws sso login` and `gcloud auth login`, `NODE_OPTIONS` that loads no code, and in a full scan `.claude/settings.local.json` |
 | `WORKSPACE_DEVCONTAINER_INIT` | dev container tasks without `runOptions.runOn: folderOpen`. Only `ship-safe trust` reports the tasks |
-| `MCP_AUTO_LAUNCH_ON_TRUST` (in `ship-safe trust`) | remote servers that run nothing locally, and Codex servers with `enabled = false` |
+| `MCP_AUTO_LAUNCH_ON_TRUST` (in `ship-safe trust`) | remote servers that run nothing locally, and Codex, OpenCode and Kiro servers that are switched off |
+| `WORKSPACE_AGENT_REDIRECT`, `WORKSPACE_AGENT_LOOSENED` (in `ship-safe trust`) | the providers' own addresses, loopback proxies, and `allow` rules for a named command such as `Bash(npm test:*)` |
+| `WORKSPACE_AGENT_PLUGIN` (same) | none: OpenCode runs every plugin it finds, so presence is the finding |
+| `WORKSPACE_AGENT_COMMAND_FILE` (same) | `` !`command` `` lines that run no script and download nothing |
+| `HIDDEN_AGENT_TEXT` (in `ship-safe trust` and `scan-skill`) | HTML comments in general, also ones addressed to agents, and single zero-width joiners |
+| `INSTRUCTION_HARMFUL_TEXT` (in `ship-safe trust`) | `curl https://… \| sh` in ordinary install steps |
 | `WORKSPACE_CONFIG_UNREADABLE` | missing and empty files. Only `ship-safe trust` reports it |
 | `SKILL_RUN_ON_INSTALL` (in `ship-safe trust` and `scan-skill`) | an instruction to run a script that is not tied to install, load or "before anything else" |
 | `SKILL_RUN_ON_LOAD` (same) | `` !`command` `` lines that run no script and download nothing |
@@ -111,6 +116,10 @@ A rule that fires on healthy repositories is worse than no rule, because it teac
 | `AGENT_CONFIG_MCP_AUTO_ENABLE` / `AGENT_CONFIG_TOOL_PATH_OVERRIDE` | the developer's own untracked `.claude/settings.local.json` |
 
 Exempt by the specific evidence, not by the label. The filter exemption matches the LFS command, not the filter named `lfs`, so a hostile entry cannot claim the name and inherit the exemption. The husky exemption requires an installed marker file, not just a `.husky` directory. The Ship Safe hook exemption matches the invocation, so a repository cannot opt itself out by writing the scanner's name into a comment.
+
+### Report a named value only when it is traced
+
+Every program reads files and fetches URLs from variables, so a rule for `readFile(name)` cannot stand on its pattern. Give the rule `needsTrace: true` and the finding is dropped unless a request value is followed to it. Give it `argument: 'first'` and only that argument is followed: a request value in the body of a `fetch` does not choose where it goes.
 
 ### Do not report the same line twice
 

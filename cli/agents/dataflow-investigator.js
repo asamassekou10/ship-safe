@@ -95,16 +95,16 @@ export const LANGUAGES = {
       { re: /\bc\.req\.(?:valid|query|param|header|json|text|parseBody)\s*\(/, what: 'the HTTP request' },
       { re: /\bctx\.(?:request|query|params|body|headers)\b/,                          what: 'the HTTP request' },
       { re: /\bevent\.(?:body|queryStringParameters|pathParameters|headers)\b/,        what: 'the invocation event' },
-      { re: /\b(?:searchParams|URLSearchParams)\b/,                                    what: 'the URL query string' },
+      { re: /\b(?:searchParams|URLSearchParams)\b/,                                    what: 'the URL query string', serverOnly: true },
       { re: /\bformData\.(?!append\b|set\b|delete\b)\w+|\bObject\.fromEntries\s*\(\s*formData\b/, what: 'submitted form data' },
       { re: /\bprocess\.argv\b/,          what: 'the command line',  ceiling: 'likely', because: OPERATOR_CONTROLLED },
       { re: /\bprocess\.env\b/,           what: 'the environment',   ceiling: 'likely', because: OPERATOR_CONTROLLED },
       { re: /\bawait\s+(?:req|request)\.(?:json|text|formData)\s*\(/,                  what: 'the HTTP request body' },
       { re: /\bawait\s+(?:\w+\.)*(?:llm|openai|anthropic|gemini|chatModel)\b[\w.]*\s*\(/i, what: 'model output' },
       { re: /\b(?:completion|response|message|choice)s?\.(?:content|text|message|output)\b/, what: 'model output' },
-      { re: /\b(?:window\.)?location\.(?:hash|search|href|pathname)\b|\bdocument\.(?:URL|referrer|documentURI)\b/, what: 'the page URL, which the person following a link controls' },
-      { re: /\bdocument\.cookie\b|\bwindow\.name\b/,                                  what: 'browser state a same-site page can set' },
-      { re: /\bevent\.data\b|\b(?:message|msg)Event\.data\b/,                          what: 'a postMessage payload, which any window holding a reference can send' },
+      { re: /\b(?:window\.)?location\.(?:hash|search|href|pathname)\b|\bdocument\.(?:URL|referrer|documentURI)\b/, what: 'the page URL, which the person following a link controls', browser: true },
+      { re: /\bdocument\.cookie\b|\bwindow\.name\b/,                                  what: 'browser state a same-site page can set', browser: true },
+      { re: /\bevent\.data\b|\b(?:message|msg)Event\.data\b/,                          what: 'a postMessage payload, which any window holding a reference can send', browser: true },
 
       // Data from elsewhere rather than from an attacker directly. It is the
       // classic stored-XSS path and it is also how most applications legitimately
@@ -117,8 +117,10 @@ export const LANGUAGES = {
 
     sanitizers: [
       { re: /\b(?:parseInt|parseFloat|Number|BigInt)\s*\(/,        what: 'numeric coercion' },
-      { re: /\bencodeURIComponent\s*\(/,                           what: 'URI encoding' },
-      { re: /\b(?:escape|escapeHtml|sanitize\w*|purify|DOMPurify\.sanitize)\s*\(/i, what: 'escaping or sanitization' },
+      { re: /\bencodeURIComponent\s*\(/,                           what: 'URI encoding', fits: /XSS|HTML|SSRF|URL|REDIRECT|PATH/ },
+      { re: /\bpath\.basename\s*\(/,                             what: 'path.basename', fits: /PATH|FILENAME/ },
+      { re: /\b(?:escapeHtml|DOMPurify\.sanitize|sanitizeHtml)\s*\(/i, what: 'HTML escaping', fits: /XSS|HTML/ },
+      { re: /\b(?:escape|sanitize(?!Html)\w*|purify)\s*\(/i,     what: 'escaping or sanitization' },
       { re: /\b\w*(?:[sS]chema|validator)\w*\.(?:parse|validate|assert)\s*\(/,      what: 'schema validation' },
       { re: /\bz\.[\w.]+\.parse\s*\(/,                             what: 'zod validation' },
       { re: /\b(?:validate|assertValid|checkAllowed|isAllowed)\w*\s*\(/i,           what: 'an explicit validation call' },
@@ -157,8 +159,11 @@ export const LANGUAGES = {
 
     sanitizers: [
       { re: /\b(?:int|float|bool)\s*\(/,                       what: 'numeric coercion' },
-      { re: /\b(?:shlex\.quote|urllib\.parse\.quote|quote_plus|re\.escape)\s*\(/, what: 'quoting or escaping' },
-      { re: /\b(?:escape|bleach\.clean|html\.escape|sanitize\w*)\s*\(/i, what: 'escaping or sanitization' },
+      { re: /\bshlex\.quote\s*\(/,                            what: 'shell quoting', fits: /CMD|COMMAND|SHELL|SUBPROCESS|EXEC/ },
+      { re: /\b(?:urllib\.parse\.quote|quote_plus)\s*\(/,     what: 'URL quoting', fits: /XSS|HTML|SSRF|URL|REDIRECT|PATH/ },
+      { re: /\b(?:os\.path\.basename|secure_filename)\s*\(/,  what: 'a file name without folders', fits: /PATH|FILENAME/ },
+      { re: /\b(?:bleach\.clean|html\.escape|markupsafe\.escape)\s*\(/i, what: 'HTML escaping', fits: /XSS|HTML/ },
+      { re: /(?<!html\.)(?<!re\.)(?<!markupsafe\.)\b(?:escape|sanitize\w*)\s*\(/i, what: 'escaping or sanitization' },
       { re: /\b\w*(?:Schema|Model)\w*\.(?:parse_obj|model_validate|validate)\s*\(/, what: 'schema validation' },
       { re: /\b(?:validate|assert_valid|is_allowed|check_allowed)\w*\s*\(/i, what: 'an explicit validation call' },
       { re: /\bALLOW(?:ED|LIST)\w*\s*(?:\.__contains__|\bin\b)/i,  what: 'an allowlist membership test' },
@@ -188,7 +193,7 @@ function languageFor(file) {
  * Everything else — secrets, supply chain, configuration, licensing — is about
  * the value being present, not about where it came from.
  */
-const TAINT_CATEGORIES = new Set(['vulnerability', 'api', 'injection', 'auth', 'llm']);
+const TAINT_CATEGORIES = new Set(['vulnerability', 'api', 'injection', 'auth', 'llm', 'ssrf']);
 
 /**
  * Some detectors point at a dangerous-looking data shape, not a complete
@@ -272,7 +277,9 @@ export class DataflowInvestigator {
       const lines = this._read(finding.file, fileCache);
       if (!lines) continue;
 
-      const trace = this._trace(finding, lines, languageFor(finding.file));
+      let trace = this._trace(finding, lines, languageFor(finding.file));
+      const check = finding.needsTrace && finding.traceText && trace?.verdict === 'confirmed' ? checkedOnTheWay(trace, lines, finding) : null;
+      if (check) trace = { ...trace, verdict: 'likely', rationale: `${trace.rationale} Line ${check} looks like a check on it, which Ship Safe did not judge.` };
       if (!trace) continue;
 
       const ceiling = VERDICT_CEILINGS.get(finding.rule);
@@ -326,8 +333,11 @@ export class DataflowInvestigator {
   // ── The trace ────────────────────────────────────────────────────────────
 
   _trace(finding, lines, lang) {
-    const sinkLine = lines[finding.line - 1];
-    if (sinkLine === undefined) return null;
+    this._rule = finding.rule;
+    if (lines[finding.line - 1] === undefined) return null;
+    // Some rules name the one argument that matters. A request value in the
+    // body of a `fetch` does not choose where it goes.
+    const sinkLine = finding.traceText ? this._carried(finding.traceText, lang) : lines[finding.line - 1];
 
     // A comment is not code that runs. Tracing one confirmed `eval(req.body.x)`
     // written as an example in this project's own documentation — three
@@ -337,17 +347,26 @@ export class DataflowInvestigator {
 
     const hops = [{
       line: finding.line,
-      excerpt: sinkLine.trim().slice(0, 120),
+      excerpt: lines[finding.line - 1].trim().slice(0, 120),
       text: `value reaches ${finding.rule} here`,
       file: finding.file,
     }];
 
-    // A source written directly into the sink needs no walk.
-    const direct = matchAny(lang.sources, sinkLine);
+    // A source written directly into the sink needs no walk, unless it is
+    // cleaned on the way in: `LIMIT ${Number(req.query.limit)}` carries a number.
+    const live = liveInput(sinkLine, finding.file, finding.rule);
+    const direct = this._source(live, lang, lines);
     if (direct) {
       return {
         verdict: direct.ceiling || 'confirmed',
         rationale: `The value passed to the sink comes directly from ${direct.what}, with no intervening assignment to validate it.${ceilingNote(direct)}`,
+        hops,
+      };
+    }
+    if (this._source(sinkLine, lang, lines) && remainingInputs(live, lang).length === 0) {
+      return {
+        verdict: 'refuted',
+        rationale: 'The request value is turned into a number, escaped, or only used to choose between fixed values before it reaches the sink.',
         hops,
       };
     }
@@ -374,7 +393,7 @@ export class DataflowInvestigator {
       // That made the tool's own remediation not clear its own finding —
       // `DOMPurify.sanitize` is in the list below and is what the fix text
       // recommends, and wrapping the value in it left the finding untouched.
-      const wrapped = sanitizedAtSink(seed, sinkLine, lang, escapers);
+      const wrapped = sanitizedAtSink(seed, sinkLine, lang, escapers, finding.rule);
       if (wrapped) {
         return {
           verdict: 'refuted',
@@ -422,6 +441,22 @@ export class DataflowInvestigator {
    * a branch the sink is not in never settles the question: the search goes on,
    * a tainted answer wins, and "safe" needs every one of them to be safe.
    */
+  /**
+   * The untrusted source a piece of code reads, if any. A page's own address
+   * means nothing for a server's files or requests, and `searchParams` may be
+   * either, so there it counts only in a file that handles requests.
+   */
+  _source(text, lang, lines) {
+    const onServer = /^(?:SSRF|PATH_TRAVERSAL)/.test(this._rule);
+    return lang.sources.find((s) => s.re.test(text)
+      && !(onServer && (s.browser || (s.serverOnly && !readsRequestUrl(text, lines))))) ?? null;
+  }
+
+  /** For a request address, only the part that picks the host. */
+  _carried(expr, lang) {
+    return /^SSRF/.test(this._rule) ? addressHead(expr, lang) : expr;
+  }
+
   _walk(name, fromLine, lines, hops, depth, file, lang, useLine = fromLine) {
     if (depth >= MAX_HOPS) return null;
     // Every branch can split the search in two. Past the budget the answer is
@@ -448,7 +483,7 @@ export class DataflowInvestigator {
   _resolve(name, assigned, i, lines, hops, depth, file, lang) {
     const line = lines[i];
     // `x ? 'a' : 'b'` and `TABLE[x]` pick a value. They do not carry x.
-    const rhs = carriedValue(assigned, lang);
+    const kept = this._carried(carriedValue(assigned, lang), lang);
 
     const hop = {
       line: i + 1,
@@ -458,8 +493,11 @@ export class DataflowInvestigator {
     };
     const path_ = [...hops, hop];
 
-    const sanitizer = matchAny(lang.sanitizers, rhs);
-    if (sanitizer) {
+    // Cleaning one part says nothing about the rest: `Number(a) + b` still
+    // carries b.
+    const sanitizer = matchAny(sanitizersFor(lang, this._rule), kept) || allowlisted(assigned, lang);
+    const rhs = sanitizer ? withoutCleaned(kept, lang, this._rule) : kept;
+    if (sanitizer && (allowlisted(assigned, lang) || (!this._source(rhs, lang, lines) && remainingInputs(rhs, lang).length === 0))) {
       return {
         verdict: 'refuted',
         rationale: `${name} is the result of ${sanitizer.what} on the path to the sink, so the value reaching it is not the caller's to shape.`,
@@ -476,7 +514,7 @@ export class DataflowInvestigator {
     //
     // Transforms are the exception: JSON.parse and its neighbours return
     // their input in another form, so taint really does pass through them.
-    const source = matchAny(lang.sources, rhs);
+    const source = this._source(rhs, lang, lines);
     if (source && sourceOnlyInsideOpaqueCall(rhs, source.re)) {
       return null;
     }
@@ -492,6 +530,15 @@ export class DataflowInvestigator {
       return {
         verdict: 'refuted',
         rationale: `${name} resolves to a literal written into the source, so no caller controls the value reaching the sink.`,
+        hops: path_,
+      };
+    }
+
+    // `x === 'desc' ? 'DESC' : 'ASC'`: only fixed values are left, and no call.
+    if (rhs !== assigned && !/[\w$\])]\s*\(/.test(stripStrings(rhs)) && !this._source(rhs, lang, lines) && remainingInputs(rhs, lang).length === 0) {
+      return {
+        verdict: 'refuted',
+        rationale: `${name} is one of the fixed values written on that line, so the caller can only choose between them.`,
         hops: path_,
       };
     }
@@ -522,6 +569,9 @@ export class DataflowInvestigator {
 
   /** `name` has no assignment above: a parameter, or something not visible. */
   _beyondFile(name, fromLine, lines, hops, depth, file, lang) {
+    if (lang.id === 'py' && typedAsNumber(lines, fromLine, name)) {
+      return { verdict: 'refuted', rationale: `${name} is declared as a number, and the framework rejects anything else.`, hops };
+    }
     const route = routeParameter(lines, fromLine, name, lang);
     if (route) {
       return {
@@ -601,7 +651,7 @@ export class DataflowInvestigator {
       // `parseInt(req.query.threshold, 10)` contains an untrusted source and is
       // still not attacker-shaped. Checking the source first reports every
       // sanitized call site as tainted.
-      if (matchAny(lang.sanitizers, argument) || lang.literal.test(argument)) {
+      if (matchAny(sanitizersFor(lang, this._rule), argument) || lang.literal.test(argument)) {
         verdicts.push({
           verdict: 'refuted',
           rationale: `${name} is the ${ordinal(index + 1)} argument to ${enclosing.name}, and every call site passes a value the caller does not control.`,
@@ -610,7 +660,7 @@ export class DataflowInvestigator {
         continue;
       }
 
-      const source = matchAny(lang.sources, argument);
+      const source = this._source(argument, lang, callerLines);
       if (source) {
         verdicts.push({
           verdict: source.ceiling || 'confirmed',
@@ -690,7 +740,12 @@ function isConditional(lines, at, useLine, lang) {
  * values and a key looks one up, so a request value there is not passed on.
  */
 function carriedValue(expr, lang) {
-  let text = String(expr);
+  // One `?` for each value: `ids.map(() => '?')`, `",".join("?" for _ in ids)`,
+  // `"?" * len(ids)`. How many there are is the caller's, what they say is not.
+  let text = String(expr)
+    .replace(/[\w$.]+\.map\(\s*\([^()]*\)\s*=>\s*(?:'(?:\?|%s)'|"(?:\?|%s)"|`[$:]\$\{\s*\w+\s*(?:\+\s*\w+\s*)?\}`)\s*\)/g, '0')
+    .replace(/(["'])[,\s]*(?:\?|%s)[,\s]*\1\s*(?:for\s+\w+\s+in\s+[\w.]+|\*\s*len\([\w.]+\))/g, '0')
+    .replace(/\[\s*(["'])(?:\?|%s)\1\s*\]\s*\*\s*len\([\w.]+\)/g, '0');
   if (lang.id === 'py') {
     text = text.replace(/\bif\b(?:(?!\bif\b).)*?\belse\b/g, ',');
   } else {
@@ -700,7 +755,105 @@ function carriedValue(expr, lang) {
   text = text.replace(compared, 'true');
   // `TABLE[req.query.x]`, but not `req.query['x']`, whose value is the caller's.
   return text.replace(/(?<![\w$.])([A-Za-z_$][\w$]*)\[([^\][]*(?:\[[^\]]*\])?[^\][]*)\]/g, (all, owner, key) => (
-    /^(?:req|request|event|ctx)$/.test(owner) || !lang.sources.some((s) => s.re.test(key)) ? all : `${owner}[0]`));
+    // An upper-case name is a table written in the code: only its values come out.
+    /^[A-Z][A-Z0-9_]+$/.test(owner) && !/^(?:ENV|ARGV)$/.test(owner) ? '0'
+      : /^(?:req|request|event|ctx)$/.test(owner) || !lang.sources.some((s) => s.re.test(key)) ? all : `${owner}[0]`))
+    .replace(/(?<![\w$.])(?!(?:req|request|event|ctx)\.)([A-Za-z_$][\w$]*(?:\.[\w$]+)+)\[([^\][]*)\]/g, (all, owner, key) => (
+      lang.sources.some((s) => s.re.test(key)) ? `${owner}[0]` : all))
+    .replace(/(?<![\w$.])[A-Z][A-Z0-9_]+\.get\s*\([^()]*\)/g, (all) => (/^(?:ENV|ARGV|GET|POST|COOKIES|META|FILES|REQUEST)\./.test(all) ? all : '0'));
+}
+
+/** The cleaning steps that mean something for this rule. HTML escaping does not make a shell command safe. */
+function sanitizersFor(lang, rule) {
+  return (lang.sanitizers || []).filter((s) => !s.fits || !rule || s.fits.test(rule));
+}
+
+/**
+ * The part of a URL expression that picks the host. In `${BASE}/u/${id}` that
+ * is BASE, and in `https://api.example.com/${id}` nothing does.
+ */
+function addressHead(expr, lang) {
+  let text = String(expr).trim().replace(/^(?:await\s+)?new\s+URL\s*\(\s*([\s\S]*)\)(?:\.\w+(?:\(\))?)?;?$/, (all, args) => {
+    const parts = args.split(/,(?![^([{]*[)\]}])/);
+    return parts.length > 1 && parts[1].trim() ? parts[1] : parts[0];
+  });
+  const quoted = text.match(/^[rbuf]*(["'`])([\s\S]*)$/i);
+  if (quoted) {
+    // Text up to the first value. A scheme alone leaves the host open.
+    const interpolates = quoted[1] === '`' || /^[rbu]*f/i.test(text) ? (lang.id === 'py' ? '{' : '${') : null;
+    const end = quoted[2].indexOf(quoted[1]);
+    const hole = interpolates ? quoted[2].indexOf(interpolates) : -1;
+    const fixed = quoted[2].slice(0, hole >= 0 && (end < 0 || hole < end) ? hole : end < 0 ? undefined : end);
+    if (!/^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/?#]*$/i.test(fixed) || /^\w+:\/\/[^/]+:\d+$/.test(fixed)) return "'fixed'";
+    if (hole >= 0 && (end < 0 || hole < end)) {
+      const close = quoted[2].indexOf('}', hole);
+      return quoted[2].slice(hole + interpolates.length, close < 0 ? undefined : close);
+    }
+    text = quoted[2].slice(end + 1).replace(/^\s*\+/, '');
+    return text.trim() ? addressHead(text, lang) : "'fixed'";
+  }
+  return text.split(/\s\+\s/)[0];
+}
+
+const CHECK_RE = /valid|allow|safe|check|verif|assert|sanit|startswith|is_?relative|relpath|commonpath|['"]\.\.|\.(?:test|match|includes|has|get)\s*\(|\bre\.(?:match|fullmatch)|\bnot\s+in\b|\bin\s+[A-Z_]{3,}|===|!==|==|!=/i;
+
+/** The line, if any, between the request and the call that looks like a check on the value. */
+function checkedOnTheWay(trace, lines, finding) {
+  const names = [...new Set([
+    ...trace.hops.map((h) => h.text.match(/^([\w$]+) (?:is|arrives)/)?.[1]),
+    ...(finding.traceText.match(/[A-Za-z_$][\w$]*/g) || []),
+  ].filter((n) => n && !/^(?:path|os|fs|join|resolve|req|res|request|str|String|URL|new)$/.test(n)))];
+  if (!names.length) return null;
+  const word = new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replaceAll('$', '\\$')).join('|')})(?![\\w$])`);
+  const here = trace.hops.filter((h) => h.file === finding.file).map((h) => h.line);
+  const from = trace.hops.some((h) => h.file !== finding.file) ? finding.line - 40 : Math.min(...here);
+  const code = (l) => l.replace(/(?:\/\/|(?<=\s)#).*$/, '').replace(/typeof\s+[\w$.]+\s*[!=]==?\s*['"]\w+['"]/g, '')
+    .replace(/[\w$.]+\s*[!=]==?\s*(?:null|undefined|None|''|"")/g, '').replace(/\b(?:query|args|params|form|headers|searchParams|environ)\.get\s*\(/g, '(');
+  for (let i = Math.max(from, 1); i < finding.line; i++) {
+    const line = code(lines[i - 1] || '');
+    if (word.test(line) && CHECK_RE.test(line)) return i;
+  }
+  return null;
+}
+
+/** A check against a fixed list, which decides the value without wrapping it. */
+function allowlisted(expr, lang) {
+  return lang.sanitizers.find((s) => /allowlist/.test(s.what) && s.re.test(expr)) || null;
+}
+
+/** An expression with every cleaned call replaced by a plain value. */
+function withoutCleaned(expr, lang, rule) {
+  let text = String(expr);
+  for (const { re, what } of sanitizersFor(lang, rule)) {
+    if (/allowlist/.test(what)) continue;
+    for (let guard = 0; guard < 20; guard++) {
+      const hit = re.exec(text);
+      const open = hit ? text.indexOf('(', hit.index) : -1;
+      const close = open === -1 ? -1 : matchingParen(text, open);
+      if (close === -1) break;
+      const start = hit.index - /[\w$.]*$/.exec(text.slice(0, hit.index))[0].length;
+      text = `${text.slice(0, start)}0${text.slice(close + 1)}`;
+    }
+  }
+  return text;
+}
+
+/** Names an expression still reads, without property names or string contents. */
+function remainingInputs(expr, lang) {
+  return identifiersIn(expr, lang).filter((id) => new RegExp(`(?<![.\\w$])${id.replaceAll('$', '\\$')}(?![\\w$])`).test(stripStrings(expr)
+    + [...expr.matchAll(/\$?\{([^{}]*)\}/g)].map((m) => ` ${stripStrings(m[1])}`).join('')));
+}
+
+/**
+ * A line of code with the parts removed that carry nothing of the caller's:
+ * values that are cleaned, conditions, and keys that look something up.
+ */
+export function liveInput(line, file, rule) {
+  const lang = languageFor(file);
+  if (!lang) return line;
+  // `ALLOWED.has(x) ? x : 'a'` is a fixed choice when both x are the same.
+  const text = String(line).replace(/\bALLOW(?:ED|LIST)?\w*\.(?:includes|has)\s*\(\s*([^()]+?)\s*\)\s*\?\s*\1(?=\s*:)/gi, '0');
+  return withoutCleaned(carriedValue(text, lang), lang, rule);
 }
 
 /** Remove `cond ?` from each ternary, leaving both results. */
@@ -729,6 +882,28 @@ function dropConditions(text) {
   return out;
 }
 
+const HANDLES_REQUESTS = /\b(?:req|request)\.(?:url|nextUrl)\b|\bcreateServer\s*\(|export\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|loader|action)\b/;
+
+/** `u.searchParams` is the caller's when `u` was built from the request. */
+function readsRequestUrl(text, lines) {
+  if (!lines.some((l) => HANDLES_REQUESTS.test(l))) return false;
+  const name = text.match(/([A-Za-z_$][\w$]*)\.searchParams\b/)?.[1];
+  if (!name || /^(?:req|request|nextUrl)$/.test(name)) return true;
+  const built = lines.map((l) => l.split(`${name} = new URL(`)[1]).filter(Boolean);
+  return built.length === 0 || built.some((l) => /\b(?:req|request)\b/.test(l));
+}
+
+/** Whether a Python route declares `name: int`. FastAPI turns away other values. */
+function typedAsNumber(lines, fromLine, name) {
+  const typed = new RegExp(`(?:^|[(,\\s])${name}\\s*:\\s*(?:int|float|bool)\\b`);
+  for (let i = fromLine - 1; i >= 0 && i > fromLine - 60; i--) {
+    if (!/^\s*(?:async\s+)?def\s/.test(lines[i])) continue;
+    const signature = lines.slice(i, i + 15).join('\n').split(/\)\s*(?:->[^:]*)?:/)[0];
+    return typed.test(signature) && lines.slice(Math.max(0, i - 6), i).some((l) => ROUTE_DECORATOR.test(l));
+  }
+  return false;
+}
+
 /** Python route decorators: Flask, FastAPI, Starlette, Sanic and similar. */
 const ROUTE_DECORATOR = /^\s*@[\w.]+\.(?:get|post|put|patch|delete|route|websocket|api_route)\s*\(/;
 
@@ -745,7 +920,8 @@ function routeParameter(lines, fromLine, name, lang) {
       inner = indentOf(lines[i]);
       const head = lines.slice(i, i + 20).join('\n').match(/\(([\s\S]*?)\)\s*(?:->[^:\n]+)?:/)?.[1] ?? '';
       const param = splitTopLevel(head).find((p) => word.test(p.split(/[:=]/)[0]));
-      if (!param) continue;
+      // The framework's own objects. `request.args` is a source, `request.user` is not.
+      if (!param || /^\s*(?:self|cls|request|response|websocket|background_tasks)\b/.test(param)) { if (param) return null; continue; }
       const decorators = [];
       for (let k = i - 1; k >= 0 && k >= i - 10 && (lines[k] || '').trim(); k--) decorators.push(lines[k]);
       const route = decorators.find((d) => ROUTE_DECORATOR.test(d));
@@ -866,12 +1042,12 @@ function localEscapers(lines, lang = LANGUAGES.js) {
  *
  * Returns the matched sanitiser, or null.
  */
-function sanitizedAtSink(name, sinkLine, lang = LANGUAGES.js, extra = []) {
+function sanitizedAtSink(name, sinkLine, lang = LANGUAGES.js, extra = [], rule = '') {
   if (!sinkLine || !name) return null;
 
   const spans = [];
   let matched = null;
-  for (const sanitizer of [...(lang.sanitizers || []), ...extra]) {
+  for (const sanitizer of [...sanitizersFor(lang, rule), ...extra]) {
     const re = new RegExp(sanitizer.re.source, sanitizer.re.flags.includes('g')
       ? sanitizer.re.flags
       : `${sanitizer.re.flags}g`);
@@ -961,7 +1137,7 @@ function dedupeHops(hops) {
  * barrier this pass cannot see through, and a barrier it cannot see through is
  * not a path it may confirm.
  */
-const PASSTHROUGH_CALL = /\b(?:JSON\.parse|Object\.fromEntries|decodeURI(?:Component)?|unescape|atob|Buffer\.from|String|toString|trim|slice|substring|substr|split|join|concat|replace|toLowerCase|toUpperCase|normalize|json|loads|str|b64decode|unquote(?:_plus)?|bytes|strip|encode|decode)\s*$/;
+const PASSTHROUGH_CALL = /\b(?:JSON\.parse|Object\.fromEntries|decodeURI(?:Component)?|unescape|atob|Buffer\.from|String|toString|trim|slice|substring|substr|split|join|concat|replace|toLowerCase|toUpperCase|normalize|json|loads|str|b64decode|unquote(?:_plus)?|bytes|strip|encode|decode|path\.(?:resolve|abspath|realpath|normpath|expanduser)|Path)\s*$/;
 
 /**
  * True when the only place an untrusted source appears is inside the arguments
@@ -1018,7 +1194,7 @@ function identifiersIn(line, lang = LANGUAGES.js) {
   // identifier to chase.
   const interpolates = lang.id !== 'py' || /\bf['"]/.test(body);
   const interpolated = interpolates
-    ? [...body.matchAll(new RegExp(lang.interpolation.source, 'g'))].map((m) => m[1]).join(' ')
+    ? [...body.matchAll(new RegExp(lang.interpolation.source, 'g'))].map((m) => stripStrings(m[1])).join(' ')
     : '';
   const scope = interpolated || stripStrings(body);
 
@@ -1040,9 +1216,8 @@ const ASSIGNMENT_TARGET = /^\s*(?:(?:const|let|var)\s+)?[\w$.[\]'"]+(?:\s*[+\-*/
 /** Remove quoted text so words inside a message are never mistaken for values. */
 function stripStrings(text) {
   return text
-    .replace(/'[^']*'/g, "''")
-    .replace(/"[^"]*"/g, '""')
-    .replace(/`(?:[^`$]|\$(?!\{))*`/g, '``');
+    // In one pass, so the quotes in "id = '" + id + "'" do not pair up wrongly.
+    .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`$\\]|\\.|\$(?!\{))*`/g, (s) => s[0] + s[0]);
 }
 
 /**

@@ -57,7 +57,7 @@ and fails if any of this stops being true:
 
 - every `SKILL.md`, plugin manifest and platform adapter in the repository is read
 - every Hermes name a rule matches still exists in its code
-- every finding on Hermes's own source has been reviewed by hand
+- every finding from a Hermes-specific rule on Hermes's own source has been reviewed by hand
 
 This is not a new baseline. Hermes 1.x moved the Docker, Modal and other remote
 terminal backends out of the core repository and renamed its ACP agent, so the

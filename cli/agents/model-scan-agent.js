@@ -318,6 +318,10 @@ export class ModelScanAgent extends BaseAgent {
     const isPickle = this._looksLikePickle(buf);
     // Dedicated pickle extensions are always treated as pickle; ambiguous
     // extensions (.bin) require a positive pickle/zip signal to avoid noise.
+    // `name@56.pt` holding one line of text is not a model. The oldest pickle
+    // format is text too, so it still counts when it names a dangerous call.
+    const isText = !isPickle && !isZip && buf.every((b) => b >= 32 || b === 9 || b === 10 || b === 13);
+    if (isText && buf.length < 4096 && !this._findDangerous(buf)) return [];
     const treatAsPickle = isPickle || isZip || (PICKLE_EXTS.has(ext) && ext !== '.bin');
     if (!treatAsPickle) return [];
 

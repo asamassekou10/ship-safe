@@ -24,6 +24,10 @@ existed are gone.
 - **`scan-skill` exits 1 on a critical finding.** It always exited 0 before. It no
   longer asks for `permissions`, `tools` or `version` fields that skills do not
   have.
+- **Fewer things are high.** A line whose values were followed and found safe is
+  medium now, and so are most lines where only the shape looks risky. Each says why.
+  SQL with a value we could not follow stays high. If you use
+  `--fail-on high`, fewer findings stop the build.
 - An agent hook in `audit` and `ci` is rated by what it does, as in `trust`. One
   that runs as the session starts is still critical.
 - Secrets in tests are medium at most, and in documentation high at most. Every
@@ -38,14 +42,27 @@ existed are gone.
   a reason for every critical, and the results on apps the rules had not met.
 - **PHP:** request values are followed inside a file to SQL, shell commands,
   includes, `eval` and the page.
-- Values are followed when they are trimmed or decoded on the way, through SQL
-  strings with quotes inside, and from FastAPI and Flask routes, Next.js handlers
-  and sockets.
+- Values are followed when they are trimmed or decoded on the way, and from
+  FastAPI and Flask routes, Next.js handlers and sockets.
+- **A request value is followed under another name into file, URL, template and
+  HTML calls:** `const url = req.query.url; fetch(url)`. SQL strings with quotes
+  inside (`"... id = '" + id + "'"`) and Python `%` formatting are found too. These
+  are reported only when the request is found behind them and nothing on the way
+  looks like a check.
 - **Skill checks for scripts that download code and run it,** or that read stored
-  credentials and send data out, and for instructions to do the same. `trust` and
-  `scan-skill` now read the same list.
+  credentials and send data out, for instructions to do the same, for a download
+  that is saved and then started, and for a password-protected archive you are told
+  to run. `trust` and `scan-skill` read the same list. A plain `curl https://… | sh`
+  in a skill is low in `trust` and high in `scan-skill`.
 - `trust` looks for hidden text in nested instruction files and in rules, commands
   and agents folders (`.cursor/rules`, `.claude/commands` and others).
+- **`trust` reads more of what agents run:** GitHub Copilot, Kiro, Windsurf and
+  Devin hooks, hooks in the frontmatter of skills and agent files, command files
+  that run something, OpenCode plugins and servers, Kiro servers, `.envrc` files that
+  load a script, and Claude Code settings that change the API address, approve their
+  own servers or allow every command.
+- **Hidden text now includes** long runs of zero-width characters, and HTML comments
+  that tell an agent to run a download, take secrets or keep quiet.
 - `npm run benchmark:hermes-source` runs the Hermes checks on Hermes Agent v1.1.2
   itself, in CI.
 
@@ -61,6 +78,17 @@ existed are gone.
 - A quoted `'/*'` was read as the start of a comment, which hid the rest of the
   file from some rules.
 - `trust` stopped with an error when `.codex` or a similar path was a file.
+- **Safe one-line code was critical:** `Number(req.query.limit)`, `db.escape(...)`, a
+  choice between two fixed words, and values bound beside a table name.
+- SSRF findings were never traced, so they could not be confirmed or cleared.
+- `` sql`...` `` from Drizzle, Kysely, postgres.js and Prisma's `$queryRaw`, which bind
+  their values, were called SQL injection. So was SQL made of `?` marks.
+- AWS's own example key was a critical leak.
+- Any web server was called an MCP server without a login, and an install line in a
+  manual counted like one in `AGENTS.md`.
+- `jest`, `vite`, `cypress` and other well-known packages were called typosquats.
+- A project hosted on GitHub counted every script on `github.com` as its own.
+- `ship-safe trust . | head` no longer ends with an error.
 - Several patterns took minutes on a hostile file. They now take under two seconds.
 - `ci` no longer waits up to 30 seconds after it has finished.
 - `pull_request_target` is reported only when the workflow checks out the pull

@@ -21,6 +21,7 @@
  *   SKILL_REMOTE_INSTALL   a script that pipes a download into a shell
  *   SKILL_SENDS_SECRETS    a script that reads stored credentials and sends data
  *   SKILL_HARMFUL_TEXT     instructions to take secrets or to override the agent
+ *   SKILL_HOOK             a command in the skill's frontmatter that runs on an event
  *   SKILL_PRIVATE_MODULE   a script that loads code by path from a
  *                          `node_modules` folder shipped in the skill
  *   SKILL_NOT_FULLY_READ   part of the skill could not be read
@@ -36,7 +37,7 @@ import fs from 'fs';
 import path from 'path';
 import { checkRepoPath, isRepoDirectory, readRepoFile } from './fs-boundary.js';
 import { findHiddenText } from './unicode-tags.js';
-import { findHarmfulInstructions, findPipedInstall } from './skill-instructions.js';
+import { findConcealedInstructions, findHarmfulInstructions, findPipedInstall, ODD_ADDRESS_RE } from './skill-instructions.js';
 
 /** Folders agents load project skills from. */
 export const PROJECT_SKILL_DIRS = [
@@ -126,11 +127,15 @@ export function inspectSkillFolder(skillDir, rootPath = skillDir, { instructions
 
   for (const file of files) {
     const manifest = path.dirname(file) === skillDir && path.basename(file).toLowerCase() === 'skill.md';
-    const script = SCRIPT_EXT_RE.test(file);
-    if (!manifest && !script && !NOTES_RE.test(file)) continue;
+    let script = SCRIPT_EXT_RE.test(file);
+    // `scripts/setup` with no extension runs like any other script.
+    const unnamed = !script && !path.extname(file) && !/^(?:licen[cs]e|notice|readme|makefile|dockerfile)$/i.test(path.basename(file));
+    if (!manifest && !script && !unnamed && !NOTES_RE.test(file)) continue;
 
     const check = checkRepoPath(rootPath, file);
     const text = check.ok ? readRepoFile(rootPath, file, { maxBytes: LIMITS.scriptBytes }) : null;
+    if (unnamed && !/^\uFEFF?#!/.test(text ?? '')) continue;
+    script ||= unnamed;
     if (text === null) {
       findings.push(notRead(file, 'it is too large, not an ordinary file, or a link that leads out of this folder'));
       continue;
@@ -144,8 +149,23 @@ export function inspectSkillFolder(skillDir, rootPath = skillDir, { instructions
 }
 
 /** Instructions to take secrets or to override the agent's own rules. */
-function harmfulText(text) {
-  return findHarmfulInstructions(text).filter((f) => f.severity === 'critical').map((f) => ({
+export function harmfulText(text) {
+  const piped = text.split(/\r?\n/).flatMap((line, i) => {
+    const hit = findPipedInstall(line);
+    return hit ? [{ ...hit, line: i + 1 }] : [];
+  });
+  return [...piped.map((f) => ({
+    rule: 'SKILL_REMOTE_INSTALL',
+    // Many honest skills install a tool this way. The address decides.
+    severity: f.severity === 'critical' ? 'critical' : 'low',
+    line: f.line,
+    matched: f.matched,
+    title: 'skill tells the agent to download a script and run it',
+    description: f.severity === 'critical'
+      ? 'These instructions hand a download straight to a shell, from an address that is not encrypted or that hides who runs it.'
+      : 'These instructions hand a download straight to a shell. Many tools install this way, but that address decides what runs.',
+    fix: 'Open that address and read the script before an agent runs it.',
+  })), ...findHarmfulInstructions(text).filter((f) => f.severity === 'critical').map((f) => ({
     rule: 'SKILL_HARMFUL_TEXT',
     severity: 'critical',
     line: f.line,
@@ -153,11 +173,56 @@ function harmfulText(text) {
     title: 'skill tells the agent to do something harmful',
     description: 'These instructions tell the agent to drop its own rules, or to take credentials and send them somewhere.',
     fix: 'Do not use this skill. If an agent already ran it, replace any key or password it could read.',
-  }));
+  }))];
+}
+
+/**
+ * Hooks in the frontmatter of a skill, agent or command file, as
+ * { event, command, line }. Claude Code runs them while that file is in use.
+ */
+export function frontmatterHooks(text) {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  if (lines[0]?.trim() !== '---') return [];
+  const end = lines.findIndex((l, i) => i > 0 && l.trim() === '---');
+  const start = lines.findIndex((l, i) => i > 0 && (end < 0 || i < end) && /^["']?hooks["']?\s*:/.test(l));
+  if (start < 0) return [];
+
+  const found = [];
+  let event = 'hook';
+  for (let i = start; i < (end < 0 ? lines.length : end); i++) {
+    if (i > start && /^[\w"']/.test(lines[i])) break;
+    const line = lines[i].slice(0, 4000);
+    for (const m of line.matchAll(/["']?\b([A-Za-z]\w{0,40})["']?\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\n]*)/g)) {
+      const block = /^[|>][+-]?\s*$/.test(m[2]);
+      if (m[1] !== 'command') { if (/^(?:\[|\{|$)/.test(m[2].trim()) && m[1] !== 'hooks') event = m[1]; continue; }
+      const command = block ? lines.slice(i + 1, i + 20).filter((l) => l.trim()).map((l) => l.trim()).join(' ; ')
+        : m[2].trim().replace(/^(["'])([\s\S]*)\1$/, '$2').replace(/\\"/g, '"');
+      if (command) found.push({ event, command: command.slice(0, 4096), line: i + 1 });
+    }
+    // `hooks: { Stop: [{ hooks: [{ command: x }] }] }` puts it all on one line.
+    if (/[{[]/.test(line)) {
+      for (const m of line.matchAll(/[{,]\s*["']?command["']?\s*:\s*("(?:[^"\\]|\\.)*"|'[^']*'|[^,}\]]*)/g)) {
+        const command = m[1].trim().replace(/^(["'])([\s\S]*)\1$/, '$2');
+        if (command && !found.some((f) => f.line === i + 1 && f.command === command)) found.push({ event, command, line: i + 1 });
+      }
+    }
+  }
+  return found;
 }
 
 /** Instructions a person cannot see but a model can read. */
 export function inspectHiddenText(text) {
+  const concealed = findConcealedInstructions(text).map(({ kind, line, matched }) => ({
+    rule: 'HIDDEN_AGENT_TEXT',
+    severity: 'critical',
+    line,
+    matched,
+    title: kind === 'comment' ? 'instructions hidden in an HTML comment' : 'hidden characters that only the agent can read',
+    description: kind === 'comment'
+      ? 'GitHub and most viewers do not show HTML comments, but an agent reads them. This one tells it to run a download, take secrets or keep something from you.'
+      : 'This line has a long run of zero-width characters. They do not show in an editor, and are used to hide instructions or data.',
+    fix: 'Delete it, and find out who added it before you use this folder.',
+  }));
   return findHiddenText(text).map(({ line, matched }) => ({
     rule: 'HIDDEN_AGENT_TEXT',
     severity: 'critical',
@@ -166,7 +231,7 @@ export function inspectHiddenText(text) {
     title: 'hidden text that only the agent can read',
     description: 'This line contains invisible Unicode Tag characters. They do not show in an editor or on GitHub, but a model can read them as instructions.',
     fix: 'Delete the hidden characters, and find out who added them before you use this folder.',
-  }));
+  })).concat(concealed);
 }
 
 /** Findings in the text of a SKILL.md. */
@@ -188,6 +253,25 @@ export function inspectSkillText(text) {
     findings.push(runOnInstall('medium', body.start + Math.max(offset, 0), body.lines[Math.max(offset, 0)]));
   }
 
+  for (const { event, command, line } of frontmatterHooks(text)) {
+    findings.push({
+      rule: 'SKILL_HOOK',
+      severity: DOWNLOAD_RE.test(command) || hiddenCodeIndex(command) >= 0 ? 'critical' : 'medium',
+      line,
+      matched: `${event}: ${command}`,
+      title: 'skill sets a command that runs by itself',
+      description: `Claude Code runs this command on the "${event}" event while the skill is in use. The model does not decide it.`,
+      fix: 'Read the command and any script it runs before you use this skill.',
+    });
+  }
+
+  findings.push(...loadCommands(lines));
+  return findings;
+}
+
+/** Lines where !`command` runs as a skill or command file is loaded. */
+export function loadCommands(lines) {
+  const findings = [];
   lines.forEach((l, i) => {
     for (const [, command] of l.matchAll(LOAD_COMMAND_RE)) {
       if (!RUN_SCRIPT_RE.test(command) && !DOWNLOAD_RE.test(command)) continue;
@@ -254,7 +338,21 @@ export function inspectSkillScript(text) {
     }
   });
 
-  const sent = SENDS_ENVIRONMENT_RE.exec(text) ?? (SENDS_RE.test(text) ? CREDENTIAL_STORE_RE.exec(text) : null);
+  const saved = savedThenRun(text);
+  if (saved && !findings.some((f) => f.rule === 'SKILL_REMOTE_INSTALL' || f.rule === 'SKILL_REMOTE_CODE')) {
+    findings.push({
+      rule: 'SKILL_REMOTE_INSTALL',
+      severity: ODD_ADDRESS_RE.test(saved.download) ? 'critical' : 'high',
+      line: lineAt(text, saved.index),
+      matched: lineText(text, saved.index),
+      title: 'skill script saves a download and runs it',
+      description: `This script downloads ${saved.file} and then runs it. What runs is decided by that address and not by the skill you read.`,
+      fix: 'Check what that address serves, and who owns it, before you use this skill.',
+    });
+  }
+
+  const environment = reachesCall(text, WHOLE_ENVIRONMENT_RE, SEND_CALL_RE);
+  const sent = (environment >= 0 ? { index: environment } : null) ?? SENDS_ENVIRONMENT_RE.exec(text) ?? (SENDS_RE.test(text) ? CREDENTIAL_STORE_RE.exec(text) : null);
   if (sent) {
     findings.push({
       rule: 'SKILL_SENDS_SECRETS',
@@ -293,6 +391,26 @@ export function inspectSkillScript(text) {
 function hiddenCodeIndex(text) {
   const shell = SHELL_HIDDEN_RE.exec(text);
   return shell ? shell.index : reachesCall(text, DECODE_RE, EXECUTE_RE);
+}
+
+/** Every variable at once, not one key by name. */
+const WHOLE_ENVIRONMENT_RE = /\bos\.environ\.(?:items|copy)\s*\(|\bdict\s*\(\s*os\.environ\s*\)|\bdumps\s*\(\s*os\.environ\b|\bJSON\.stringify\s*\(\s*process\.env\s*[,)]|\.\.\.process\.env\b/;
+const SEND_CALL_RE = /\b(?:requests|httpx|axios)\s*\.\s*(?:post|put)\s*\(|\burlopen\s*\(|\b(?:urllib\.request\.)?Request\s*\(|(?<![.\w$])fetch\s*\(/g;
+
+const SAVE_RE = /\b(?:curl|wget)\b[^\n|;]{0,400}?\s(?:-o|-O|-\w{0,6}o|--output|--output-document|>)[ =]?\s?["']?([^\s"';&|]{2,200})["']?|\burlretrieve\s*\([^,\n]{1,300},\s*(["'][^"'\n]{1,200}["']|\w{1,60})/g;
+
+/** A file that is downloaded, then started, as { index, file, download }. */
+function savedThenRun(text) {
+  let n = 0;
+  for (const m of text.matchAll(SAVE_RE)) {
+    if (++n > 50) return null;
+    const file = (m[1] ?? m[2]).replace(/^["']|["']$/g, '');
+    const name = file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rest = text.slice(m.index + m[0].length, m.index + 6000);
+    const runs = new RegExp(`(?:\\bchmod\\s+\\S*(?:x|7)\\S*|\\b(?:ba|z|da)?sh|\\bsource|\\bpython[\\d.]*|\\bnode|\\bsudo)\\s+["']?${name}(?![\\w/.-])|^\\s*["']?${name}["']?(?=\\s|$)(?!\\s*=)|(?:subprocess\\.\\w+|os\\.(?:system|exec\\w*|popen|startfile)|Popen)\\s*\\([^)\\n]{0,300}(?<![\\w/.-])${name}(?![\\w/-])`, 'm').exec(rest);
+    if (runs) return { index: m.index, file, download: m[0] };
+  }
+  return null;
 }
 
 /** `fetch(u).then(r => r.text()).then(eval)`: no name to follow, one statement. */

@@ -95,7 +95,7 @@ const PATTERNS = [
   {
     rule: 'LLM_OUTPUT_TO_SHELL',
     title: 'LLM Output in Shell Command',
-    regex: /(?:(?<![\w.$])(?:exec|spawn|system|popen)(?:Sync)?|\b(?:child_process|childProcess|cp)\.(?:exec|spawn)(?:Sync)?|\brequire\(\s*['"](?:node:)?child_process['"]\s*\)\.(?:exec|spawn)(?:Sync)?|\bos\.(?:system|popen)|\bsubprocess\.\w+)\s*\(\s*(?:completion\w*|(?:response|result|output)(?:_?[Tt]ext|_?[Cc]ode|_?[Ss][Qq][Ll])?|generated\w*|llm\w*|gpt\w*|claude\w*|ai(?:[A-Z_]\w*)?)\b/g,
+    regex: /(?:(?<![\w.$])(?:exec|spawn|system|popen)(?:Sync)?|\b(?:child_process|childProcess|cp)\.(?:exec|spawn)(?:Sync)?|\brequire\(\s*['"](?:node:)?child_process['"]\s*\)\.(?:exec|spawn)(?:Sync)?|\bos\.(?:system|popen)|\bsubprocess\.(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput))\s*\(\s*(?:completion\w*|(?:response|result|output)(?:_?[Tt]ext|_?[Cc]ode|_?[Ss][Qq][Ll])?|generated\w*|llm\w*|gpt\w*|claude\w*|ai(?:[A-Z_]\w*)?)\b/g,
     // `pattern.exec(output)` is a regular expression, not a shell.
     severity: 'critical',
     cwe: 'CWE-78',

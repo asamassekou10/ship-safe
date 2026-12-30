@@ -18,16 +18,55 @@ import { BaseAgent, createFinding, isInsideJavaScriptNonCode } from './base-agen
 // INJECTION PATTERNS
 // =============================================================================
 
+const SQL_CLAUSE = String.raw`(?:SELECT\s+Q{1,400}?\sFROM\b|INSERT\s+INTO\b|UPDATE\s+Q{1,200}?\sSET\b|DELETE\s+FROM\b)`;
+const sqlIn = (quote) => {
+  const char = String.raw`(?:[^${quote}\\\n]|\\.)`;
+  return `${quote}\\s*${SQL_CLAUSE.replaceAll('Q', char)}${char}{0,600}${quote}\\s*(?:\\+|%(?=\\s*[\\w(]))`;
+};
+const SQL_STRING_RE = new RegExp(`${sqlIn('"')}|${sqlIn("'")}`, 'gi');
+
+/** Whether SQL text ends where a table or column name goes, not a value. */
+const namesTable = (before) => /\b(?:FROM|INTO|UPDATE|JOIN|TABLE|EXISTS|INDEX|VIEW)\s+[`"'[]?$/i.test(before);
+
+/**
+ * A piece of SQL the code writes itself: a list of `?` marks, or a name put
+ * through a quoting function for names.
+ */
+const writtenByCode = (hole) => /^\s*(?:this\.|self\.)?_*\w*placeholders?\w*\s*(?:\([^()]*\))?\s*$/i.test(hole)
+  || /^\s*[\w$.]*(?:quote|escape)_?(?:sql)?_?(?:id|ident|identifier|name|table|column)\s*\([^()]*\)\s*$/i.test(hole);
+
+/**
+ * `sql` from Drizzle, Kysely, postgres.js and others, and Prisma's `$queryRaw`,
+ * bind every value in the template. That is only so when `sql` comes from a
+ * package, and `sql.raw(...)` inside it is not bound.
+ */
+function bindsItsValues(before, template, source) {
+  if (/\braw\s*\(/.test(template)) return false;
+  if (/(?:\bPrisma\.sql|\$(?:query|execute)Raw)\s*(?:<[^`]*>)?\s*$/.test(before)) return true;
+  return /(?<![\w$.])sql\s*(?:<[^`]*>)?\s*$/.test(before)
+    && (/\bimport\s*\{[^}]*(?<!\bas\s)\bsql\b[^}]*\}\s*from\s*['"][^.'"]/.test(source)
+      || /\bsql\s*=\s*(?:postgres|neon|createPool)\s*\(/.test(source));
+}
+
 const PATTERNS = [
   // ── SQL Injection ──────────────────────────────────────────────────────────
   {
     rule: 'SQL_INJECTION_TEMPLATE_LITERAL',
     title: 'SQL Injection via Template Literal',
+    argument: 'match', // not the values bound after it
     // A bare `CREATE` alternative meant every template literal starting with
     // the word "Create" was SQL injection — `showToast(\`Create failed:
     // ${e}\`)` was 24 criticals on hermes-agent's file browser. Require the
     // clause structure that makes a string a statement rather than a sentence.
-    regex: /`(?=[^`]*\$\{)[^`]*\b(?:SELECT\b[^`]*\bFROM\b|INSERT\s+INTO\b|UPDATE\b[^`]*\bSET\b|DELETE\s+FROM\b|DROP\s+TABLE\b|ALTER\s+TABLE\b|TRUNCATE\s+TABLE\b|CREATE\s+(?:TABLE|INDEX|VIEW|DATABASE)\b|REPLACE\s+INTO\b|MERGE\s+INTO\b)/gi,
+    regex: /`(?=[^`]*\$\{)[^`]*\b(?:SELECT\b[^`]*\bFROM\b|INSERT\s+INTO\b|UPDATE\b[^`]*\bSET\b|DELETE\s+FROM\b|DROP\s+TABLE\b|ALTER\s+TABLE\b|TRUNCATE\s+TABLE\b|CREATE\s+(?:TABLE|INDEX|VIEW|DATABASE)\b|REPLACE\s+INTO\b|MERGE\s+INTO\b)[^`]*`?/gi,
+    isCodeMatch: ({ match, line, source }) => {
+      if (bindsItsValues(line.slice(0, match.index), match[0], source)) return false;
+      // A name where only a table or column can stand comes from the code
+      // itself, unless a request picks it. The tracer decides.
+      const holes = [...match[0].matchAll(/\$\{([^{}]*)\}/g)];
+      if (holes.length && holes.every((h) => namesTable(match[0].slice(0, h.index)) || writtenByCode(h[1]))) match.needsTrace = true;
+      return true;
+    },
     severity: 'critical',
     cwe: 'CWE-89',
     owasp: 'A03:2021',
@@ -37,8 +76,15 @@ const PATTERNS = [
   {
     rule: 'SQL_INJECTION_CONCAT',
     title: 'SQL Injection via String Concatenation',
+    argument: 'expression',
     // The clauses, not one verb: "Update the settings " + name is English.
-    regex: /["'](?:SELECT\s+[^"']{1,400}?\sFROM\b|INSERT\s+INTO\b|UPDATE\s+[^"']{1,200}?\sSET\b|DELETE\s+FROM\b)[^"']*["']\s*\+/gi,
+    // Each quote ends at its own kind: "... WHERE id = '" + id + "'".
+    regex: SQL_STRING_RE,
+    isCodeMatch: ({ match }) => {
+      // `"..." % name` is how Python fills in table names too.
+      if (match[0].endsWith('%') || namesTable(match[0].replace(/["']\s*[+%]$/, ''))) match.needsTrace = true;
+      return true;
+    },
     severity: 'high',
     cwe: 'CWE-89',
     owasp: 'A03:2021',
@@ -83,7 +129,7 @@ const PATTERNS = [
     rule: 'CMD_INJECTION_EXEC_TEMPLATE',
     langs: ['js'],   // a template literal is JavaScript
     title: 'Command Injection via exec() Template',
-    regex: /\bexec(?:Sync)?\s*\(\s*`[^`]*\$\{/g,
+    regex: /(?<!\/[a-z]{0,8}\.|[Rr]e(?:gex(?:p)?)?\.)\bexec(?:Sync)?\s*\(\s*`[^`]*\$\{/g,
     severity: 'critical',
     cwe: 'CWE-78',
     owasp: 'A03:2021',
@@ -141,7 +187,8 @@ const PATTERNS = [
     // A method call on an object is a different API from the global sink this
     // rule describes; if a specific one is worth flagging it needs its own
     // rule that can say why.
-    regex: /(?<![.\w$])eval\s*\(/g,
+    // `eval(object) {` defines a method of that name.
+    regex: /(?<![.\w$])(?<!\bdef )eval\s*\((?!\s*[\w$, ]*\)\s*\{)/g,
     severity: 'high',
     cwe: 'CWE-94',
     owasp: 'A03:2021',
@@ -241,7 +288,10 @@ const PATTERNS = [
     title: 'Path Traversal in File Operations',
     regex: /(?:readFile|readFileSync|createReadStream|writeFile|writeFileSync|unlink|unlinkSync|stat|statSync)\s*\(\s*(?:req\.|request\.|ctx\.|params|query|`[^`]*\$\{)/g,
     // The upload middleware picks this path, not the person uploading.
-    isCodeMatch: ({ line, match }) => !/^[^(]*\(\s*(?:req|request)\.files?\b[^,)]*\.path\s*[,)]/.test(line.slice(match.index)),
+    isCodeMatch: ({ line, match }) => {
+      if (/\$\{$/.test(match[0])) match.needsTrace = true;
+      return !/^[^(]*\(\s*(?:req|request)\.files?\b[^,)]*\.path\s*[,)]/.test(line.slice(match.index));
+    },
     severity: 'critical',
     cwe: 'CWE-22',
     owasp: 'A01:2021',
@@ -257,6 +307,112 @@ const PATTERNS = [
     owasp: 'A01:2021',
     description: 'path.join() with user input without ../​ validation enables traversal.',
     fix: 'After path.join, verify: if (!resolvedPath.startsWith(allowedDir)) throw new Error()',
+  },
+
+  // ── A request value that reaches the call under another name ──────────────
+  // `const file = req.query.file; readFile(file)`. Every file read takes a
+  // variable, so these count only when the tracer finds the request behind it.
+  {
+    rule: 'PATH_TRAVERSAL_FS',
+    title: 'Path Traversal in File Operations',
+    langs: ['js'],
+    regex: /(?<![\w$])(?:(?:readFile|writeFile|appendFile|unlink|readdir|rm)(?:Sync)?|createReadStream|createWriteStream)\s*\((?!\s*(?:req\.|request\.|ctx\.|params|query|\)))/g,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-22',
+    owasp: 'A01:2021',
+    description: 'A value from the request picks which file is used, so ../ can reach files outside the folder.',
+    fix: 'Resolve the path, then check it is still inside the folder you allow',
+  },
+  {
+    rule: 'PATH_TRAVERSAL_FS',
+    title: 'Path Traversal in File Operations',
+    langs: ['js'],
+    // With a root folder the framework refuses ../ itself. Without one it still
+    // does for a joined string, but not once path.join has worked it out.
+    regex: /\bres(?:ponse)?\.(?:sendFile|download)\s*\((?![^\n]*,\s*(?:\{[^\n}]*\broot\b|\w*[Rr]oot\b))/g,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'high',
+    cwe: 'CWE-22',
+    owasp: 'A01:2021',
+    description: 'A value from the request picks which file is sent. Express refuses ../ in the path, but not after path.join or path.resolve.',
+    fix: "Pass the folder as the root option: res.sendFile(name, { root: '/srv/files' })",
+  },
+  {
+    rule: 'PATH_TRAVERSAL_FS',
+    title: 'Path Traversal in File Operations',
+    langs: ['python'],
+    regex: /(?<![\w.])(?:io\.)?open\s*\(|\b(?:send_file|FileResponse)\s*\(/g,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-22',
+    owasp: 'A01:2021',
+    description: 'A value from the request picks which file is used, so ../ can reach files outside the folder.',
+    fix: 'Resolve the path, then check it with Path.is_relative_to(allowed_folder), or use send_from_directory',
+  },
+  {
+    rule: 'TEMPLATE_INJECTION',
+    title: 'Server-Side Template Injection',
+    langs: ['js'],
+    regex: /\b(?:ejs\.(?:render|compile)|pug\.(?:render|compile)|[Hh]andlebars\.compile|nunjucks\.(?:renderString|compile)|_\.template)\s*\(/g,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-1336',
+    owasp: 'A03:2021',
+    description: 'A value from the request is compiled as a template, so the caller can run code on the server.',
+    fix: 'Render a template from a file and pass the value in as data',
+  },
+  {
+    rule: 'TEMPLATE_INJECTION',
+    title: 'Server-Side Template Injection',
+    langs: ['python'],
+    regex: /\b(?:render_template_string|from_string|(?:jinja2\.)?Template)\s*\(/g,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-1336',
+    owasp: 'A03:2021',
+    description: 'A value from the request is compiled as a template, so the caller can run code on the server.',
+    fix: 'Render a template from a file and pass the value in as data',
+  },
+  {
+    rule: 'XSS_REFLECTED',
+    title: 'Reflected XSS in a Response',
+    langs: ['js'],
+    regex: /\bres(?:ponse)?(?:\.status\([^()]*\))?\.(?:send|end|write)\s*\((?=\s*(?:[`"'][^\n]{0,300}?<[a-z!]|\w*(?:html|page|markup)\w*\s*\)))/gi,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'high',
+    cwe: 'CWE-79',
+    owasp: 'A03:2021',
+    description: 'A value from the request is put into HTML without escaping, so a link can run script in the page.',
+    fix: 'Escape the value, or use a template engine that escapes by default',
+  },
+  {
+    rule: 'XSS_REFLECTED',
+    title: 'Reflected XSS in a Response',
+    langs: ['python'],
+    regex: /\breturn\s+(?:make_response\s*\(\s*)?(?:f"[^"\n]{0,300}?<[a-z][^"\n]{0,300}"|f'[^'\n]{0,300}?<[a-z][^'\n]{0,300}'|"[^"\n]{0,300}?<[a-z][^"\n]{0,300}"\s*[+%][^\n]{0,500}|'[^'\n]{0,300}?<[a-z][^'\n]{0,300}'\s*[+%][^\n]{0,500})/gi,
+    // FastAPI sends a string as JSON. Flask sends it as a web page.
+    isCodeMatch: ({ source }) => /^\s*(?:from|import)\s+flask\b/m.test(source),
+    argument: 'match',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'high',
+    cwe: 'CWE-79',
+    owasp: 'A03:2021',
+    description: 'A value from the request is put into HTML without escaping, so a link can run script in the page.',
+    fix: 'Escape the value with markupsafe.escape, or use render_template',
   },
 
   // ── Template Injection ─────────────────────────────────────────────────────
@@ -367,6 +523,7 @@ const PATTERNS = [
   {
     rule: 'PYTHON_SQL_FSTRING',
     title: 'SQL Injection via Python f-string',
+    argument: 'match',
     // Interpolation *with* bound parameters is the standard safe idiom for a
     // variable-length IN clause:
     //
@@ -472,7 +629,12 @@ const PATTERNS = [
     rule: 'UNSAFE_DESERIALIZE_YAML',
     langs: ['python'],   // js-yaml's `load` builds plain data
     title: 'Unsafe Deserialization: yaml.load()',
-    regex: /\byaml\.load\s*\(\s*(?!.*Loader\s*=\s*yaml\.SafeLoader)/g,
+    regex: /\byaml\.load\s*\((?!\s*\)|[^\n]*\b(?:C?SafeLoader|BaseLoader)\b)/g,
+    skipComments: true,
+    // ruamel's `YAML(typ="safe")` and its default loader build plain data. The
+    // name `yaml` then holds a loader object, not the PyYAML module.
+    isCodeMatch: ({ source, line, match }) => /^\s*(?:import\s+yaml\b|from\s+yaml\b|import\s+[\w, ]+,\s*yaml\b)/m.test(source)
+      && !/``|^\s*["']/.test(line.slice(0, match.index)),
     severity: 'high',
     cwe: 'CWE-502',
     owasp: 'A08:2021',

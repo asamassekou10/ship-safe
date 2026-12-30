@@ -346,6 +346,23 @@ export function postureFindings(findings, { includeNonProduction = false } = {})
   });
 }
 
+/** Text up to the comma or bracket that ends the argument it starts with. */
+function firstArgument(line) {
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+    } else if (`"'\``.includes(c)) quote = c;
+    else if ('([{'.includes(c)) depth++;
+    else if (c === ',' && depth === 0) return line.slice(0, i);
+    else if (')]}'.includes(c) && --depth < 0) return line.slice(0, i);
+  }
+  return line;
+}
+
 /** Whether a finding of this severity may be silenced by an inline comment. */
 export function isSuppressible(severity) {
   return !SUPPRESSION_FLOOR_SEVERITIES.has(String(severity || '').toLowerCase());
@@ -668,7 +685,12 @@ export class BaseAgent {
             owasp: p.owasp || null,
             fix: p.fix || null,
           });
-          if (match.needsTrace) finding.needsTrace = true;
+          if (p.needsTrace || match.needsTrace) finding.needsTrace = true;
+          // The one argument that decides whether the call is dangerous.
+          if (p.argument) {
+            const from = p.argument === 'first' ? match.index + match[0].length : match.index;
+            finding.traceText = p.argument === 'match' ? match[0] : firstArgument(line.slice(from, from + 2000));
+          }
           // One line of code, and nothing about who can reach it. See
           // utils/critical-evidence.js for what that is allowed to claim.
           if (scope === 'code') finding.linePattern = true;

@@ -49,7 +49,7 @@ export function shannonEntropy(str) {
 export const CRITICAL_PATTERNS = [
   {
     name:   'AWS Access Key ID',
-    re:     /AKIA[0-9A-Z]{16}/,
+    re:     /AKIA(?![0-9A-Z]{9}EXAMPLE)[0-9A-Z]{16}/,
     envVar: 'AWS_ACCESS_KEY_ID',
   },
   {

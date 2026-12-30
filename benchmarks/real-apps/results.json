@@ -4,11 +4,19 @@
     {
       "id": "hermes",
       "role": "tuned-on",
-      "findings": 1629,
-      "high": 377,
+      "findings": 1542,
+      "high": 95,
       "criticals": [
         {
+          "key": "PATH_TRAVERSAL_FS|scripts/whatsapp-bridge/bridge.js:1094",
+          "label": "false"
+        },
+        {
           "key": "PYTHON_SUBPROCESS_SHELL|.github/codeql/canaries/python/routes.py:80",
+          "label": "false"
+        },
+        {
+          "key": "SSRF_PYTHON_REQUESTS|.github/codeql/canaries/python/routes.py:86",
           "label": "false"
         }
       ]
@@ -16,36 +24,36 @@
     {
       "id": "open-webui",
       "role": "tuned-on",
-      "findings": 236,
-      "high": 37,
+      "findings": 178,
+      "high": 4,
       "criticals": []
     },
     {
       "id": "OpenHands",
       "role": "tuned-on",
-      "findings": 188,
-      "high": 23,
+      "findings": 185,
+      "high": 10,
       "criticals": []
     },
     {
       "id": "excalidraw",
       "role": "tuned-on",
-      "findings": 60,
-      "high": 20,
+      "findings": 55,
+      "high": 7,
       "criticals": []
     },
     {
       "id": "paperless-ngx",
       "role": "tuned-on",
-      "findings": 65,
-      "high": 9,
+      "findings": 61,
+      "high": 2,
       "criticals": []
     },
     {
       "id": "uptime-kuma",
       "role": "round-1",
-      "findings": 218,
-      "high": 38,
+      "findings": 163,
+      "high": 20,
       "criticals": [
         {
           "key": "CORS_CREDENTIALS_WILDCARD|server/util.ts:585",
@@ -56,106 +64,106 @@
     {
       "id": "LibreChat",
       "role": "round-1",
-      "findings": 1728,
-      "high": 174,
+      "findings": 1694,
+      "high": 38,
       "criticals": []
     },
     {
       "id": "Flowise",
       "role": "round-1",
-      "findings": 549,
-      "high": 113,
+      "findings": 528,
+      "high": 36,
       "criticals": []
     },
     {
       "id": "mealie",
       "role": "round-1",
-      "findings": 96,
-      "high": 22,
+      "findings": 68,
+      "high": 3,
       "criticals": []
     },
     {
       "id": "BookStack",
       "role": "round-1",
-      "findings": 73,
-      "high": 42,
+      "findings": 72,
+      "high": 0,
       "criticals": []
     },
     {
       "id": "actual",
       "role": "round-2",
-      "findings": 245,
-      "high": 62,
+      "findings": 223,
+      "high": 16,
       "criticals": []
     },
     {
       "id": "outline",
       "role": "round-2",
-      "findings": 212,
-      "high": 51,
+      "findings": 208,
+      "high": 24,
       "criticals": []
     },
     {
       "id": "healthchecks",
       "role": "round-2",
       "findings": 61,
-      "high": 22,
+      "high": 0,
       "criticals": []
     },
     {
       "id": "wallabag",
       "role": "round-2",
-      "findings": 45,
-      "high": 7,
+      "findings": 37,
+      "high": 5,
       "criticals": []
     },
     {
       "id": "mem0",
       "role": "round-2",
-      "findings": 465,
-      "high": 48,
+      "findings": 448,
+      "high": 14,
       "criticals": []
     },
     {
       "id": "firefly-iii",
       "role": "round-3",
-      "findings": 91,
-      "high": 36,
+      "findings": 90,
+      "high": 1,
       "criticals": []
     },
     {
       "id": "wiki",
       "role": "round-3",
-      "findings": 177,
-      "high": 55,
+      "findings": 159,
+      "high": 16,
       "criticals": []
     },
     {
       "id": "documenso",
       "role": "round-3",
-      "findings": 309,
-      "high": 27,
+      "findings": 307,
+      "high": 11,
       "criticals": []
     },
     {
       "id": "saleor",
       "role": "round-3",
-      "findings": 40,
-      "high": 6,
+      "findings": 39,
+      "high": 2,
       "criticals": []
     },
     {
       "id": "khoj",
       "role": "round-3",
-      "findings": 169,
-      "high": 51,
+      "findings": 168,
+      "high": 5,
       "criticals": []
     },
     {
       "id": "juice-shop",
       "role": "vulnerable",
-      "findings": 343,
-      "high": 63,
+      "findings": 333,
+      "high": 38,
       "criticals": [
         {
           "key": "Private Key Block|lib/insecurity.ts:21",
@@ -178,8 +186,24 @@
           "label": "real"
         },
         {
+          "key": "NOSQL_INJECTION_WHERE|routes/showProductReviews.ts:36",
+          "label": "real"
+        },
+        {
           "key": "NOSQL_INJECTION_WHERE|routes/trackOrder.ts:18",
           "label": "real"
+        },
+        {
+          "key": "PATH_TRAVERSAL_FS|routes/vulnCodeFixes.ts:83",
+          "label": "false"
+        },
+        {
+          "key": "PATH_TRAVERSAL_FS|routes/vulnCodeSnippet.ts:90",
+          "label": "false"
+        },
+        {
+          "key": "SQL_INJECTION_CONCAT|data/static/codefixes/dbSchemaChallenge_1.ts:5",
+          "label": "look"
         },
         {
           "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/dbSchemaChallenge_3.ts:11",
@@ -226,8 +250,8 @@
     {
       "id": "pygoat",
       "role": "vulnerable",
-      "findings": 177,
-      "high": 91,
+      "findings": 167,
+      "high": 17,
       "criticals": [
         {
           "key": "AWS Access Key ID|dockerized_labs/sec_misconfig/app.py:58",
@@ -251,6 +275,10 @@
         },
         {
           "key": "PYTHON_SQL_FSTRING|dockerized_labs/sql_injection_lab/app.py:51",
+          "label": "real"
+        },
+        {
+          "key": "SSRF_PYTHON_REQUESTS|dockerized_labs/ssrf_lab/app.py:37",
           "label": "real"
         }
       ]

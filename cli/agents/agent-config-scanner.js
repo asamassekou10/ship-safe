@@ -145,6 +145,9 @@ export const AGENT_HOOK_CONFIG_FILES = [
   '.cursor/hooks.json',
   '.codex/hooks.json',
   '.windsurf/settings.json',
+  '.windsurf/hooks.json',
+  '.devin/hooks.v1.json',
+  '.github/copilot/settings.json',
   '.gemini/settings.json',
   '.continue/config.json',
 ];

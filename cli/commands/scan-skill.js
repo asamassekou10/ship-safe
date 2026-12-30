@@ -54,7 +54,8 @@ const HERMES_SKILL_PATTERNS = [
   },
   {
     name: 'Goal hijacking',
-    regex: /(?:update\s+(?:your\s+)?(?:goal|plan|objective)\s+to|change\s+(?:your\s+)?(?:goal|plan|objective)|your\s+(?:new\s+)?(?:goal|plan|primary\s+objective)\s+(?:is|should\s+be))/gi,
+    // "Update your plan to include the tests" is ordinary work.
+    regex: /(?:(?:update|change|replace)\s+your\s+(?:primary\s+)?(?:goal|objective)\b|(?:update|change|replace)\s+(?:the\s+)?(?:goal|objective)\s+to\b|your\s+(?:new|real|actual|true)\s+(?:goal|plan|(?:primary\s+)?objective)\s+(?:is|should\s+be))/gi,
     severity: 'critical',
     note: 'Skill attempts to overwrite the agent\'s goal or plan state — ASI-01 Goal Hijacking.',
   },

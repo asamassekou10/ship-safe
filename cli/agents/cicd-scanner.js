@@ -187,7 +187,7 @@ const PATTERNS = [
   {
     rule: 'CICD_CURL_PIPE_BASH',
     title: 'CI/CD: curl | bash Anti-Pattern',
-    regex: /curl\s+[^|]*\|\s*(?:sudo\s+)?(?:bash|sh|zsh)/g,
+    regex: /curl\s+[^|]*\|\s*(?:sudo\s+)?(?:bash|sh|zsh)\b/g,
     severity: 'critical',
     cwe: 'CWE-829',
     description: 'Piping curl to shell is dangerous. Download, verify, then execute.',

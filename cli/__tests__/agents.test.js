@@ -13,6 +13,10 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { agentConfigFixtures } from './helpers/agent-config-fixtures.js';
+
+// Made up, and joined here so this file holds no key itself.
+const AWS_KEY = ['AKIA', 'Q3EGRTZB7HX2WNPM'].join('');
 
 // =============================================================================
 // HELPERS
@@ -1680,8 +1684,11 @@ describe('Hook patterns — scanCritical', async () => {
   const { scanCritical } = await import('../hooks/patterns.js');
 
   it('detects AWS Access Key ID', () => {
-    const hits = scanCritical('const key = "AKIAIOSFODNN7EXAMPLE";');
+    const hits = scanCritical(`const key = "${AWS_KEY}";`);
     assert.ok(hits.some(h => h.name === 'AWS Access Key ID'));
+    // The key AWS prints in its own documentation is nobody's key.
+    const example = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
+    assert.deepEqual(scanCritical(`const key = "${example}";`).filter(h => h.name === 'AWS Access Key ID'), []);
   });
 
   it('detects GitHub PAT (classic)', () => {
@@ -1743,7 +1750,7 @@ describe('Hook patterns — scanCritical', async () => {
   });
 
   it('includes line number in result', () => {
-    const content = 'line1\nline2\nconst k = "AKIAIOSFODNN7EXAMPLE";\nline4';
+    const content = `line1\nline2\nconst k = "${AWS_KEY}";\nline4`;
     const hits = scanCritical(content);
     const hit = hits.find(h => h.name === 'AWS Access Key ID');
     assert.ok(hit, 'Should find AWS key');
@@ -3292,7 +3299,7 @@ describe('Unicode tag detection vs emoji flag sequences', async () => {
 
 describe('AgentConfigScanner — agent-config fixture cohort', async () => {
   const { AgentConfigScanner } = await import('../agents/agent-config-scanner.js');
-  const fixtureRoot = path.resolve('cli/__tests__/fixtures/agent-config');
+  const fixtureRoot = agentConfigFixtures();
   const fileByRoot = {
     'vulnerable-cursor': '.cursorrules',
     'vulnerable-claude': 'CLAUDE.md',

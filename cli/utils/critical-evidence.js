@@ -19,7 +19,7 @@
  * already decide on evidence and are not touched here.
  */
 
-import { OPERATOR_CONTROLLED } from '../agents/dataflow-investigator.js';
+import { OPERATOR_CONTROLLED, liveInput } from '../agents/dataflow-investigator.js';
 
 /** Rules where the line itself is the proof: cases 2 and 4 above. */
 export const PROVEN_BY_LINE = new Set([
@@ -91,6 +91,28 @@ const RUNS_INPUT = new Set([
   'SQL_INJECTION_CONCAT', 'NOSQL_INJECTION_WHERE',
 ]);
 
+/**
+ * Rules where the line shows the call but not whose value it gets. A list
+ * page that sets innerHTML from its own strings looks the same as one that sets
+ * it from a stranger's comment.
+ */
+const DEPENDS_ON_VALUE = /^(?:XSS_|SQL_INJECTION_CONCAT|VIBE_NO_PARAMETERIZED|PATH_TRAVERSAL_|API_PATH_|PROTOTYPE_POLLUTION|CODE_INJECTION_|PYTHON_SUBPROCESS_SHELL|CMD_INJECTION_|LLM_OUTPUT_TO_|SSRF_)/;
+
+/** `eval(code)`: running a variable as code is worth a look whoever filled it. */
+function evaluatesVariable(finding) {
+  if (!/^CODE_INJECTION_EVAL/.test(finding.rule) || finding.evidence?.verdict === 'refuted') return false;
+  const line = finding.codeContext?.find((l) => l.highlight)?.text ?? finding.matched ?? '';
+  return /(?<![\w$.])eval\(\s*[A-Za-z_$][\w$.]*\s*\)/.test(line.replace(/^\s*(?:\/\/|\*|#).*/, ''));
+}
+
+/** A traced or visible value from outside the program. */
+function outsideValue(finding) {
+  if (finding.evidence?.claims?.some((c) => ['dataflow', 'chain', 'reproduction'].includes(c.source)
+    && ['confirmed', 'likely'].includes(c.verdict) && !c.rationale.includes(OPERATOR_CONTROLLED))) return true;
+  const line = finding.traceText ?? finding.codeContext?.find((l) => l.highlight)?.text;
+  return OUTSIDE_INPUT_RE.test(line ? liveInput(line, finding.file, finding.rule) : `${finding.matched ?? ''}`);
+}
+
 const tracedFromRequest = (finding) => finding.evidence?.verdict === 'confirmed'
   && finding.evidence.claims.some((c) => c.source === 'dataflow' && c.verdict === 'confirmed');
 
@@ -104,8 +126,9 @@ export function hasCriticalEvidence(finding) {
     // An environment variable is the operator's own input, not an outsider's.
     && !c.rationale.includes(OPERATOR_CONTROLLED)));
   if (traced) return true;
-  const line = finding.codeContext?.find((l) => l.highlight)?.text ?? '';
-  const text = `${finding.matched ?? ''}\n${line}`;
+  const line = finding.traceText ?? finding.codeContext?.find((l) => l.highlight)?.text ?? '';
+  // A request value that is cleaned on the line proves nothing.
+  const text = line ? liveInput(line, finding.file, finding.rule) : `${finding.matched ?? ''}`;
   return OUTSIDE_INPUT_RE.test(text) || (/^LLM_OUTPUT_TO_/.test(finding.rule) && MODEL_ANSWER_RE.test(text));
 }
 
@@ -129,6 +152,19 @@ export function requireCriticalEvidence(findings) {
     } else if (finding.severity === 'critical' && !hasCriticalEvidence(finding)) {
       finding.severity = 'high';
       finding.severityNote = 'Lowered from critical: no outside input was traced to this line.';
+    }
+    // High means someone should look today. A pattern that depends on whose
+    // value it is, or a rule that calls itself a guess, needs more than a match.
+    if (finding.severity === 'high' && finding.linePattern && !finding.severityNote && !outsideValue(finding) && !evaluatesVariable(finding)
+      && (DEPENDS_ON_VALUE.test(finding.rule) || (finding.confidence && finding.confidence !== 'high'))) {
+      finding.severity = 'medium';
+      finding.severityNote = 'Lowered to medium: the line matches a risky pattern, but nothing shows a value from outside reaching it.';
+    }
+    // The trace accounted for every value on the line. Still listed, because a
+    // tracer can be wrong, but not next to findings that need reading first.
+    if (finding.severity === 'high' && finding.linePattern && finding.evidence?.verdict === 'refuted') {
+      finding.severity = 'medium';
+      finding.severityNote = 'Lowered to medium: Ship Safe followed the values on this line and found them safe. See the evidence.';
     }
     kept.push(finding);
   }

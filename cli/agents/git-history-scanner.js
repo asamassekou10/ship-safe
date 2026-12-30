@@ -114,14 +114,15 @@ export class GitHistoryScanner extends BaseAgent {
           const match = p.pattern.exec(addedLine);
           if (match) {
             // Check if this secret still exists in current working tree
-            const stillExists = this.existsInWorkingTree(rootPath, match[0]);
+            const stillInFile = this._stillInFile(rootPath, currentFile, match[0]);
+            const stillExists = stillInFile || this.existsInWorkingTree(rootPath, match[0]);
 
             findings.push(createFinding({
               file: path.join(rootPath, currentFile),
               line: 0, // Line number not meaningful in history
               // The scan of the current code reports a key that is still in this
               // file. Its copy in history is the same leak, not a second one.
-              severity: this._stillInFile(rootPath, currentFile, match[0]) && p.severity === 'critical' ? 'high' : secretSeverity(currentFile, p.severity),
+              severity: stillInFile && p.severity === 'critical' ? 'high' : secretSeverity(currentFile, p.severity),
               category: 'history',
               rule: 'GIT_HISTORY_SECRET',
               title: `Historical Secret: ${p.name}`,

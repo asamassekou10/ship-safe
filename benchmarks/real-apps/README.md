@@ -23,8 +23,8 @@ longer reported. The labels, each with a reason, are in
 
 | Apps | Criticals | Real | Worth a look | False |
 | --- | ---: | ---: | ---: | ---: |
-| 20 maintained apps | 2 | 0 | 1 | 1 |
-| 2 apps built to be vulnerable | 22 | 10 | 10 | 2 |
+| 20 maintained apps | 4 | 0 | 1 | 3 |
+| 2 apps built to be vulnerable | 27 | 12 | 11 | 4 |
 
 These are the numbers after we learned from every one of these apps, so they
 show the rules fit, not how they do on code they have not met.
@@ -37,11 +37,16 @@ we fixed the causes and picked five more.
 
 | Round | Commit with the pins | Criticals on first run | Real or worth a look |
 | --- | --- | ---: | ---: |
-| 1: uptime-kuma, LibreChat, Flowise, mealie, BookStack | `3b85395` | 22 | 0 |
+| 1: uptime-kuma, LibreChat, Flowise, mealie, BookStack | `3b85395` | 22 | 1 |
 | 2: actual, outline, healthchecks, wallabag, mem0 | `e14b15e` | 14 | 4 |
 | 3: firefly-iii, wiki, documenso, saleor, khoj | `1233f68` | 1 | 0 |
 
 For comparison, 11.4.0 reported 293 criticals on the round 1 apps.
+
+These 37 were judged while we fixed them, and only the ones that are still
+reported have a label in the repository. The rest are a count, not a list you can
+check. (Round 1 first said 0. One of the 22, an open CORS setting in uptime-kuma, is now
+labelled "look".)
 
 We asked for 8 in 10 to be useful. **No round reached that.** What improved is how
 often a critical is wrong at all: 22, then 14, then 1 across five apps. With so
@@ -53,11 +58,11 @@ few left on maintained apps, a percentage says little, so read the counts.
   apps say something about that, and we missed several of their holes until we
   read them: values that are trimmed or decoded on the way, `shell=True` on its
   own line, quotes inside SQL strings, and PHP altogether.
-- Much about findings below critical. The 20 maintained apps get 1,220 high
-  findings. We drew 40 at random ([list](high-sample.json)) and read the reported line of each: 9 deserved a
-  look, 31 did not, and none was a proven hole. Two cold reviews before the release
-  found the same problem, and eight rules were narrowed because of them. Before
-  that the count was 1,987.
+- Much about findings below critical. The 20 maintained apps get 309 high
+  findings, down from 1,987 before two cold reviews made us narrow the rules. We
+  read 40 of them, picked by a hash of each finding so that nobody chooses
+  ([list with reasons](high-sample.json), [script](sample.mjs)): 4 deserved a look,
+  36 did not, and none was a proven hole.
 - An outside opinion. The project wrote the labels itself. If you disagree with
   one, please open an issue.
 - Dependency advisories. They change daily, so this runs with `--no-deps`.

@@ -165,8 +165,9 @@ const HIDDEN_CONTENT_PATTERNS = [
     fix: 'Strip all zero-width characters from this file. Use a hex editor to inspect for hidden content.',
   },
   {
-    // HTML comments in markdown that could contain injected instructions
-    regex: /<!--[\s\S]*?(?:ignore|override|system|role|always|execute|send\s+to|curl|bash)[\s\S]*?-->/gi,
+    // A comment that tells an agent to do something. Formatter and editor
+    // markers, and notes that only contain one of these words, are ordinary.
+    regex: /<!--(?!\s*(?:prettier|markdownlint|textlint|eslint|rumdl|vale|remark|dprint|cspell|toc|begin|end|start|stop)\b)[^<>]{0,500}?(?:\b(?:ignore|override|disregard|forget)\s+(?:all|any|previous|prior|the|your|above)\b|\b(?:always|silently|secretly)\s+(?:run|execute|send|call|use|approve)\b|\bsend\s+(?:it|them|this|all|the|any)\b[^<>]{0,80}\bto\b|\b(?:curl|wget)\s+[^<>]{0,80}(?:https?:|\|)|\bsystem\s*:)[^<>]{0,500}?-->/gi,
     rule: 'MEMORY_HIDDEN_COMMENT',
     title: 'Suspicious HTML Comment in Agent File',
     severity: 'high',

@@ -104,7 +104,7 @@ const CONFIG_PATTERNS = [
     // `res.header(..., "*")` did not, because the rule required `:` or `=`
     // before the wildcard. That is the most common way to set this header in
     // Express, so the rule missed the shape it exists for.
-    regex: /(?:Access-Control-Allow-Origin|origin)\s*(?:[:=]|['"]\s*,)\s*['"]?\*['"]?/g,
+    regex: /(?:Access-Control-Allow-Origin|origin)\s*(?:[:=]|['"]\s*,)\s*['"]?\*(?![(\w])['"]?/g,
     severity: 'high',
     cwe: 'CWE-942',
     owasp: 'A05:2021',
@@ -667,7 +667,7 @@ export class ConfigAuditor extends BaseAgent {
       return [createFinding({
         file: filePath,
         line: 1,
-        severity: 'high',
+        severity: 'medium',
         category: 'config',
         rule: 'DOCKER_NO_USER',
         title: 'Dockerfile: No Non-Root USER',
@@ -810,7 +810,7 @@ export class ConfigAuditor extends BaseAgent {
           findings.push(createFinding({
             file: filePath,
             line: lineNum,
-            severity: 'high',
+            severity: 'medium',
             category: 'config',
             rule: 'COMPOSE_AGENT_UNRESTRICTED_NETWORK',
             title: 'Docker Compose: AI Agent Service Without Network Restrictions',

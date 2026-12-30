@@ -9,13 +9,13 @@ with no known active vulnerabilities? These are raw scanner findings, not a
 count of confirmed defects. The table also shows what the investigation pass
 concluded, so unresolved evidence is not mistaken for a confirmed issue.
 
-The numbers below are from October. The current ones, from 12.0, are in the main
+The tables below are from October. `results/latest.json` and the numbers from 12.0 are newer: see the main
 [README](../../README.md#how-often-is-it-right) for the four libraries and in
 [real-apps](../real-apps/) for full applications.
 
 ## Results — 11.0.0 release candidate
 
-The table below and [`results/latest.json`](results/latest.json) were generated
+The table below was generated
 on October 7, 2026 by `ship-safe ci --no-deps` and `ship-safe investigate
 --json`, with all corpus revisions pinned by commit. This is an unpublished
 release candidate; counts are not defect counts or verified false-positive
@@ -56,7 +56,7 @@ contributor credit map, and two rules whose absence-assertions could not fail on
 input like theirs. The preceding snapshot was **662** findings; the 11.0.0
 candidate now reports **654**, about a 90% reduction from that initial scan.
 
-**In 12.0 it reports 582 findings, 1 of them critical.** Most of that drop is one
+**In 12.0 it reports 550 findings, 2 of them critical.** Most of that drop is one
 change: a critical finding now needs evidence, and without it a finding is high
 at most. The paragraphs below describe the runs before it.
 

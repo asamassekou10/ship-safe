@@ -60,7 +60,7 @@ const PATTERNS = [
   {
     rule: 'AGENT_TOOL_NO_CONFIRMATION',
     title: 'Agent: Destructive Tools Without Human Confirmation',
-    regex: /(?:auto_approve|auto_execute)\s*[:=]\s*true|(?:requireConfirmation|confirm|human_in_loop|humanInTheLoop|approval)\s*[:=]\s*false/gi,
+    regex: /\b(?:auto_?approve|auto_?execute)\w*["']?\s*[:=]\s*true\b|\b(?:require_?confirmation|human_in_(?:the_)?loop|humanInTheLoop|require_?approval)["']?\s*[:=]\s*false\b/gi,
     severity: 'high',
     cwe: 'CWE-862',
     owasp: 'A01:2021',
@@ -127,7 +127,7 @@ const PATTERNS = [
     rule: 'AGENT_MEMORY_USER_WRITE',
     title: 'Agent: User Input Written to Persistent Memory',
     regex: /(?:memory|context|history|state|knowledge)[\s\S]{0,100}(?:\.append|\.push|\.add|\.set|\.save|\.store|\.write|\.update)\s*\(\s*(?:user|input|message|query|req\.|request\.)/g,
-    severity: 'high',
+    severity: 'medium',
     cwe: 'CWE-472',
     owasp: 'A03:2021',
     description: 'User-controlled content written directly to agent persistent memory. Enables memory poisoning — attacker instructions persist across sessions.',
@@ -420,13 +420,13 @@ const AGENT_STRUCTURAL_RULES = [
       // content, so require that shape directly.
       // A tool or function list assigned from untrusted content.
       const assignedFromUntrusted =
-        /\b(?:tools|functions|tool_?definitions|toolSchemas?)\s*[:=]\s*[^\n;]{0,120}\b(?:req\.|request\.|body\.|params\.|query\.|user_?(?:input|message|content)|retrieved|documents?|tool_?results?|completion|response)\b/i.test(content)
+        /\b(?:tools|functions|tool_?definitions|toolSchemas?)\s*[:=]\s*[^\n;]{0,120}(?:\b(?:req|request)\.(?:body|query|params)\b|\buser_?(?:input|message|content)\b|\bretrieved_?\w*\b)/i.test(content)
         || /\b(?:tools|functions)\s*\.\s*(?:push|extend|append|concat)\s*\(\s*[^)\n]{0,80}\b(?:retrieved|documents?|tool_?results?|user_?(?:input|message)|body\.|req\.)\b/i.test(content);
 
       // A tool schema read straight off the request, whatever it is then
       // spliced into.
       const toolShapedUntrustedRead =
-        /\b(?:req|request|body|params|query|ctx)\.(?:\w+\.){0,3}(?:available_?)?(?:tools|tool_?(?:definitions?|schemas?|list))\b/i.test(content);
+        /\b(?:req|request)\.(?:body|query|params)\.(?:\w+\.){0,2}(?:available_?)?(?:tools|tool_?(?:definitions?|schemas?|list))\b/i.test(content);
 
       // The Kimi K3 shape: the schema never lands in a `tools` array at all,
       // it is concatenated into a system or developer message. The tool

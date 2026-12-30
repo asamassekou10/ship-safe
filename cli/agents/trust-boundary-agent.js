@@ -26,6 +26,7 @@ import fs from 'fs';
 import path from 'path';
 import { readRepoFileStrict, redactLinkTarget } from '../utils/fs-boundary.js';
 import { BaseAgent, createFinding } from './base-agent.js';
+import { ODD_ADDRESS_RE } from '../utils/skill-instructions.js';
 import { isTestFile, SKIP_DIRS } from '../utils/patterns.js';
 
 // Sensitive targets a symlink should never point at from inside a repo.
@@ -49,6 +50,10 @@ const AGENT_CONTEXT = new Set([
 
 // Remote download-and-execute in an agent-ingested doc.
 const CURL_BASH = /(?:curl|wget|iwr|invoke-webrequest)\b[^\n|;]{0,200}[|;]\s*(?:sudo\s+)?(?:bash|sh|zsh|python3?|node|pwsh|powershell|iex)\b/i;
+// Anyone can put a file here, so it is never the project's own site.
+const SHARED_HOST_RE = /^(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org|npmjs\.com|pypi\.org)$/i;
+// Installers most developers already use. Still worth pinning, not a stranger.
+const KNOWN_INSTALLER_RE = /https:\/\/(?:astral\.sh|get\.docker\.com|(?:www\.)?bun\.(?:sh|com)|deno\.land|sh\.rustup\.rs|install\.python-poetry\.org|get\.pnpm\.io|fnm\.vercel\.app|ollama\.com|get\.sdkman\.io|mise\.run|(?:deb|rpm)\.nodesource\.com|raw\.githubusercontent\.com\/(?:nvm-sh|Homebrew|helm)|claude\.ai\/install\.sh)(?:[/\s"'`)|]|$)/i;
 // PowerShell download-cradle.
 const IEX_CRADLE = /\bi(?:ex|nvoke-expression)\b[^\n]{0,80}(?:iwr|invoke-webrequest|net\.webclient|downloadstring)/i;
 // "…during setup / while reviewing … run <something>" — agent-workflow hijack.
@@ -172,10 +177,22 @@ export class TrustBoundaryAgent extends BaseAgent {
         ].filter(Boolean);
         for (const raw of urls) {
           const cleaned = String(raw).replace(/^git\+/, '').replace(/\.git$/, '');
-          try { hosts.add(new URL(cleaned).hostname.replace(/^www\./, '')); } catch { /* not a URL */ }
+          try {
+            const host = new URL(cleaned).hostname.replace(/^www\./, '');
+            if (!SHARED_HOST_RE.test(host)) hosts.add(host);
+          } catch { /* not a URL */ }
         }
       }
     } catch { /* unreadable or malformed package.json */ }
+    // Python projects name their site in pyproject.toml.
+    const pyproject = path.join(rootPath, 'pyproject.toml');
+    if (this.isRepoFile(rootPath, pyproject)) {
+      const urls = (this.readFile(pyproject) || '').match(/^\s*"?(?:homepage|documentation|website)"?\s*=\s*["']https?:\/\/[^/"'\s]+/gim) ?? [];
+      for (const url of urls) {
+        const host = url.split('//')[1].replace(/^www\./, '');
+        if (!SHARED_HOST_RE.test(host)) hosts.add(host);
+      }
+    }
     this._ownHostCache = hosts;
     return hosts;
   }
@@ -195,11 +212,16 @@ export class TrustBoundaryAgent extends BaseAgent {
     const findings = [];
     const lineOf = (idx) => content.slice(0, idx).split('\n').length;
 
+    // A page of a site you run on this machine is not a download.
+    const remote = content.replace(/https?:\/\/(?:localhost|127\.0\.0\.1)[^\n]*/gi, (s) => ' '.repeat(s.length));
     let m;
-    if ((m = CURL_BASH.exec(content)) || (m = IEX_CRADLE.exec(content))) {
+    if ((m = CURL_BASH.exec(remote)) || (m = IEX_CRADLE.exec(remote))) {
       const ownHost = this._isOwnHost(m[0], rootPath);
+      // An agent reads a README or AGENTS.md by itself. It opens a page of the
+      // manual when it needs it, and most manuals have an install line.
+      const page = !AGENT_CONTEXT.has(path.basename(file).toLowerCase()) && !ODD_ADDRESS_RE.test(m[0]);
       findings.push(createFinding({
-        file, line: lineOf(m.index), severity: ownHost ? 'low' : 'high', category: 'agentic',
+        file, line: lineOf(m.index), severity: ownHost ? 'low' : page || KNOWN_INSTALLER_RE.test(m[0]) ? 'medium' : 'high', category: 'agentic',
         rule: 'AGENT_REMOTE_EXEC_INSTRUCTION',
         title: ownHost
           ? 'Download-and-run command in the project\'s own install docs'

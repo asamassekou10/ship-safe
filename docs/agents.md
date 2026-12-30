@@ -4,9 +4,9 @@ All agents run in parallel. Each skips projects it does not apply to.
 
 | Agent | Category | What It Detects |
 |-------|----------|-----------------|
-| **InjectionTester** | Code Vulns | SQL/NoSQL injection, command injection, XSS, path traversal, XXE, ReDoS, prototype pollution |
+| **InjectionTester** | Code Vulns | SQL/NoSQL injection, command injection, XSS, path traversal, template injection, XXE, ReDoS, prototype pollution. File, template and response checks on a named variable report only when a request value is followed to it |
 | **AuthBypassAgent** | Auth | JWT flaws (alg:none, weak secrets), CSRF, OAuth misconfig, BOLA/IDOR, TLS bypass |
-| **SSRFProber** | SSRF | User input in fetch/axios, cloud metadata endpoints, internal IPs |
+| **SSRFProber** | SSRF | A request value that picks the host of an HTTP call, cloud metadata endpoints, internal IPs |
 | **SupplyChainAudit** | Supply Chain | Typosquatting, wildcard versions, suspicious install scripts, dependency confusion |
 | **ConfigAuditor** | Config | Docker (root user, :latest), Terraform, Kubernetes, CORS, CSP, Firebase, Nginx |
 | **SupabaseRLSAgent** | Auth | service_role key in client code, tables without RLS, anon key inserts |

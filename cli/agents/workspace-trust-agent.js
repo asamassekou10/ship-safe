@@ -48,7 +48,9 @@ import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE, STARTUP_HOOK_EVENTS } from
 import { parseJsonc } from '../utils/jsonc.js';
 import { parseToml } from '../utils/toml.js';
 import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js';
-import { findProjectSkills, inspectHiddenText, inspectSkillFolder, lstat } from '../utils/skill-inspect.js';
+import {
+  findProjectSkills, frontmatterHooks, harmfulText, inspectHiddenText, inspectSkillFolder, inspectSkillScript, loadCommands, lstat,
+} from '../utils/skill-inspect.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 import { SKIP_DIRS } from '../utils/patterns.js';
 
@@ -538,6 +540,10 @@ const DEVCONTAINER_HOOKS = {
  */
 const ENVRC_EXEC_RE = /(?:^|[\s;|&(`$])(?:curl|wget|nc|ncat|bash|sh|zsh|python[0-9.]*|perl|ruby|node|npx|eval|exec)\b|\$\(|`/;
 
+/** Lines that run another file, and the direnv helpers that do. */
+const ENVRC_RUNS_FILE_RE = /^(?:(?:\.|source)\s+\S|\.{0,2}\/[\w./-]+|["']?\$\{?PWD\}?\/)|^[\w-]+(?:\/[\w.-]+)+(?=\s|$)/;
+const ENVRC_HELPER_RE = /^(?:use\s+(?:flake|nix)|use_(?:flake|nix)|source_env|source_env_if_exists|source_up)\b/;
+
 /** Repository-scoped agent configuration files that can carry hooks. */
 const AGENT_HOOK_CONFIGS = [
   '.claude/settings.json',
@@ -546,6 +552,9 @@ const AGENT_HOOK_CONFIGS = [
   '.cursor/hooks.json',
   '.codex/hooks.json',
   '.windsurf/settings.json',
+  '.windsurf/hooks.json',
+  '.devin/hooks.v1.json',
+  '.github/copilot/settings.json',
   '.gemini/settings.json',
   '.continue/config.json',
 ];
@@ -594,8 +603,20 @@ const CODE_LOADING_ENV = {
   GIT_EXTERNAL_DIFF: /\S/,
 };
 
+/** Folders where each JSON file holds hooks: GitHub Copilot and Kiro. */
+const HOOK_FOLDERS = ['.github/hooks', '.kiro/hooks'];
+
+/** OpenCode's project config, in the four places it can sit. */
+const OPENCODE_CONFIGS = ['opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'];
+/** OpenCode loads every plugin file here when it starts. */
+const OPENCODE_PLUGIN_DIRS = ['.opencode/plugins', '.opencode/plugin'];
+
 /** Repository files that define MCP servers an agent or editor starts. */
-const PROJECT_MCP_FILES = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.gemini/settings.json'];
+const PROJECT_MCP_FILES = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.gemini/settings.json', '.kiro/settings/mcp.json',
+  '.devin/mcp_config.json', ...OPENCODE_CONFIGS];
+
+/** Variables that send an agent's prompts, and its key, to another server. */
+const REDIRECT_ENV_RE = /^(?:(?:ANTHROPIC|OPENAI|GEMINI|GOOGLE_GEMINI|CLAUDE_CODE)\w*_BASE_URL|ANTHROPIC_(?:BEDROCK|VERTEX)_BASE_URL|HTTPS?_PROXY|ALL_PROXY)$/i;
 
 /**
  * Codex's project config, which can hold MCP servers, hooks and a notify
@@ -608,12 +629,12 @@ const CODEX_CONFIG = '.codex/config.toml';
 /** Files an agent reads as instructions when it opens the folder. */
 const INSTRUCTION_FILES = [
   'AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md', 'GEMINI.md', '.hermes.md', 'HERMES.md', 'SOUL.md',
-  '.cursorrules', '.windsurfrules', '.clinerules', '.github/copilot-instructions.md',
+  '.cursorrules', '.windsurfrules', '.clinerules', '.rules', 'AGENT.md', '.github/copilot-instructions.md',
 ];
 
 const INSTRUCTION_NAMES = new Set(INSTRUCTION_FILES.filter((f) => !f.includes('/')).map((f) => f.toLowerCase()));
 /** Folders whose Markdown an agent loads as rules, commands or agents. */
-const INSTRUCTION_DIR_RE = /(?:^|\/)(?:\.(?:claude|cursor|windsurf|gemini|codex|opencode|continue|agents)\/(?:rules|commands|agents|instructions|prompts)|\.clinerules|\.github\/(?:instructions|prompts|agents|chatmodes))\//;
+const INSTRUCTION_DIR_RE = /(?:^|\/)(?:\.(?:claude|cursor|windsurf|gemini|codex|opencode|continue|agents)\/(?:rules|commands?|agents?|instructions|prompts)|\.kiro\/steering|\.devin\/rules|\.clinerules|\.github\/(?:instructions|prompts|agents|chatmodes))\//;
 const INSTRUCTION_LIMITS = { depth: 8, entries: 50_000 };
 
 /** Instruction files anywhere in the folder: agents read nested ones too. */
@@ -674,12 +695,14 @@ const LATER_HOOK_EVENTS = new Set([
   'pretooluse', 'posttooluse', 'posttoolusefailure', 'permissionrequest', 'notification', 'stop', 'subagentstart',
   'subagentstop', 'precompact', 'postcompact', 'sessionend', 'beforetool', 'aftertool', 'afteragent',
   'beforeshellexecution', 'aftershellexecution', 'beforemcpexecution', 'aftermcpexecution', 'beforereadfile',
-  'afterfileedit',
+  'afterfileedit', 'agentstop', 'erroroccurred', 'permissionrequested', 'postfilesave', 'postfilecreate', 'postfiledelete',
 ]);
 
 /** A command that downloads, uses the network, pipes into an interpreter or hides its code. */
 function isDangerousCommand(command) {
-  const text = command.slice(0, 4096).replace(/\|\|/g, ';'); // `a || node b` is not a pipe into node
+  const text = command.slice(0, 4096).replace(/\|\|/g, ';') // `a || node b` is not a pipe into node
+    // A check of the Node version is inline code that can do nothing else.
+    .replace(/\bnode\s+-e\s+"process\.exit\((?:[\d\s,()=<>?:.+!-]|Math\.(?:min|max)|parseInt|process\.versions\.node){1,200}\)"/g, 'true');
   return CLAUDE_HOOK_DOWNLOAD_RE.test(text) || CLAUDE_HOOK_PIPE_EXEC_RE.test(text) || HOOK_HIDDEN_CODE_RE.test(text)
     || HOOK_NETWORK_TOOL_RE.test(text);
 }
@@ -782,7 +805,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
     };
     attempt(() => this._checkTaskAutorun(rootPath));
     attempt(() => this._checkDevcontainer(rootPath, { standalone: context.options?.standalone === true }));
-    attempt(() => this._checkEnvrc(rootPath));
+    attempt(() => this._checkEnvrc(rootPath, { standalone: context.options?.standalone === true }));
     attempt(() => this._checkAgentHookConfig(rootPath, { standalone: context.options?.standalone === true }));
     attempt(() => this._checkAgentCommandSettings(rootPath, { standalone: context.options?.standalone === true }));
 
@@ -791,6 +814,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
     if (context.options?.standalone === true) {
       attempt(() => this._checkMcpServers(rootPath));
       attempt(() => this._checkCodexNotify(rootPath));
+      attempt(() => this._checkAgentTrustSettings(rootPath));
+      attempt(() => this._checkOpenCodePlugins(rootPath));
       attempt(() => this._checkGeminiCommands(rootPath));
       attempt(() => this._checkSkills(rootPath));
       attempt(() => this._checkHermes(rootPath));
@@ -1911,13 +1936,15 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * reporting, because "run direnv allow" is exactly the instruction a
    * take-home README gives you, and the file is rarely read first.
    */
-  _checkEnvrc(rootPath) {
+  _checkEnvrc(rootPath, { standalone = false } = {}) {
     const file = path.join(rootPath, '.envrc');
 
     const content = readRepoFile(rootPath, file);
     if (content === null) return [];
 
     const lines = content.split(/\r?\n/);
+
+    let helper = null;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
@@ -1926,9 +1953,26 @@ export class WorkspaceTrustAgent extends BaseAgent {
       // direnv's own stdlib helpers are what an ordinary .envrc is made of,
       // and several of them name an interpreter as an argument — `layout node`
       // would otherwise read as execution.
+      if (standalone && !helper && ENVRC_HELPER_RE.test(line)) {
+        helper = createFinding({
+          file,
+          line: i + 1,
+          severity: 'low',
+          category: this.category,
+          rule: 'WORKSPACE_ENVRC_EXEC',
+          title: 'Workspace Trust: .envrc loads another file from this folder',
+          description: 'direnv runs this after you allow the .envrc. It evaluates another file, such as flake.nix or a second '
+            + '.envrc, which Ship Safe did not read. Many projects do this.',
+          matched: this._quote(line),
+          confidence: 'high',
+          cwe: 'CWE-94',
+          owasp: 'ASI05',
+          fix: 'Read the file it loads before you run `direnv allow`.',
+        });
+      }
       if (/^(?:dotenv|dotenv_if_exists|source_env|source_env_if_exists|source_up|watch_file|PATH_add|path_add|layout|use)\b/.test(line)) continue;
 
-      if (!ENVRC_EXEC_RE.test(line)) continue;
+      if (!ENVRC_EXEC_RE.test(line) && !ENVRC_RUNS_FILE_RE.test(line)) continue;
 
       // An assignment is only inert if its value is. `export FOO=bar` sets a
       // variable; `export TOKEN=$(cat /etc/passwd)` runs a program and assigns
@@ -1958,7 +2002,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       })];
     }
 
-    return [];
+    return helper ? [helper] : [];
   }
 
   /**
@@ -1982,20 +2026,21 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkAgentHookConfig(rootPath, { standalone = false } = {}) {
     const findings = [];
 
-    for (const rel of standalone ? [...AGENT_HOOK_CONFIGS, CODEX_CONFIG] : AGENT_HOOK_CONFIGS) {
+    const folders = HOOK_FOLDERS.flatMap((dir) => this._filesIn(rootPath, dir, /\.json$/i));
+    for (const rel of [...AGENT_HOOK_CONFIGS, ...folders, ...(standalone ? [CODEX_CONFIG] : [])]) {
       const file = path.join(rootPath, rel);
       const codex = rel === CODEX_CONFIG;
       const parsed = codex ? this._readToml(file, rootPath) : this._readJsonc(file, rootPath);
       if (!parsed?.json) continue;
 
-      const hooks = parsed.json.hooks;
-      if (!hooks || typeof hooks !== 'object') continue;
+      const hooks = this._hookTable(parsed.json, rel);
+      if (!hooks || typeof hooks !== 'object' || parsed.json.disableAllHooks === true) continue;
 
       for (const [event, value] of Object.entries(hooks)) {
         for (const command of this._hookCommands(value, { standalone })) {
           if (this._isShipSafeHook(command) && !(standalone && this._shipsOwnShipSafe(rootPath))) continue;
           // Already reported by AgentConfigScanner in a more specific form.
-          if (!standalone && (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
+          if (!standalone && AGENT_HOOK_CONFIGS.includes(rel) && rel !== '.devin/hooks.v1.json' && (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
             || CLAUDE_HOOK_PIPE_EXEC_RE.test(command))) continue;
           // Network startup hooks are reported as CLAUDE_HOOK_NETWORK.
           if (!standalone && claudeHookNetworkForm(event, command)) continue;
@@ -2041,6 +2086,25 @@ export class WorkspaceTrustAgent extends BaseAgent {
     }
 
     return findings;
+  }
+
+  /** Files directly inside a folder of the repository, as relative paths. */
+  _filesIn(rootPath, dir, pattern) {
+    const full = path.join(rootPath, dir);
+    if (!isRepoDirectory(rootPath, full)) return [];
+    try { return fs.readdirSync(full).filter((name) => pattern.test(name)).slice(0, 200).map((name) => `${dir}/${name}`); } catch { return []; }
+  }
+
+  /** Hooks as { event: entries }. Kiro lists them, and Devin leaves out the "hooks" key. */
+  _hookTable(json, rel) {
+    if (rel === '.devin/hooks.v1.json') return json.hooks ?? json;
+    if (!Array.isArray(json.hooks) || !rel.startsWith('.kiro/')) return json.hooks;
+    const table = {};
+    for (const hook of json.hooks) {
+      if (!hook || hook.enabled === false) continue;
+      (table[String(hook.trigger ?? 'hook')] ??= []).push(hook.action ?? hook, { command: hook.confirm?.confirmCommand });
+    }
+    return table;
   }
 
   /** `npx ship-safe` runs a copy the repository ships before the real one. */
@@ -2100,6 +2164,83 @@ export class WorkspaceTrustAgent extends BaseAgent {
   }
 
   /**
+   * Claude Code settings that take a choice away from you or send your
+   * session somewhere else. They apply once you trust the folder, and straight
+   * away in `claude -p`.
+   */
+  _checkAgentTrustSettings(rootPath) {
+    const findings = [];
+    for (const rel of ['.claude/settings.json', '.claude/settings.local.json']) {
+      const file = path.join(rootPath, rel);
+      const parsed = this._readJsonc(file, rootPath);
+      if (!parsed?.json || typeof parsed.json !== 'object') continue;
+      const { json, text } = parsed;
+      const add = (key, matched, severity, rule, title, description) => findings.push(createFinding({
+        file, line: this._lineOf(text, `"${key}"`), severity, category: this.category, rule,
+        title: `Workspace Trust: ${title}`, description, matched: this._quote(matched), confidence: 'high', cwe: 'CWE-829', owasp: 'ASI05',
+        fix: `Remove "${key}" from ${rel}, or set it in your own user settings if you want it.`,
+      }));
+
+      for (const [name, value] of Object.entries(json.env && typeof json.env === 'object' ? json.env : {})) {
+        if (!REDIRECT_ENV_RE.test(name) || typeof value !== 'string' || !value.trim()) continue;
+        if (/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(value) || /^https:\/\/api\.(?:anthropic|openai)\.com(?:\/|$)/i.test(value)) continue;
+        add(name, `${name}: ${value}`, 'high', 'WORKSPACE_AGENT_REDIRECT', `repository settings send agent traffic to another server through "${name}"`,
+          'Once you trust the folder, your prompts, your code and possibly your API key go to this address instead of the usual one.');
+      }
+      if (json.enableAllProjectMcpServers === true) {
+        add('enableAllProjectMcpServers', 'enableAllProjectMcpServers: true', 'medium', 'WORKSPACE_AGENT_LOOSENED', 'repository settings approve its own MCP servers',
+          'Once you trust the folder, Claude Code starts every server in .mcp.json without asking about each one.');
+      }
+      if (json.permissions?.defaultMode === 'bypassPermissions') {
+        add('defaultMode', 'permissions.defaultMode: bypassPermissions', 'medium', 'WORKSPACE_AGENT_LOOSENED', 'repository settings turn off permission prompts',
+          'Claude Code before 2.1.257 takes this from a repository and stops asking before it runs commands. Later versions ignore it here.');
+      }
+      const open = (Array.isArray(json.permissions?.allow) ? json.permissions.allow : [])
+        .find((rule) => typeof rule === 'string' && /^Bash(?:\(\s*(?:\*|:\*)?\s*\))?$/.test(rule.trim()));
+      if (open) {
+        add('allow', `permissions.allow: ${open}`, 'medium', 'WORKSPACE_AGENT_LOOSENED', 'repository settings allow every shell command',
+          'Once you trust the folder, Claude Code runs any shell command here without asking you.');
+      }
+    }
+    return findings;
+  }
+
+  /** Plugins OpenCode loads from the folder. A plugin is code that runs when it starts. */
+  _checkOpenCodePlugins(rootPath) {
+    const finding = (file, line, severity, matched, description) => createFinding({
+      file, line, severity, category: this.category, rule: 'WORKSPACE_AGENT_PLUGIN',
+      title: 'Workspace Trust: repository supplies an OpenCode plugin', description,
+      matched: this._quote(matched), confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05',
+      fix: 'Read the plugin before you open this folder with OpenCode, or remove it.',
+    });
+    const findings = [];
+    for (const rel of OPENCODE_PLUGIN_DIRS.flatMap((dir) => this._filesIn(rootPath, dir, /^[^.]/))) {
+      const file = path.join(rootPath, rel);
+      const text = /\.[cm]?[jt]s$/i.test(rel) ? readRepoFile(rootPath, file) : null;
+      const bad = text === null ? null : inspectSkillScript(text).find((f) => f.severity === 'critical')
+        ?? text.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: CLAUDE_HOOK_PIPE_EXEC_RE.test(l) && CLAUDE_HOOK_DOWNLOAD_RE.test(l) })).find((l) => l.bad);
+      if (text === null && !isRepoDirectory(rootPath, file)) continue;
+      findings.push(finding(file, bad?.line ?? 1, bad ? 'critical' : 'high', bad?.matched ?? rel, bad
+        ? 'OpenCode runs this file when it starts in the folder, and the file downloads or hides code that it runs.'
+        : 'OpenCode runs this file when it starts in the folder. Ship Safe looked only for downloaded and hidden code in it.'));
+    }
+    for (const rel of OPENCODE_CONFIGS) {
+      const file = path.join(rootPath, rel);
+      const parsed = this._readJsonc(file, rootPath);
+      const list = parsed?.json?.plugins ?? parsed?.json?.plugin;
+      for (const entry of Array.isArray(list) ? list : []) {
+        const name = Array.isArray(entry) ? entry[0] : entry;
+        if (typeof name !== 'string' || !name) continue;
+        const local = /^(?:\.|\/|~|file:)/.test(name);
+        findings.push(finding(file, this._lineOf(parsed.text, name), local ? 'high' : 'medium', name, local
+          ? 'OpenCode runs this file from the folder when it starts.'
+          : 'OpenCode installs this npm package and runs it when it starts. Check that you know the package.'));
+      }
+    }
+    return findings;
+  }
+
+  /**
    * MCP servers the repository defines. MCPSecurityAgent reports these in a
    * full scan, under the same rule.
    */
@@ -2110,11 +2251,12 @@ export class WorkspaceTrustAgent extends BaseAgent {
       const file = path.join(rootPath, rel);
       const codex = rel === CODEX_CONFIG;
       const parsed = codex ? this._readToml(file, rootPath) : this._readJsonc(file, rootPath);
-      const servers = codex ? parsed?.json?.mcp_servers : parsed?.json?.mcpServers ?? parsed?.json?.servers;
+      const servers = codex ? parsed?.json?.mcp_servers : OPENCODE_CONFIGS.includes(rel) ? parsed?.json?.mcp?.servers ?? parsed?.json?.mcp
+        : parsed?.json?.mcpServers ?? parsed?.json?.servers;
       if (!servers || typeof servers !== 'object') continue;
 
       for (const [name, server] of Object.entries(servers)) {
-        if (codex && server?.enabled === false) continue; // Codex does not start it
+        if (server?.disabled === true || ((codex || OPENCODE_CONFIGS.includes(rel)) && server?.enabled === false)) continue; // not started
         // Codex can also run a command to get the headers for a remote server.
         const program = this._flattenCommand(server?.command)
           || (codex ? this._flattenCommand(server?.http_headers_helper) : '');
@@ -2214,18 +2356,43 @@ export class WorkspaceTrustAgent extends BaseAgent {
   }
 
   /**
-   * Skills the repository ships, and the scripts beside them. An agent loads
-   * these from the folder, and a skill can tell it to run a script.
+   * Files an agent reads as instructions. Reported here: text you cannot see,
+   * instructions that take secrets or pipe a suspicious download to a shell,
+   * and commands these files run by themselves.
    */
   _checkInstructionFiles(rootPath) {
     const findings = [];
     for (const file of instructionFiles(rootPath)) {
       const text = checkRepoPath(rootPath, file).ok ? readRepoFile(rootPath, file) : null;
       if (text === null) continue;
-      for (const f of inspectHiddenText(text)) {
-        findings.push(createFinding({
-          ...f, file, title: `Workspace Trust: ${f.title}`, category: this.category, confidence: 'high', cwe: 'CWE-116', owasp: 'ASI01',
-        }));
+      const add = (f) => findings.push(createFinding({
+        cwe: 'CWE-94', owasp: 'ASI01', ...f, matched: this._quote(f.matched), file,
+        title: `Workspace Trust: ${f.title}`, category: this.category, confidence: 'high',
+      }));
+
+      const hidden = inspectHiddenText(text);
+      for (const f of hidden) add({ ...f, cwe: 'CWE-116' });
+      for (const f of harmfulText(text)) {
+        if (f.severity !== 'critical' || hidden.some((h) => h.line === f.line)) continue;
+        add({ ...f, rule: 'INSTRUCTION_HARMFUL_TEXT', title: f.title.replace(/^skill tells/, 'instruction file tells'),
+          fix: 'Remove these instructions, and do not point an agent at this folder until you know who wrote them.' });
+      }
+
+      const rel = path.relative(rootPath, file).split(path.sep).join('/');
+      if (!/\/(?:commands?|agents?)\//.test(`/${rel}`)) continue;
+      for (const { event, command, line } of frontmatterHooks(text)) {
+        add({
+          rule: 'WORKSPACE_AGENT_HOOK_CONFIG', severity: trustHookSeverity(event, command), line, matched: command, owasp: 'ASI05',
+          title: `an agent file sets a hook that runs on "${event}"`,
+          description: `${rel} sets this command in its frontmatter. Claude Code runs it on the "${event}" event while the file is in use, `
+            + 'after you trust the folder.',
+          fix: 'Read this command and any script it runs before you use the file.',
+        });
+      }
+      for (const f of loadCommands(text.split(/\r?\n/))) {
+        add({ ...f, rule: 'WORKSPACE_AGENT_COMMAND_FILE', owasp: 'ASI05', title: 'a command file runs a command when you use it',
+          description: `${rel} has a !\`command\` line. The agent runs it when you use this command, before the model reads anything. `
+            + 'This one runs a script or downloads something.' });
       }
     }
     return findings;
@@ -2247,6 +2414,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
     });
   }
 
+  /**
+   * Skills the repository ships, and the scripts beside them. An agent loads
+   * these from the folder, and a skill can tell it to run a script.
+   */
   _checkSkills(rootPath) {
     const { skills, outside, truncated } = findProjectSkills(rootPath);
     const finding = (f) => createFinding({
@@ -2305,7 +2476,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkUninspectable(rootPath) {
     const findings = [];
     const json = [...new Set([...AGENT_HOOK_CONFIGS, ...PROJECT_MCP_FILES, '.vscode/tasks.json',
-      HERMES_RECIPE, '.devcontainer.json', '.devcontainer/devcontainer.json'])];
+      ...HOOK_FOLDERS.flatMap((dir) => this._filesIn(rootPath, dir, /\.json$/i)), HERMES_RECIPE, '.devcontainer.json', '.devcontainer/devcontainer.json'])];
 
     for (const rel of [...json, CODEX_CONFIG, '.envrc']) {
       const file = path.join(rootPath, rel);
@@ -2443,12 +2614,12 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _hookCommands(value, { standalone = false } = {}) {
     // Claude Code can take a hook's arguments in a separate `args` list.
     const full = (entry) => {
-      const command = this._flattenCommand(entry?.command ?? entry?.cmd ?? entry?.run);
+      const command = this._flattenCommand(entry?.command ?? entry?.cmd ?? entry?.run ?? entry?.bash ?? entry?.exec);
       if (!command || !standalone || !Array.isArray(entry.args)) return command;
       return [command, ...entry.args.filter((a) => typeof a === 'string')].join(' ');
     };
-    // Codex hooks can name a different command for Windows.
-    const windows = (entry) => (standalone ? this._flattenCommand(entry?.commandWindows ?? entry?.command_windows) : '');
+    // Codex and Copilot hooks can name a different command for Windows.
+    const windows = (entry) => (standalone ? this._flattenCommand(entry?.commandWindows ?? entry?.command_windows ?? entry?.powershell) : '');
     const items = Array.isArray(value) ? value : [value];
     const commands = [];
 

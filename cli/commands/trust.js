@@ -53,6 +53,10 @@ const REVIEW_RULES = new Set([
   'SKILL_RUN_ON_INSTALL',
   'SKILL_RUN_ON_LOAD',
   'WORKSPACE_HERMES_PLUGIN',
+  'WORKSPACE_AGENT_PLUGIN',
+  'WORKSPACE_AGENT_LOOSENED',
+  'WORKSPACE_AGENT_COMMAND_FILE',
+  'SKILL_HOOK',
 ]);
 
 export async function trustCommand(targetPath = '.', options = {}) {
@@ -207,8 +211,9 @@ function renderHuman(rootPath, findings, table, reachability) {
       `${chalk.gray('  Checked: .git/config, .git/hooks, .vscode/tasks.json, .devcontainer, .envrc,')}\n` +
         `${chalk.gray('  .codex/config.toml, repository-scoped agent hooks and settings,')}\n` +
         `${chalk.gray('  MCP server config, agent skills with their scripts, and Hermes')}\n` +
-        `${chalk.gray('  Agent project files. In instruction files such as AGENTS.md, only')}\n` +
-        `${chalk.gray('  hidden text: read what they say yourself.')}\n\n`
+        `${chalk.gray('  Agent and OpenCode project files. In instruction files such as')}\n` +
+        `${chalk.gray('  AGENTS.md: hidden text, and known ways to steal keys or run a')}\n` +
+        `${chalk.gray('  suspicious download. Read what else they say yourself.')}\n\n`
     );
     // Saying what was not checked is the difference between a useful pre-flight
     // and false assurance. This command reads configuration; it has not looked

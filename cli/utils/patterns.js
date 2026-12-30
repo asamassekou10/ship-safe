@@ -31,7 +31,7 @@ export const SECRET_PATTERNS = [
     name: 'AWS Access Key ID',
     // Not inside a run of base64 (a font, a wasm module). A slash beside it is
     // fine, as in a URL, and so is the `n` of an escaped line break.
-    pattern: /(?<!(?<!\\)[A-Za-z0-9+])(?<![A-Za-z0-9+/]{20})AKIA[0-9A-Z]{16}(?![A-Za-z0-9+])(?!\/?[A-Za-z0-9+/]{20})/g,
+    pattern: /(?<!(?<!\\)[A-Za-z0-9+])(?<![A-Za-z0-9+/]{20})AKIA(?![0-9A-Z]{9}EXAMPLE)[0-9A-Z]{16}(?![A-Za-z0-9+])(?!\/?[A-Za-z0-9+/]{20})/g,
     severity: 'critical',
     description: 'AWS Access Keys can access your entire AWS account. Rotate immediately if exposed.'
   },
@@ -741,7 +741,8 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Password Assignment',
-    pattern: /["']?password["']?\s*[:=]\s*["']([^"'\s]{8,})["']/gi,
+    // Printable ASCII: `"password": "パスワード…"` is a translation.
+    pattern: /["']?password["']?\s*[:=]\s*["']([!#-&(-~]{8,})["']/gi,
     severity: 'medium',
     requiresEntropyCheck: true,
     description: 'Hardcoded passwords are a critical vulnerability.'

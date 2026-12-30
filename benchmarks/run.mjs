@@ -3,6 +3,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import * as agents from '../cli/agents/index.js';
+import { DataflowInvestigator } from '../cli/agents/dataflow-investigator.js';
+import { requireCriticalEvidence } from '../cli/utils/critical-evidence.js';
 import packageJson from '../package.json' with { type: 'json' };
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -15,13 +17,17 @@ async function scan(agentName, relativeFile) {
   const rootPath = path.join(here, 'corpus', path.dirname(relativeFile));
   const file = path.join(here, 'corpus', relativeFile);
   const instance = new Agent();
-  return instance.analyze({
+  const findings = await instance.analyze({
     rootPath,
     files: [file],
     recon: { files: [file] },
     options: { quiet: true, noAi: true },
     sharedFindings: [],
   });
+  // Every scan ends with these two steps, and some matches are only candidates
+  // until then. Vulnerable and safe files both go through them.
+  new DataflowInvestigator().investigate(findings, { rootPath, files: [file] });
+  return requireCriticalEvidence(findings);
 }
 
 const scenarios = [];

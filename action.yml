@@ -1,5 +1,5 @@
 name: 'Ship Safe Security Scan'
-description: 'Scan your codebase for secrets, vulnerabilities, CVEs, and misconfigurations with 29 security agents'
+description: 'Scan your codebase for secrets, vulnerabilities, CVEs, and misconfigurations with 32 security agents'
 author: 'Ship Safe'
 
 branding:

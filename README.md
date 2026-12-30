@@ -25,7 +25,7 @@ npx ship-safe trust path/to/repo
   <img src=".github/assets/demo-trust.gif" alt="ship-safe trust reporting a Claude Code SessionStart hook that downloads a script and pipes it into a shell" width="800" />
 </p>
 
-It reads agent hooks (Claude Code, Cursor, Codex, Gemini CLI and others), Claude Code settings that run a command, repository MCP servers (including those in `.codex/config.toml`), VS Code tasks, dev containers, `.envrc`, git config and hooks, agent skills with their scripts, and the project files Hermes Agent uses. In instruction files such as `AGENTS.md` and `.cursor/rules` it looks for hidden text only, so read what they say yourself. It runs nothing from the folder and uploads nothing ([tests](cli/__tests__/trust-command.test.js)).
+It reads agent hooks (Claude Code, Cursor, Codex, Gemini CLI, GitHub Copilot, Kiro, Windsurf, Devin), Claude Code settings that run a command, send your session to another server or switch off its questions, OpenCode plugins, repository MCP servers, VS Code tasks, dev containers, `.envrc`, git config and hooks, agent skills with their scripts, and the project files Hermes Agent uses. In instruction files such as `AGENTS.md` and `.cursor/rules` it looks for hidden text and for known ways to steal keys or run a suspicious download. Read what else they say yourself. It runs nothing from the folder and uploads nothing ([tests](cli/__tests__/trust-command.test.js)).
 
 **A finding means "read this first", not "this repo is malicious".** Plenty of legitimate projects ship hooks, MCP servers and dev containers. The command shows you what each one runs so you can decide. It exits 1 when there is something to review.
 
@@ -45,7 +45,7 @@ If it showed you something you did not expect, a star helps other people find it
 npx ship-safe audit .
 ```
 
-This runs 32 [agents](docs/agents.md) over your code, secrets, dependencies, CI workflows, containers and AI agent setup, then writes a plan of what to fix first. It runs on your machine and needs no account or API key. Add `--no-ai` to be sure nothing is sent to a model provider ([data flow](https://shipsafe.sh/security)).
+This runs 32 [agents](docs/agents.md) over your code, secrets, dependencies, CI workflows, containers and AI agent setup, then writes a plan of what to fix first. It keeps its history in a `.ship-safe/` folder and writes `ship-safe-report.html`, both inside the project, so you may want to ignore them in git. It runs on your machine and needs no account or API key. Add `--no-ai` to be sure nothing is sent to a model provider ([data flow](https://shipsafe.sh/security)).
 
 Needs Node.js 22.13+ or 24+.
 
@@ -58,7 +58,7 @@ A finding is critical only when there is something behind it ([source](cli/utils
 - something runs, or hides text, when an agent opens a folder or a skill
 - a setting that is itself the exposure, such as a public bucket
 
-Anything else is high at most, and says so. That includes some serious settings: privileged containers, `curl | bash` in CI, and MCP servers without a login. Use `--fail-on high` if those should stop a build.
+Anything else is high at most, and says so. That includes some serious settings: privileged containers, `curl | bash` in CI, and MCP servers without a login. Use `--fail-on high` if those should stop a build. A line whose values we followed and found safe is medium, and so are most lines where only the shape looks risky.
 
 ### How often is it right?
 
@@ -66,21 +66,21 @@ We ran it on 22 pinned apps and read the code behind every critical.
 
 | | Criticals | Real | Worth a look | False |
 | --- | ---: | ---: | ---: | ---: |
-| 20 maintained apps | 2 | 0 | 1 | 1 |
-| 2 apps built to be vulnerable | 22 | 10 | 10 | 2 |
+| 20 maintained apps | 4 | 0 | 1 | 3 |
+| 2 apps built to be vulnerable | 27 | 12 | 11 | 4 |
 
-Those numbers come after we tuned on these apps. On apps it had never met, the first run was wrong far more often: 0 of 22 criticals were useful in the first round, 4 of 14 in the second, 0 of 1 in the third. We fixed the causes each time. The [benchmark](benchmarks/real-apps/) has every label, the reasons, and what it does not show.
+Those numbers come after we tuned on these apps. On apps it had never met, the first run was wrong far more often: 1 of 22 criticals was useful in the first round, 4 of 14 in the second, 0 of 1 in the third. We fixed the causes each time. The [benchmark](benchmarks/real-apps/) has a label and a reason for every critical in the table, and what it does not show.
 
-On four libraries with no known holes it reports 37 findings in total and no criticals ([data](benchmarks/false-positives/)):
+On four libraries with no known holes it reports 36 findings in total and no criticals ([data](benchmarks/false-positives/)):
 
 | | Findings | Critical | Grade |
 | --- | ---: | ---: | :---: |
 | [express](https://github.com/expressjs/express) | 9 | 0 | A |
-| [requests](https://github.com/psf/requests) | 7 | 0 | A |
+| [requests](https://github.com/psf/requests) | 6 | 0 | A |
 | [flask](https://github.com/pallets/flask) | 17 | 0 | B |
 | [chalk](https://github.com/chalk/chalk) | 4 | 0 | A |
 
-**High findings are much noisier.** The 20 maintained apps get 1,220 of them. We read a random 40, and 9 deserved a look. So start with the criticals. Large apps often get a D or an F. The grade counts everything we would look at, so read it as a to-do list and not as a verdict on the project.
+**High findings are noisier.** The 20 maintained apps get 309 of them, about 15 each. We read 40 picked by a hash, and 4 deserved a look ([list with reasons](benchmarks/real-apps/high-sample.json)). So start with the criticals. Large apps often get a D or an F. The grade counts everything we would look at, so read it as a to-do list and not as a verdict on the project.
 
 ### See the reasoning
 
@@ -105,7 +105,7 @@ CONFIRMED: traced end to end
 
 <sub>Output from OWASP NodeGoat. The value is read in a route file and used in a data file.</sub>
 
-It follows values through JavaScript, TypeScript and Python, across one function call and into other files, and through PHP inside one file.
+It follows values through JavaScript, TypeScript and Python, across one function call and into other files, and through PHP inside one file. It stops at things it cannot see, such as a check in a shared helper, so "unresolved" means unknown and not safe.
 
 ### Fix
 

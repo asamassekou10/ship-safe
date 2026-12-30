@@ -43,6 +43,16 @@ describe('ModelScanAgent — model files', () => {
     } finally { cleanup(dir); }
   });
 
+  it('skips a line of text with a model ending, unless it names a dangerous call', async () => {
+    const dir = tmp();
+    try {
+      fs.writeFileSync(path.join(dir, 'ada@56.pt'), 'Ada Example <ada@56.pt>\n');
+      assert.deepEqual(await scan(dir, []), []);
+      fs.writeFileSync(path.join(dir, 'old.pt'), "I1\n0cos\nsystem\n(S'id'\ntR.");
+      assert.ok((await scan(dir, [])).some((x) => x.rule === 'MODEL_PICKLE_CODE_EXECUTION'));
+    } finally { cleanup(dir); }
+  });
+
   it('flags a pickle-format model even without a dangerous global', async () => {
     const dir = tmp();
     try {

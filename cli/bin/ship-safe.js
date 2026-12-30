@@ -4,7 +4,7 @@
  * Ship Safe CLI
  * =============
  *
- * Security toolkit for vibe coders and indie hackers.
+ * Checks a folder before you open it with a coding agent, and scans its code.
  *
  * USAGE:
  *   npx ship-safe scan [path]      Scan for secrets in your codebase
@@ -66,6 +66,12 @@ import { ABOMGenerator } from '../agents/abom-generator.js';
 import { PolicyEngine } from '../agents/policy-engine.js';
 import { SBOMGenerator } from '../agents/sbom-generator.js';
 
+// `ship-safe trust . | head` closes the pipe early. That is not an error.
+process.stdout.on('error', (error) => {
+  if (error.code !== 'EPIPE') throw error;
+  process.exit(process.exitCode ?? 0);
+});
+
 // =============================================================================
 // CLI CONFIGURATION
 // =============================================================================
@@ -87,7 +93,7 @@ ${chalk.cyan('╚════██║██╔══██║██║██╔
 ${chalk.cyan('███████║██║  ██║██║██║         ███████║██║  ██║██║     ███████╗')}
 ${chalk.cyan('╚══════╝╚═╝  ╚═╝╚═╝╚═╝         ╚══════╝╚═╝  ╚═╝╚═╝     ╚══════╝')}
 
-${chalk.gray('Security toolkit for vibe coders. Secure your MVP in 5 minutes.')}
+${chalk.gray('Check a folder before you open it with a coding agent, and scan its code.')}
 `;
 
 // =============================================================================
@@ -96,7 +102,7 @@ ${chalk.gray('Security toolkit for vibe coders. Secure your MVP in 5 minutes.')}
 
 program
   .name('ship-safe')
-  .description('Security toolkit for vibe coders and indie hackers')
+  .description('Check a folder before you open it with a coding agent, and scan its code')
   .version(VERSION)
   .addHelpText('before', banner);
 

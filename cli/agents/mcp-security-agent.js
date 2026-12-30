@@ -243,7 +243,8 @@ export const MCP_CONFIG_FILES = [
 const MCP_SERVER_IMPLEMENTATION_RE = /(?:new\s+McpServer\s*\(|createServer\s*\(|server\.(?:tool|resource|prompt)\s*\(|@(?:server|app)\.(?:tool|resource|route)\b)/i;
 
 function isMcpServerImplementation(content) {
-  return MCP_SERVER_IMPLEMENTATION_RE.test(content);
+  // Every web server calls createServer. An MCP server also says it is one.
+  return MCP_SERVER_IMPLEMENTATION_RE.test(content) && /mcp|modelcontextprotocol|tools\/(?:list|call)/i.test(content);
 }
 
 // Well-known official MCP server packages

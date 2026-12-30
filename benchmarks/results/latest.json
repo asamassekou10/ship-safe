@@ -88,12 +88,10 @@
       "detected": true,
       "cleanControlPassed": true,
       "vulnerableFindingRules": [
-        "MCP_SERVER_NO_AUTH",
         "MCP_SHADOW_CONFIG",
         "MCP_TOOL_SHELL_EXEC"
       ],
       "safeFindingRules": [
-        "MCP_SERVER_NO_AUTH",
         "MCP_SHADOW_CONFIG"
       ]
     },

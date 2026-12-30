@@ -20,6 +20,9 @@ import os from 'os';
 
 import { BaseAgent, isSuppressible, SUPPRESSION_FLOOR_SEVERITIES } from '../agents/base-agent.js';
 
+// Made up, and joined here so this file holds no key itself.
+const AWS_KEY = ['AKIA', 'Q3EGRTZB7HX2WNPM'].join('');
+
 const IGNORE = 'ship-safe' + '-ignore'; // split so our own self-scan stays clean
 
 function tempFile(lines) {
@@ -55,7 +58,7 @@ describe('suppression floor', () => {
   });
 
   it('reports a critical finding even on a suppressed line', () => {
-    const { file, cleanup } = tempFile([`const k = "AKIAIOSFODNN7EXAMPLE"; // ${IGNORE}`]);
+    const { file, cleanup } = tempFile([`const k = "${AWS_KEY}"; // ${IGNORE}`]);
     try {
       const agent = new ProbeAgent();
       const findings = agent.scanFileWithPatterns(file, PATTERNS);
@@ -84,7 +87,7 @@ describe('suppression floor', () => {
   });
 
   it('an unsuppressed line is unaffected', () => {
-    const { file, cleanup } = tempFile(['lowRisk();', 'const k = "AKIAIOSFODNN7EXAMPLE";']);
+    const { file, cleanup } = tempFile(['lowRisk();', `const k = "${AWS_KEY}";`]);
     try {
       const agent = new ProbeAgent();
       const findings = agent.scanFileWithPatterns(file, PATTERNS);

@@ -95,7 +95,9 @@ export class SupplyChainAudit extends BaseAgent {
           if (KNOWN_SAFE.has(depName)) continue;
           for (const popular of POPULAR_PACKAGES) {
             const distance = this.levenshtein(depName, popular);
-            if (distance > 0 && distance <= 2 && depName !== popular) {
+            // Two letters off a short name is most other short names.
+            const near = popular.length >= 8 ? 2 : popular.length >= 4 ? 1 : 0;
+            if (distance > 0 && distance <= near && depName.length >= 4) {
               findings.push(createFinding({
                 file: pkgPath,
                 line: 0,
@@ -223,7 +225,7 @@ export class SupplyChainAudit extends BaseAgent {
             findings.push(createFinding({
               file: pkgPath,
               line: 0,
-              severity: 'high',
+              severity: 'medium',
               category: 'supply-chain',
               rule: 'DEPCONF_NO_SCOPE_REGISTRY',
               title: `Scoped Packages Without Registry Pin: ${internalScopes.join(', ')}`,

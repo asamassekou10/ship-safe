@@ -147,7 +147,8 @@ describe('every critical line rule was decided on its own', () => {
       for (const part of source.split(/(?=\{[^{}]*?rule:\s*'\w+')/).slice(1)) {
         const rule = part.match(/rule:\s*'(\w+)'/)[1];
         const severity = part.slice(part.search(/rule:/)).match(/severity:\s*'(\w+)'/)?.[1];
-        if (!/\bregex:/.test(part) || severity !== 'critical') continue;
+        // `needsTrace` rules report nothing at all without a traced request.
+        if (!/\bregex:/.test(part) || severity !== 'critical' || /needsTrace:\s*true/.test(part)) continue;
         if (PROVEN_BY_LINE.has(rule) === NEEDS_OUTSIDE_INPUT.has(rule)) undecided.push(`${file} ${rule}`);
       }
     }
