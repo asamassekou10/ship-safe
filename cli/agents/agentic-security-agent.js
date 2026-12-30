@@ -49,7 +49,7 @@ const PATTERNS = [
   {
     rule: 'AGENT_UNRESTRICTED_TOOLS',
     title: 'Agent: Unrestricted Tool Access',
-    regex: /(?:tools|actions|capabilities|functions)\s*[:=]\s*(?:\[\s*\.{3}|"all"|'all'|"\*"|'\*'|Object\.keys|getAll|listAll)/g,
+    regex: /\b(?:tools|capabilities|allowed_?tools)\s*[:=]\s*(?:\[\s*\.{3}\s*all\w*|\[?\s*["'](?:all|\*)["']|(?:get|list)_?all_?tools\b)/gi,
     skipComments: true,
     severity: 'critical',
     cwe: 'CWE-269',

@@ -186,8 +186,9 @@ export async function auditCommand(targetPath = '.', options = {}) {
     // Downgrade secrets in test files (intentional test fixtures)
     const TEST_PATH = /(?:__tests__|\.test\.|\.spec\.|\/test\/|\/tests\/|\/fixtures?\/)/i;
     for (const f of secretFindings) {
-      if (TEST_PATH.test(f.file)) {
+      if (TEST_PATH.test(`/${path.relative(absolutePath, f.file).replaceAll('\\', '/')}`)) {
         f.confidence = 'low';
+        if (f.severity === 'critical') f.severity = 'medium';
       }
     }
 

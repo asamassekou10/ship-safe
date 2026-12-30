@@ -24,6 +24,13 @@ import { BaseAgent, createFinding } from './base-agent.js';
 // PII COMPLIANCE PATTERNS
 // =============================================================================
 
+/** The checksum every card number carries. */
+function passesLuhn(value) {
+  const digits = value.replace(/\D/g, '').split('').reverse().map(Number);
+  const sum = digits.reduce((total, d, i) => total + (i % 2 ? (d * 2 > 9 ? d * 2 - 9 : d * 2) : d), 0);
+  return sum % 10 === 0;
+}
+
 const PATTERNS = [
   // ── PII in Logging ───────────────────────────────────────────────────────
   {
@@ -148,7 +155,10 @@ const PATTERNS = [
   {
     rule: 'PII_CREDIT_CARD_IN_CODE',
     title: 'Privacy: Credit Card Number in Source Code',
-    regex: /\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b/g,
+    regex: /(?<![\d.\w-])(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}(?![\d.\w-])/g,
+    // Sixteen digits are often a coordinate or an id. A card number passes the
+    // Luhn check, and one with a decimal point next to it is a number.
+    isCodeMatch: ({ match }) => passesLuhn(match[0]),
     severity: 'critical',
     cwe: 'CWE-312',
     owasp: 'A02:2021',

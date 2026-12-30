@@ -28,6 +28,7 @@ import { DeepAnalyzer } from './deep-analyzer.js';
 import { isTestFile, isExampleFile } from '../utils/patterns.js';
 import { buildCapabilityGraph, findAttackChains, chainFindings } from '../utils/capability-graph.js';
 import { AGENT_READ_RULES, resolveCodeScopes } from './base-agent.js';
+import { requireCriticalEvidence } from '../utils/critical-evidence.js';
 import { redactErrorText } from '../utils/finding-redaction.js';
 
 // =============================================================================
@@ -313,6 +314,10 @@ export class Orchestrator {
       }
     }
 
+    // ── 7c. "Critical" has to be earned ──────────────────────────────────────
+    const { findings: earned, ignored } = requireCriticalEvidence(allFindings);
+    allFindings = earned;
+
     // Deterministic verification and path-aware tuning define the posture
     // score. Preserve that evidence before optional model analysis annotates
     // the findings for human triage.
@@ -370,7 +375,7 @@ export class Orchestrator {
     // Roll the suppression tally up to the scan level so callers (CLI output,
     // JSON, CI gates) can show it without walking agentResults.
     const suppression = {
-      suppressed: agentResults.reduce((n, a) => n + (a.suppressedCount || 0), 0),
+      suppressed: ignored + agentResults.reduce((n, a) => n + (a.suppressedCount || 0), 0),
       floorAttempts: agentResults.reduce((n, a) => n + (a.floorSuppressionAttempts || 0), 0),
     };
 

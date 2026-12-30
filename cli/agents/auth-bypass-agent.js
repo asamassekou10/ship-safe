@@ -10,6 +10,16 @@
 import path from 'path';
 import { BaseAgent, createFinding, isInsideJavaScriptNonCode } from './base-agent.js';
 
+/** A call from its name to its closing bracket, across lines. */
+function callText(source, start) {
+  let depth = 0;
+  for (let i = source.indexOf('(', start); i >= 0 && i < Math.min(source.length, start + 2000); i += 1) {
+    if (source[i] === '(') depth += 1;
+    else if (source[i] === ')' && --depth === 0) return source.slice(start, i + 1);
+  }
+  return source.slice(start, start + 2000);
+}
+
 const PATTERNS = [
   // ── JWT Issues ─────────────────────────────────────────────────────────────
   {
@@ -35,7 +45,8 @@ const PATTERNS = [
   {
     rule: 'JWT_NO_EXPIRY',
     title: 'JWT Without Expiration',
-    regex: /jwt\.sign\s*\([^)]*(?!expiresIn|exp)[^)]*\)/g,
+    regex: /\bjwt\.sign\s*\(/g,
+    isCodeMatch: ({ source, sourceOffset }) => !/\bexpiresIn\b|\bexp\b/.test(callText(source, sourceOffset)),
     severity: 'medium',
     cwe: 'CWE-613',
     owasp: 'A07:2021',
@@ -81,7 +92,11 @@ const PATTERNS = [
   {
     rule: 'COOKIE_NO_SECURE',
     title: 'Cookie Missing secure Flag',
-    regex: /(?:res\.cookie|setCookie)\s*\([^)]*(?:httpOnly|domain)[^)]*(?!secure)/gi,
+    regex: /(?:res\.cookie|setCookie)\s*\(/gi,
+    isCodeMatch: ({ source, sourceOffset }) => {
+      const call = callText(source, sourceOffset);
+      return /httpOnly|domain/i.test(call) && !/\bsecure\b/i.test(call);
+    },
     skipComments: true,
     severity: 'medium',
     cwe: 'CWE-614',

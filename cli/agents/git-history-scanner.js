@@ -11,7 +11,7 @@
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { git, isInsideWorkTree } from '../utils/safe-git.js';
-import { SECRET_PATTERNS } from '../utils/patterns.js';
+import { SECRET_PATTERNS, SKIP_FILENAMES } from '../utils/patterns.js';
 
 // Compile a fast combined regex from all secret patterns
 const FAST_SECRET_PATTERNS = SECRET_PATTERNS.map(p => ({
@@ -19,6 +19,8 @@ const FAST_SECRET_PATTERNS = SECRET_PATTERNS.map(p => ({
   pattern: p.pattern,
   severity: p.severity,
 }));
+
+const GENERATED_FILE = /(?:\.lock|-lock\.\w+|\.wasm|\.min\.\w+|\.map|\.svg|\.snap)$|wasm\.[jt]s$/i;
 
 export class GitHistoryScanner extends BaseAgent {
   constructor() {
@@ -91,6 +93,9 @@ export class GitHistoryScanner extends BaseAgent {
           if (match) currentFile = match[1];
         }
         if (!options?.includeTests && testPath.test(currentFile)) continue;
+        // Lock files and compiled output are long runs of hashes, and some of
+        // them have the shape of a token. The working-tree scan skips them too.
+        if (SKIP_FILENAMES.has(path.basename(currentFile)) || GENERATED_FILE.test(currentFile)) continue;
 
         // Only check added lines (lines starting with +)
         if (!line.startsWith('+') || line.startsWith('+++')) continue;
@@ -108,7 +113,7 @@ export class GitHistoryScanner extends BaseAgent {
             findings.push(createFinding({
               file: path.join(rootPath, currentFile),
               line: 0, // Line number not meaningful in history
-              severity: stillExists ? p.severity : this.elevateSeverity(p.severity),
+              severity: p.severity,
               category: 'history',
               rule: 'GIT_HISTORY_SECRET',
               title: `Historical Secret: ${p.name}`,
@@ -161,13 +166,6 @@ export class GitHistoryScanner extends BaseAgent {
     } catch {
       return false;
     }
-  }
-
-  elevateSeverity(sev) {
-    // Secrets in history-only are MORE dangerous (developer thinks they're gone)
-    if (sev === 'medium') return 'high';
-    if (sev === 'high') return 'critical';
-    return sev;
   }
 
   maskSecret(secret) {

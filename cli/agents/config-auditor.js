@@ -40,7 +40,8 @@ const DOCKERFILE_PATTERNS = [
   {
     rule: 'DOCKER_SECRET_ENV',
     title: 'Docker: Secret in ENV/ARG',
-    regex: /(?:ENV|ARG)\s+(?:.*(?:PASSWORD|SECRET|KEY|TOKEN|CREDENTIAL|API_KEY))\s*=/gi,
+    regex: /^\s*(?:ENV|ARG)\s+(?:.*\s)?\w*(?:PASSWORD|SECRET|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|TOKEN|CREDENTIAL)S?\s*=\s*["']?(?![\s"'$]|(?:true|false|none|null|changeme|dummy|placeholder|example|build|your)\b)[^\s"'$]{6,}/gi,
+    // An empty default or a ${VARIABLE} puts no secret in the image.
     severity: 'critical',
     cwe: 'CWE-798',
     description: 'Secrets in ENV/ARG are baked into image layers. Use Docker secrets or runtime env.',

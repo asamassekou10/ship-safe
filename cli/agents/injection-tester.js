@@ -373,6 +373,11 @@ const PATTERNS = [
     // available)"` is English, not SQL. Require clause structure as well as
     // interpolation.
     regex: /f["'][^"']*\b(?:SELECT\b[^"']*\bFROM\b|INSERT\s+INTO\b|UPDATE\b[^"']*\bSET\b|DELETE\s+FROM\b)[^"']*\{[^"']*["'](?!\s*,)/gi,
+    // Placeholders, constants and table names are how SQL is assembled when the
+    // values are bound. Report the ones that could carry a value.
+    isCodeMatch: ({ match }) => [...match[0].matchAll(/\{([^{}]*)\}/g)].some(([, expr]) => (
+      !/^\s*(?:[\w.]*\b)?(?:_*[A-Z][A-Z0-9_]*|\w*(?:placeholders?|table(?:_?name)?|columns?|cols?|fields?|schema|qmarks|marks))\s*$/.test(expr)
+      && !/^\s*(?:ph|["'],?\s*["']\.join\(\s*["']\?["'])/.test(expr))),
     severity: 'critical',
     cwe: 'CWE-89',
     owasp: 'A03:2021',

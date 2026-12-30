@@ -61,13 +61,13 @@ import { commentMask } from '../utils/source-context.js';
  *
  * Adding a language means filling in this table, not touching the algorithm.
  */
-export /**
+/**
  * Why a traced flow stops short of confirmed. A ceiling without a reason reads
  * as hedging, and the two reasons here are not interchangeable: one says the
  * source belongs to the operator, the other says the source is real but its
  * contents came from somewhere this pass cannot see.
  */
-const OPERATOR_CONTROLLED = 'Whoever controls that already runs this process, so the flow is real but not reachable by a remote caller.';
+export const OPERATOR_CONTROLLED = 'Whoever controls that already runs this process, so the flow is real but not reachable by a remote caller.';
 const FROM_ELSEWHERE = 'Whether the value is attacker-shaped depends on what produced it, which is not visible from here.';
 
 export const LANGUAGES = {

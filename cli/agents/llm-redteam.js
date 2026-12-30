@@ -39,7 +39,9 @@ const PATTERNS = [
   {
     rule: 'LLM_SECRET_IN_PROMPT',
     title: 'Sensitive Data in LLM Prompt',
-    regex: /(?:system|prompt|content)\s*[:=][^\n]*(?:API_KEY|api_key|SECRET|PASSWORD|TOKEN|PRIVATE_KEY|DATABASE_URL)/g,
+    regex: /\b(?:system|prompt|content)\w*\s*[:=][^\n]*(?:\{|\+)\s*(?:process\.env\.|os\.environ\W{1,3}|os\.getenv\W{1,3}|config\.|settings\.)?\w*(?:API_KEY|api_key|SECRET|PASSWORD|ACCESS_TOKEN|PRIVATE_KEY|DATABASE_URL)\b/g,
+    // The value has to be put into the text. Naming one (a translation key,
+    // a warning not to share it) is not a leak.
     severity: 'critical',
     cwe: 'CWE-200',
     owasp: 'LLM02',
@@ -72,7 +74,7 @@ const PATTERNS = [
   {
     rule: 'LLM_OUTPUT_TO_SQL',
     title: 'LLM Output in SQL Query',
-    regex: /(?:query|execute|raw)\s*\(\s*(?:completion|response|result|output|generated|llm|ai|gpt|claude)/gi,
+    regex: /\b(?:query|execute|raw)\s*\(\s*(?:completion|response|result|output|generated\w*|llm\w*|gpt\w*|claude\w*|ai(?:[A-Z_]\w*)?)\b/g,
     severity: 'critical',
     cwe: 'CWE-89',
     owasp: 'LLM05',
@@ -93,7 +95,8 @@ const PATTERNS = [
   {
     rule: 'LLM_OUTPUT_TO_SHELL',
     title: 'LLM Output in Shell Command',
-    regex: /(?:exec|spawn|system|popen)\s*\(\s*(?:completion|response|result|output|generated|llm|ai|gpt|claude)/gi,
+    regex: /(?:(?<![\w.$])(?:exec|spawn|system|popen)(?:Sync)?|\b(?:child_process|cp)\.(?:exec|spawn)(?:Sync)?|\bos\.(?:system|popen)|\bsubprocess\.\w+)\s*\(\s*(?:completion|response|result|output|generated\w*|llm\w*|gpt\w*|claude\w*|ai(?:[A-Z_]\w*)?)\b/g,
+    // `pattern.exec(output)` is a regular expression, not a shell.
     severity: 'critical',
     cwe: 'CWE-78',
     owasp: 'LLM05',
@@ -116,8 +119,9 @@ const PATTERNS = [
   {
     rule: 'LLM_DB_WRITE_ACCESS',
     title: 'LLM Has Database Write Access',
-    regex: /(?:tool|function).*(?:INSERT|UPDATE|DELETE|DROP|CREATE|ALTER).*(?:sql|query|database|db)/gi,
-    severity: 'critical',
+    regex: /\b(?:tools|functions)\s*[:=]\s*\[[^\]\n]*\b(?:(?:insert|update|delete|drop|alter|execute|write)_?(?:sql|query|db|database|rows?|records?|table)|(?:sql|db|database)_?(?:write|exec|execute|delete|insert|update))\b/gi,
+    // A tool list, not any function whose name contains "create" and "db".
+    severity: 'high',
     cwe: 'CWE-862',
     owasp: 'LLM06',
     description: 'LLM can write to database. Prompt injection could corrupt or destroy data.',
@@ -126,8 +130,8 @@ const PATTERNS = [
   {
     rule: 'LLM_FILE_WRITE',
     title: 'LLM Has File System Write Access',
-    regex: /(?:tool|function).*(?:writeFile|fs\.write|unlink|rmdir|mkdir)/gi,
-    severity: 'critical',
+    regex: /\b(?:tools|functions)\s*[:=]\s*\[[^\]\n]*\b(?:write_?file|fs_?write|unlink|rmdir|mkdir|delete_?file|remove_?file)\b/gi,
+    severity: 'high',
     cwe: 'CWE-862',
     owasp: 'LLM06',
     description: 'LLM can write/delete files. Prompt injection could modify or destroy files.',

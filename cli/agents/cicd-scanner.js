@@ -36,7 +36,11 @@ const PATTERNS = [
   {
     rule: 'CICD_PR_TARGET_CHECKOUT',
     title: 'CI/CD: pull_request_target with PR Checkout',
-    regex: /\bpull_request_target\b/g,
+    regex: /^\s*(?:-\s*|['"]?on['"]?\s*:.*)?['"]?\bpull_request_target\b/g,
+    skipComments: true,
+    // The trigger alone is safe and common: it runs the base branch's workflow.
+    // It becomes an attack when the job also checks out the pull request.
+    isCodeMatch: ({ source }) => /ref\s*:[^\n]*(?:github\.event\.pull_request\.head|github\.head_ref|refs\/pull\/)|gh\s+pr\s+checkout|git\s+fetch[^\n]*pull\//.test(source),
     severity: 'critical',
     cwe: 'CWE-94',
     owasp: 'CICD-SEC-4',

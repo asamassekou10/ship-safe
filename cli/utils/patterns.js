@@ -29,7 +29,8 @@ export const SECRET_PATTERNS = [
   // =========================================================================
   {
     name: 'AWS Access Key ID',
-    pattern: /AKIA[0-9A-Z]{16}/g,
+    // Bounded, so a run of base64 (a font, a wasm module) does not contain one.
+    pattern: /(?<![A-Za-z0-9+/])AKIA[0-9A-Z]{16}(?![A-Za-z0-9+/])/g,
     severity: 'critical',
     description: 'AWS Access Keys can access your entire AWS account. Rotate immediately if exposed.'
   },
@@ -71,7 +72,9 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Private Key Block',
-    pattern: /-----BEGIN\s+(RSA\s+|EC\s+|DSA\s+|OPENSSH\s+)?PRIVATE\s+KEY-----/g,
+    // The header with key material after it. The header alone is a form
+    // placeholder, or code that checks whether a string is a key.
+    pattern: /-----BEGIN\s+(RSA\s+|EC\s+|DSA\s+|OPENSSH\s+)?PRIVATE\s+KEY-----(?=\s*$|\s*(?:\\r)?\\n|\s+[A-Za-z0-9+/=]{16})/gm,
     severity: 'critical',
     description: 'Private keys enable impersonation and decryption. Never commit these.'
   },
@@ -291,7 +294,7 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Upstash Redis REST Token',
-    pattern: /AX[a-zA-Z0-9]{34,}/g,
+    pattern: /(?<![A-Za-z0-9+/=_-])AX[a-zA-Z0-9]{34,}(?![A-Za-z0-9+/])/g,
     severity: 'high',
     description: 'Upstash Redis tokens grant access to your serverless Redis database.'
   },
@@ -503,7 +506,7 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'X API v2 Bearer Token',
-    pattern: /AAAAAAAAAAAAAAAAAAAAA[A-Za-z0-9%]{60,}/g,
+    pattern: /(?<![A-Za-z0-9+/])AAAAAAAAAAAAAAAAAAAAA[A-Za-z0-9%]{60,200}(?![A-Za-z0-9+/%])/g,
     severity: 'critical',
     description: 'An X (Twitter) API v2 bearer token. Grants app-level read access to the X API; if scoped to a user context it also enables writes.'
   },
@@ -1050,7 +1053,8 @@ export const SECURITY_PATTERNS = [
   // =========================================================================
   {
     name: 'Code Injection: eval()',
-    pattern: /\beval\s*\(/g,
+    // Not `cdp.eval(...)` or `def eval(`: a method with that name is not eval.
+    pattern: /(?<![\w.$])(?<!\b(?:def|function)\s)eval\s*\(/g,
     severity: 'high',
     category: 'vulnerability',
     description: 'eval() executes arbitrary JavaScript and is a serious attack vector. Replace with JSON.parse(), Function calls, or safer alternatives.'

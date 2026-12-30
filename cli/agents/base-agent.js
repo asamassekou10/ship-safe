@@ -666,6 +666,10 @@ export class BaseAgent {
             owasp: p.owasp || null,
             fix: p.fix || null,
           });
+          // One line of code, and nothing about who can reach it. See
+          // utils/critical-evidence.js for what that is allowed to claim.
+          if (scope === 'code') finding.linePattern = true;
+          if (lineMarked) finding.ignoreRequested = true;
           // Attach surrounding code context (3 lines before/after)
           const start = Math.max(0, i - 3);
           const end = Math.min(lines.length, i + 4);
