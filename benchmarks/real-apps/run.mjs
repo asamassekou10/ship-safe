@@ -87,7 +87,7 @@ for (const role of [...new Set(apps.map((a) => a.role))]) {
   const all = group.flatMap((r) => r.criticals);
   const useful = count(all, 'real') + count(all, 'look');
   console.log(`  total: ${useful} of ${all.length} criticals useful`);
-  if (role === 'unseen' && all.length && useful / all.length < 0.8) { console.log('  below the 8 in 10 this project asks of itself'); failed = true; }
+  if (role === 'unseen' && all.length > 0 && useful / all.length < 0.8) { console.log('  below the 8 in 10 this project asks of itself'); failed = true; }
 }
 if (process.argv.includes('--write')) fs.writeFileSync(path.join(here, 'results.json'), `${JSON.stringify({ version: '1.0', apps: results }, null, 2)}\n`);
 process.exitCode = failed ? 1 : 0;

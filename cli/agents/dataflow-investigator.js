@@ -458,8 +458,25 @@ export class DataflowInvestigator {
         };
       }
 
-      // The value came from another identifier — keep walking that one.
-      const next = identifiersIn(rhs, lang).find((id) => id !== name);
+      // `x = x.slice(0, 200)` or `x = ok ? x : ''` keeps the value it had, so
+      // the answer is further up. Other values mixed in can taint it, and
+      // while they are unread it cannot be called safe.
+      const ids = identifiersIn(rhs, lang);
+      if (ids.includes(name)) {
+        const others = ids.filter((id) => id !== name && !new RegExp(`\\.${id.replace(/\$/g, '\\$')}\\b`).test(rhs)).slice(0, 2);
+        for (const other of others) {
+          const mixed = this._walk(other, i + 1, lines, path_, depth + 1, file, lang);
+          if (mixed && mixed.verdict !== 'refuted') return mixed;
+        }
+        const earlier = this._walk(name, i + 1, lines, path_, depth + 1, file, lang);
+        return others.length && earlier?.verdict === 'refuted' ? null : earlier;
+      }
+
+      // The value came from another identifier — keep walking that one. In
+      // `base64.b64decode(data)` that is the argument, not the module.
+      const callee = rhs.match(/^\s*(?:await\s+)?([\w$.]+)\s*\(/)?.[1];
+      const owner = callee && PASSTHROUGH_CALL.test(callee) ? callee.split('.')[0] : null;
+      const next = ids.find((id) => id !== name && id !== owner);
       if (next) return this._walk(next, i + 1, lines, path_, depth + 1, file, lang);
 
       return null;
@@ -775,7 +792,7 @@ function dedupeHops(hops) {
  * barrier this pass cannot see through, and a barrier it cannot see through is
  * not a path it may confirm.
  */
-const PASSTHROUGH_CALL = /\b(?:JSON\.parse|decodeURI(?:Component)?|unescape|atob|Buffer\.from|String|toString|trim|slice|substring|substr|split|join|concat|replace|toLowerCase|toUpperCase|normalize|json|loads|str)\s*$/;
+const PASSTHROUGH_CALL = /\b(?:JSON\.parse|decodeURI(?:Component)?|unescape|atob|Buffer\.from|String|toString|trim|slice|substring|substr|split|join|concat|replace|toLowerCase|toUpperCase|normalize|json|loads|str|b64decode|unquote(?:_plus)?|bytes|strip|encode|decode)\s*$/;
 
 /**
  * True when the only place an untrusted source appears is inside the arguments

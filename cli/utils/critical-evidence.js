@@ -48,6 +48,19 @@ const OUTSIDE_INPUT_RE = new RegExp([
   String.raw`\b(?:userInput|user_input|untrusted\w*|tool_?args|toolInput)\b`,
 ].join('|'), 'i');
 
+/**
+ * Rules where a traced request value means code, a command or a query of the
+ * caller's choosing. They start below critical because the line alone proves
+ * little, and become critical when the trace is complete.
+ */
+const RUNS_INPUT = new Set([
+  'CODE_INJECTION_EVAL_GENERIC', 'CODE_INJECTION_NEW_FUNCTION', 'PYTHON_SUBPROCESS_SHELL', 'CMD_INJECTION_SHELL_TRUE',
+  'SQL_INJECTION_CONCAT', 'NOSQL_INJECTION_WHERE',
+]);
+
+const tracedFromRequest = (finding) => finding.evidence?.verdict === 'confirmed'
+  && finding.evidence.claims.some((c) => c.source === 'dataflow' && c.verdict === 'confirmed');
+
 /** Whether a finding has something behind it beyond the shape of the line. */
 export function hasCriticalEvidence(finding) {
   if (!finding.linePattern || PROVEN_BY_LINE.has(finding.rule)) return true;
@@ -63,12 +76,19 @@ export function hasCriticalEvidence(finding) {
 }
 
 /**
- * Lower criticals that have no evidence behind them. Returns the findings to
+ * Lower criticals that have no evidence behind them, and raise traced ones.
+ * Returns the findings to
  * keep: an ignore comment works below critical, so one that was overruled only
  * because the rule said "critical" applies again here.
  */
 export function requireCriticalEvidence(findings) {
   let ignored = 0;
+  for (const finding of findings) {
+    if (finding.severity === 'high' && RUNS_INPUT.has(finding.rule) && tracedFromRequest(finding)) {
+      finding.severity = 'critical';
+      finding.severityNote = 'Raised to critical: a request value was traced to this line.';
+    }
+  }
   const kept = findings.filter((finding) => {
     if (finding.severity !== 'critical' || hasCriticalEvidence(finding)) return true;
     if (finding.ignoreRequested) { ignored += 1; return false; }

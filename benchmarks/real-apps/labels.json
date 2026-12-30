@@ -1,1 +1,108 @@
-{"version":"1.0","labels":{}}
+{
+  "version": "1.0",
+  "labelledBy": "Written by the project while building 12.0, after reading each line. Not yet checked by anyone outside it. Corrections are welcome as issues.",
+  "labels": {
+    "uptime-kuma": {
+      "CORS_CREDENTIALS_WILDCARD|server/util.ts:585": {
+        "label": "look",
+        "why": "Returns any origin with cookies allowed. Only called when NODE_ENV is development, which the function itself does not say."
+      }
+    },
+    "juice-shop": {
+      "Private Key Block|lib/insecurity.ts:21": {
+        "label": "real",
+        "why": "A private key that signs logins, written into the code."
+      },
+      "Private Key Block|terraform/networking.tf:171": {
+        "label": "real",
+        "why": "The same private key, used for a TLS certificate."
+      },
+      "Private Key Block|infrastructure/terraform/networking.tf:171": {
+        "label": "real",
+        "why": "The same private key, in a second copy of the file."
+      },
+      "GIT_HISTORY_SECRET|infrastructure/terraform/networking.tf:0": {
+        "label": "real",
+        "why": "The same private key in the git history."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|routes/login.ts:34": {
+        "label": "real",
+        "why": "The email from the request goes into the login query."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|routes/search.ts:23": {
+        "label": "real",
+        "why": "The search text from the request goes into the query."
+      },
+      "NOSQL_INJECTION_WHERE|routes/trackOrder.ts:18": {
+        "label": "real",
+        "why": "The order id from the request goes into a $where expression."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/dbSchemaChallenge_3.ts:11": {
+        "label": "look",
+        "why": "Real SQL injection, in a wrong answer of a quiz. The app shows this file and does not run it."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginAdminChallenge_1.ts:18": {
+        "label": "look",
+        "why": "Real SQL injection, in a wrong answer of a quiz. The app shows this file and does not run it."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginBenderChallenge_1.ts:18": {
+        "label": "look",
+        "why": "Real SQL injection, in a wrong answer of a quiz. The app shows this file and does not run it."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginBenderChallenge_4.ts:15": {
+        "label": "look",
+        "why": "Real SQL injection, in a wrong answer of a quiz. The app shows this file and does not run it."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginJimChallenge_2.ts:15": {
+        "label": "look",
+        "why": "Real SQL injection, in a wrong answer of a quiz. The app shows this file and does not run it."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginJimChallenge_4.ts:18": {
+        "label": "look",
+        "why": "Real SQL injection, in a wrong answer of a quiz. The app shows this file and does not run it."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/unionSqlInjectionChallenge_1.ts:6": {
+        "label": "look",
+        "why": "Real SQL injection, in a wrong answer of a quiz. The app shows this file and does not run it."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/unionSqlInjectionChallenge_3.ts:10": {
+        "label": "look",
+        "why": "Real SQL injection, in a wrong answer of a quiz. The app shows this file and does not run it."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginAdminChallenge_2.ts:15": {
+        "label": "false",
+        "why": "Only a hash is put into the query. The email is bound."
+      },
+      "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginBenderChallenge_3.ts:15": {
+        "label": "false",
+        "why": "Only a hash is put into the query. The email is bound."
+      }
+    },
+    "pygoat": {
+      "AWS Access Key ID|dockerized_labs/sec_misconfig/app.py:58": {
+        "label": "look",
+        "why": "Has the right format but is clearly made up."
+      },
+      "Stripe Live Secret Key|dockerized_labs/sec_misconfig/app.py:60": {
+        "label": "look",
+        "why": "Has the right format but is clearly made up."
+      },
+      "PYTHON_SUBPROCESS_SHELL|dockerized_labs/command_injection_lab/app.py:30": {
+        "label": "real",
+        "why": "The domain from the form goes into a shell command."
+      },
+      "CODE_INJECTION_EVAL_GENERIC|dockerized_labs/command_injection_lab/app.py:49": {
+        "label": "real",
+        "why": "The expression from the form is passed to eval."
+      },
+      "UNSAFE_DESERIALIZE_PICKLE|dockerized_labs/insec_des_lab/main.py:40": {
+        "label": "real",
+        "why": "Form data is decoded and unpickled."
+      },
+      "PYTHON_SQL_FSTRING|dockerized_labs/sql_injection_lab/app.py:51": {
+        "label": "real",
+        "why": "The username and password from the form go into the query."
+      }
+    }
+  }
+}

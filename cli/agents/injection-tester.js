@@ -374,12 +374,23 @@ const PATTERNS = [
     // Same problem as the template-literal rule: `f"Select a model ({n}
     // available)"` is English, not SQL. Require clause structure as well as
     // interpolation.
-    regex: /f["'][^"']*\b(?:SELECT\b[^"']*\bFROM\b|INSERT\s+INTO\b|UPDATE\b[^"']*\bSET\b|DELETE\s+FROM\b)[^"']*\{[^"']*["'](?!\s*,)/gi,
-    // Placeholders, constants and table names are how SQL is assembled when the
-    // values are bound. Report the ones that could carry a value.
-    isCodeMatch: ({ match }) => [...match[0].matchAll(/\{([^{}]*)\}/g)].some(([, expr]) => (
-      !/^\s*(?:[\w.]*\b)?(?:_*[A-Z][A-Z0-9_]*|\w*(?:placeholders?|table(?:_?name)?|columns?|cols?|fields?|schema|qmarks|marks))\s*$/.test(expr)
-      && !/^\s*(?:ph|["'],?\s*["']\.join\(\s*["']\?["'])/.test(expr))),
+    // Either quote may appear inside the other: "... WHERE name = '{name}'".
+    regex: /\bf(?:"(?=[^"\n]*\b(?:SELECT\b[^"\n]*\bFROM\b|INSERT\s+INTO\b|UPDATE\b[^"\n]*\bSET\b|DELETE\s+FROM\b))[^"\n]*\{[^"\n]*"|'(?=[^'\n]*\b(?:SELECT\b[^'\n]*\bFROM\b|INSERT\s+INTO\b|UPDATE\b[^'\n]*\bSET\b|DELETE\s+FROM\b))[^'\n]*\{[^'\n]*')(?!\s*,)/gi,
+    // A table or column name chosen by the code is how SQL is assembled when
+    // the values are bound. Report an interpolation that stands where a value
+    // or a condition goes, unless it is a constant or a row of placeholders.
+    isCodeMatch: ({ match, line }) => {
+      // Lower-case SQL counts at the start of a string. Elsewhere "update" and
+      // "select" are English.
+      if (!/\b(?:SELECT|INSERT|UPDATE|DELETE)\b/.test(match[0]) && !/^f["']\s*(?:select|insert|update|delete)\b/i.test(match[0])) return false;
+      if (/\brequest\.(?:args|form|json|GET|POST|values|query_params)\b/.test(line)) return true;
+      return [...match[0].matchAll(/\{([^{}]*)\}/g)].some((m) => {
+        const before = match[0].slice(0, m.index);
+        if (!/(?:[=<>'"%]|\b(?:LIKE|LIMIT|OFFSET|BETWEEN|WHERE|AND|OR|BY)|\b(?:IN|VALUES)\s*\([^)]*)\s*$/i.test(before)) return false;
+        return !/^\s*(?:[\w.]*\b)?(?:_*[A-Z][A-Z0-9_]*|\w*(?:placeholders?|table(?:_?name)?|columns?|cols?|fields?|schema|qmarks|marks))\s*$/.test(m[1])
+          && !/^\s*(?:ph|["'],?\s*["']\.join\(\s*["']\?["'])/.test(m[1]);
+      });
+    },
     severity: 'critical',
     cwe: 'CWE-89',
     owasp: 'A03:2021',
@@ -389,7 +400,7 @@ const PATTERNS = [
   {
     rule: 'PYTHON_SUBPROCESS_SHELL',
     title: 'Command Injection via subprocess shell=True',
-    regex: /subprocess\.(?:run|call|Popen)\s*\([^)]*shell\s*=\s*True/g,
+    regex: /subprocess\.(?:run|call|check_call|check_output|Popen)\s*\([^)]*shell\s*=\s*True|^\s*[\w.]+\s*,\s*shell\s*=\s*True/g,
     severity: 'high',
     cwe: 'CWE-78',
     owasp: 'A03:2021',

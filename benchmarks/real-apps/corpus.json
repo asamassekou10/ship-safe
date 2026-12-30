@@ -17,11 +17,11 @@
     {"id": "healthchecks", "repo": "healthchecks/healthchecks", "commit": "5be35706cf0a054fab1aff4d52ec3aa1e9a97ebc", "role": "round-2"},
     {"id": "wallabag", "repo": "wallabag/wallabag", "commit": "861b9f66424bfa11b69f469a68807c679bf0c6de", "role": "round-2"},
     {"id": "mem0", "repo": "mem0ai/mem0", "commit": "01e71093f862b7a76d83384433f7be3a955da06e", "role": "round-2"},
-    {"id": "firefly-iii", "repo": "firefly-iii/firefly-iii", "commit": "37a3ffe413aced383cc3f3037b79030f5e2ee26a", "role": "unseen"},
-    {"id": "wiki", "repo": "requarks/wiki", "commit": "e5f61e04263caa9c5287172f8ae1f1ced572de06", "role": "unseen"},
-    {"id": "documenso", "repo": "documenso/documenso", "commit": "1af80278910157ec04783552cfeafd2ce017fbad", "role": "unseen"},
-    {"id": "saleor", "repo": "saleor/saleor", "commit": "30e96205b5ec2045a8f298aea62f831a296eecfe", "role": "unseen"},
-    {"id": "khoj", "repo": "khoj-ai/khoj", "commit": "df727c9994dabfe12139b5bbcb55bf05280306e9", "role": "unseen"},
+    {"id": "firefly-iii", "repo": "firefly-iii/firefly-iii", "commit": "37a3ffe413aced383cc3f3037b79030f5e2ee26a", "role": "round-3"},
+    {"id": "wiki", "repo": "requarks/wiki", "commit": "e5f61e04263caa9c5287172f8ae1f1ced572de06", "role": "round-3"},
+    {"id": "documenso", "repo": "documenso/documenso", "commit": "1af80278910157ec04783552cfeafd2ce017fbad", "role": "round-3"},
+    {"id": "saleor", "repo": "saleor/saleor", "commit": "30e96205b5ec2045a8f298aea62f831a296eecfe", "role": "round-3"},
+    {"id": "khoj", "repo": "khoj-ai/khoj", "commit": "df727c9994dabfe12139b5bbcb55bf05280306e9", "role": "round-3"},
     {"id": "juice-shop", "repo": "juice-shop/juice-shop", "commit": "2ce4a9b3f6eabb27affe2cdb80cee71958142ac2", "role": "vulnerable"},
     {"id": "pygoat", "repo": "adeyosemanputra/pygoat", "commit": "2aa4cc14f251e4a780e94e200aed6b36a5b15c21", "role": "vulnerable"}
   ]

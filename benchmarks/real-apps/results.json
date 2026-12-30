@@ -1,0 +1,258 @@
+{
+  "version": "1.0",
+  "apps": [
+    {
+      "id": "hermes",
+      "role": "tuned-on",
+      "findings": 1797,
+      "high": 555,
+      "criticals": []
+    },
+    {
+      "id": "open-webui",
+      "role": "tuned-on",
+      "findings": 263,
+      "high": 107,
+      "criticals": []
+    },
+    {
+      "id": "OpenHands",
+      "role": "tuned-on",
+      "findings": 216,
+      "high": 111,
+      "criticals": []
+    },
+    {
+      "id": "excalidraw",
+      "role": "tuned-on",
+      "findings": 66,
+      "high": 26,
+      "criticals": []
+    },
+    {
+      "id": "paperless-ngx",
+      "role": "tuned-on",
+      "findings": 78,
+      "high": 22,
+      "criticals": []
+    },
+    {
+      "id": "uptime-kuma",
+      "role": "round-1",
+      "findings": 240,
+      "high": 68,
+      "criticals": [
+        {
+          "key": "CORS_CREDENTIALS_WILDCARD|server/util.ts:585",
+          "label": "look"
+        }
+      ]
+    },
+    {
+      "id": "LibreChat",
+      "role": "round-1",
+      "findings": 1917,
+      "high": 675,
+      "criticals": []
+    },
+    {
+      "id": "Flowise",
+      "role": "round-1",
+      "findings": 580,
+      "high": 203,
+      "criticals": []
+    },
+    {
+      "id": "mealie",
+      "role": "round-1",
+      "findings": 110,
+      "high": 36,
+      "criticals": []
+    },
+    {
+      "id": "BookStack",
+      "role": "round-1",
+      "findings": 92,
+      "high": 61,
+      "criticals": []
+    },
+    {
+      "id": "actual",
+      "role": "round-2",
+      "findings": 341,
+      "high": 159,
+      "criticals": []
+    },
+    {
+      "id": "outline",
+      "role": "round-2",
+      "findings": 242,
+      "high": 106,
+      "criticals": []
+    },
+    {
+      "id": "healthchecks",
+      "role": "round-2",
+      "findings": 62,
+      "high": 36,
+      "criticals": []
+    },
+    {
+      "id": "wallabag",
+      "role": "round-2",
+      "findings": 52,
+      "high": 18,
+      "criticals": []
+    },
+    {
+      "id": "mem0",
+      "role": "round-2",
+      "findings": 497,
+      "high": 217,
+      "criticals": []
+    },
+    {
+      "id": "firefly-iii",
+      "role": "round-3",
+      "findings": 144,
+      "high": 111,
+      "criticals": []
+    },
+    {
+      "id": "wiki",
+      "role": "round-3",
+      "findings": 206,
+      "high": 109,
+      "criticals": []
+    },
+    {
+      "id": "documenso",
+      "role": "round-3",
+      "findings": 301,
+      "high": 67,
+      "criticals": []
+    },
+    {
+      "id": "saleor",
+      "role": "round-3",
+      "findings": 44,
+      "high": 10,
+      "criticals": []
+    },
+    {
+      "id": "khoj",
+      "role": "round-3",
+      "findings": 201,
+      "high": 135,
+      "criticals": []
+    },
+    {
+      "id": "juice-shop",
+      "role": "vulnerable",
+      "findings": 377,
+      "high": 101,
+      "criticals": [
+        {
+          "key": "Private Key Block|lib/insecurity.ts:21",
+          "label": "real"
+        },
+        {
+          "key": "Private Key Block|terraform/networking.tf:171",
+          "label": "real"
+        },
+        {
+          "key": "Private Key Block|infrastructure/terraform/networking.tf:171",
+          "label": "real"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|routes/login.ts:34",
+          "label": "real"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|routes/search.ts:23",
+          "label": "real"
+        },
+        {
+          "key": "NOSQL_INJECTION_WHERE|routes/trackOrder.ts:18",
+          "label": "real"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/dbSchemaChallenge_3.ts:11",
+          "label": "look"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginAdminChallenge_1.ts:18",
+          "label": "look"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginAdminChallenge_2.ts:15",
+          "label": "false"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginBenderChallenge_1.ts:18",
+          "label": "look"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginBenderChallenge_3.ts:15",
+          "label": "false"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginBenderChallenge_4.ts:15",
+          "label": "look"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginJimChallenge_2.ts:15",
+          "label": "look"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/loginJimChallenge_4.ts:18",
+          "label": "look"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/unionSqlInjectionChallenge_1.ts:6",
+          "label": "look"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/unionSqlInjectionChallenge_3.ts:10",
+          "label": "look"
+        },
+        {
+          "key": "GIT_HISTORY_SECRET|infrastructure/terraform/networking.tf:0",
+          "label": "real"
+        }
+      ]
+    },
+    {
+      "id": "pygoat",
+      "role": "vulnerable",
+      "findings": 184,
+      "high": 103,
+      "criticals": [
+        {
+          "key": "AWS Access Key ID|dockerized_labs/sec_misconfig/app.py:58",
+          "label": "look"
+        },
+        {
+          "key": "Stripe Live Secret Key|dockerized_labs/sec_misconfig/app.py:60",
+          "label": "look"
+        },
+        {
+          "key": "PYTHON_SUBPROCESS_SHELL|dockerized_labs/command_injection_lab/app.py:30",
+          "label": "real"
+        },
+        {
+          "key": "CODE_INJECTION_EVAL_GENERIC|dockerized_labs/command_injection_lab/app.py:49",
+          "label": "real"
+        },
+        {
+          "key": "PYTHON_SQL_FSTRING|dockerized_labs/sql_injection_lab/app.py:51",
+          "label": "real"
+        },
+        {
+          "key": "UNSAFE_DESERIALIZE_PICKLE|dockerized_labs/insec_des_lab/main.py:40",
+          "label": "real"
+        }
+      ]
+    }
+  ]
+}

@@ -37,6 +37,34 @@ describe('a critical finding needs evidence', () => {
     assert.ok(at(findings, 'CMD_INJECTION_EXEC_TEMPLATE').includes('critical'));
   });
 
+  it('raises code that runs a traced request value', async () => {
+    const app = (body) => scan({ 'src/app.py': `import base64\nimport pickle\nimport subprocess\nfrom flask import request\n\n\ndef view(db):\n${body}` });
+    assert.deepEqual(at(await app('    x = request.form.get("x")\n    return eval(x)\n'), 'CODE_INJECTION_EVAL_GENERIC'), ['critical']);
+    assert.ok(!at(await app('    x = "1 + 1"\n    return eval(x)\n'), 'CODE_INJECTION_EVAL_GENERIC').includes('critical'));
+    assert.deepEqual(at(await app('    host = request.form.get("h")\n    cmd = f"dig {host}"\n    subprocess.Popen(\n        cmd, shell=True\n    )\n'), 'PYTHON_SUBPROCESS_SHELL'), ['critical']);
+    assert.deepEqual(at(await app('    raw = request.form.get("d")\n    data = base64.b64decode(raw)\n    return pickle.loads(data)\n'), 'UNSAFE_DESERIALIZE_PICKLE'), ['critical']);
+    assert.deepEqual(at(await app('    name = request.form.get("n")\n    q = f"SELECT * FROM users WHERE name=\'{name}\'"\n    db.execute(q)\n'), 'PYTHON_SQL_FSTRING'), ['critical']);
+  });
+
+  it('separates a value in SQL from a table name, and SQL from English', async () => {
+    const lines = (body) => scan({ 'src/db.py': body }).then((f) => f.filter((x) => x.rule === 'PYTHON_SQL_FSTRING').map((x) => x.line));
+    assert.deepEqual(await lines([
+      'a = f"UPDATE {User.__tablename__} SET name=:name WHERE id=:id"',
+      'b = f"SELECT id FROM {table}"',
+      'c = f"Run `app update --set-channel {channel}` first"',
+      'd = f"DELETE FROM users WHERE id IN ({placeholders})"',
+      'e = f"SELECT * FROM users WHERE id = {user_id}"',
+      'f = f"select * from users where name = \'{name}\'"',
+      '',
+    ].join('\n')), [5, 6]);
+  });
+
+  it('follows a value that is trimmed on the way', async () => {
+    const body = (first) => `app.get('/', (req, res) => {\n  let q = ${first};\n  q = (q.length <= 200) ? q : q.substring(0, 200);\n  db.query(\`SELECT * FROM items WHERE name = '\${q}'\`);\n});\n`;
+    assert.ok(at(await scan({ 'src/a.js': body('req.query.q') }), 'SQL_INJECTION_TEMPLATE_LITERAL').includes('critical'));
+    assert.ok(!at(await scan({ 'src/a.js': body("'fixed'") }), 'SQL_INJECTION_TEMPLATE_LITERAL').includes('critical'));
+  });
+
   it('knows the caller does not choose where an upload is stored', async () => {
     const body = (arg) => `import fs from 'fs';\napp.post('/', async (req, res) => { res.send(await fs.readFile(${arg})); });\n`;
     assert.deepEqual(at(await scan({ 'src/a.js': body('req.file.path') }), 'PATH_TRAVERSAL_FS'), []);
