@@ -32,6 +32,7 @@
  */
 
 import fs from 'fs';
+import { forkCheckout } from './fork-checkout.js';
 import path from 'path';
 import { checkRepoPath, isRepoDirectory, readRegularFile, readRepoFile } from './fs-boundary.js';
 import { MCP_CONFIG_FILES } from '../agents/mcp-security-agent.js';
@@ -307,7 +308,7 @@ function readWorkflows(graph, rootPath) {
     const lines = text.split('\n');
     // The trigger alone runs the base branch's own workflow. A fork's code runs
     // only when a step checks it out.
-    const runsForkCode = /ref\s*:[^\n]*(?:pull_request\.head|head_ref|workflow_run\.head|refs\/pull\/)|gh\s+pr\s+checkout/.test(text);
+    const runsForkCode = forkCheckout(text) !== null;
     lines.forEach((lineText, index) => {
       const line = index + 1;
 

@@ -9,7 +9,11 @@ with no known active vulnerabilities? These are raw scanner findings, not a
 count of confirmed defects. The table also shows what the investigation pass
 concluded, so unresolved evidence is not mistaken for a confirmed issue.
 
-## Results — 11.0.0 (unpublished)
+The numbers below are from October. The current ones, from 12.0, are in the main
+[README](../../README.md#how-often-is-it-right) for the four libraries and in
+[real-apps](../real-apps/) for full applications.
+
+## Results — 11.0.0 release candidate
 
 The table below and [`results/latest.json`](results/latest.json) were generated
 on October 7, 2026 by `ship-safe ci --no-deps` and `ship-safe investigate

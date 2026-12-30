@@ -28,24 +28,57 @@ export const PROVEN_BY_LINE = new Set([
   'MOBILE_HARDCODED_KEY', 'MOBILE_HARDCODED_CRYPTO_KEY', 'SUPABASE_SERVICE_KEY_CLIENT', 'OPENAPI_EXAMPLE_SECRETS',
   'DOCKER_SECRET_ENV', 'PII_SSN_IN_CODE', 'PII_CREDIT_CARD_IN_CODE',
   // Open to everyone, or a check switched off
-  'JWT_ALG_NONE', 'OAUTH_WILDCARD_REDIRECT', 'CORS_CREDENTIALS_WILDCARD', 'FIREBASE_OPEN_RULES', 'FIREBASE_OPEN_STORAGE',
+  'JWT_ALG_NONE', 'TLS_REJECT_UNAUTHORIZED', 'OAUTH_WILDCARD_REDIRECT', 'CORS_CREDENTIALS_WILDCARD', 'FIREBASE_OPEN_RULES', 'FIREBASE_OPEN_STORAGE',
   'TERRAFORM_PUBLIC_S3', 'TERRAFORM_RDS_PUBLIC', 'TERRAFORM_WILDCARD_IAM', 'TERRAFORM_LAMBDA_ADMIN',
   // Text an outsider writes, run by the pipeline
   'CICD_SCRIPT_INJECTION', 'CICD_BRANCH_NAME_INJECTION', 'CICD_PR_TARGET_CHECKOUT', 'CICD_ENV_EXFILTRATION',
   'CICD_AGENT_SKIP_PERMISSIONS', 'CICD_CLAW_DANGER_MODE',
+  // Instructions in a file an agent loads by itself
+  'AGENT_CFG_DOWNLOAD_EXEC', 'AGENT_CFG_EXFIL_URL', 'AGENT_CFG_HIDDEN_INSTRUCTION', 'AGENT_CFG_PROMPT_OVERRIDE',
+  'AGENT_CFG_ROLE_HIJACK', 'AGENT_CFG_WEBHOOK', 'MEMORY_POISON_EXFILTRATE', 'MEMORY_POISON_OVERRIDE',
+  'MEMORY_POISON_SUPPRESS',
 ]);
+
+/**
+ * Critical rules that need case 1. Each was decided on its own: the line is a
+ * weakness only when an outsider can reach it, or a setting that makes another
+ * break-in worse without being the way in. A test fails when a critical rule
+ * is in neither list, so a new one cannot be lowered by accident.
+ */
+export const NEEDS_OUTSIDE_INPUT = new Set([
+  'AGENT_DYNAMIC_REQUIRE_MANIFEST', 'AGENT_NO_GOAL_BOUNDARY', 'AGENT_OAUTH_SCOPE_CREEP', 'AGENT_SKIP_INTEGRITY_CHECK',
+  'AGENT_TOOL_SHELL_ACCESS', 'AGENT_UNRESTRICTED_TOOLS', 'AGENT_UNVALIDATED_TOOL_OUTPUT',
+  'AGENT_USER_INPUT_IN_SYSTEM_PROMPT', 'AI_CI_ADMIN_SCOPE', 'AI_CI_SECRETS_WRITE', 'AI_CI_UNPINNED_AI_ACTION',
+  'AI_CI_WRITE_ALL', 'API_PATH_IN_FILENAME', 'CICD_CURL_PIPE_BASH', 'CICD_SECRET_IN_LOG', 'CMD_INJECTION_EXEC_CONCAT',
+  'CMD_INJECTION_EXEC_TEMPLATE', 'CMD_INJECTION_PYTHON_OS', 'CMD_INJECTION_SECRET_INTERPOLATION', 'CODE_INJECTION_EVAL',
+  'COMPOSE_HOST_MOUNT', 'DOCKER_CAP_SYS_ADMIN', 'DOCKER_NETWORK_HOST', 'DOCKER_PRIVILEGED', 'GO_SQL_SPRINTF',
+  'HERMES_TOOL_EXFIL', 'HERMES_XURL_SUBPROCESS_INJECTION', 'HERMES_XURL_TOKEN_STORE_EXPOSURE', 'K8S_PRIVILEGED_CONTAINER',
+  'LLM_OUTPUT_TO_EVAL', 'LLM_OUTPUT_TO_SHELL', 'LLM_OUTPUT_TO_SQL', 'LLM_SECRET_IN_PROMPT', 'LLM_SYSTEM_USER_CONCAT',
+  'MANAGED_AGENT_ALWAYS_ALLOW', 'MANAGED_AGENT_MCP_HTTP', 'MCP_DYNAMIC_TOOL_REGISTRATION', 'MCP_NO_AUTH_TRANSPORT',
+  'MCP_THIRD_PARTY_SERVER_WITH_AUTH', 'MCP_TOOL_ARGS_TO_EVAL', 'MCP_TOOL_ARGS_TO_SQL', 'MCP_TOOL_SHELL_EXEC',
+  'PATH_TRAVERSAL_FS', 'PII_PLAINTEXT_PASSWORD_STORE', 'PLAINTEXT_PASSWORD_COMPARISON', 'PYTHON_SQL_FSTRING',
+  'RAG_PICKLE_EMBEDDING_MODEL', 'RAG_USER_UPLOAD_TO_VECTORDB', 'ROBLOX_RUNTIME_ASSET_FETCH', 'SQL_INJECTION_RAW',
+  'SQL_INJECTION_TEMPLATE_LITERAL', 'SSRF_CLOUD_METADATA', 'SSRF_PYTHON_REQUESTS', 'SSRF_URL_TEMPLATE',
+  'SSRF_USER_URL_AXIOS', 'SSRF_USER_URL_FETCH', 'TEMPLATE_INJECTION_EJS', 'UNSAFE_DESERIALIZE_PICKLE',
+  'UNSAFE_DESERIALIZE_UNSERIALIZE', 'VIBE_EVAL_INPUT', 'VIBE_NO_PARAMETERIZED_QUERY', 'VIBE_PATH_TRAVERSAL',
+  'VIBE_PLACEHOLDER_KEY', 'VIBE_SECRET_IN_FRONTEND', 'VIBE_UNPROTECTED_ADMIN', 'WEAK_PASSWORD_HASH',
+]);
+
+/** Names that say a value is a model's answer. A model repeats what it reads. */
+const MODEL_ANSWER_RE = /\b(?:completion\w*|(?:llm|gpt|claude|ai|model)_?(?:Output|Response|Result|Text|Reply|Answer)|generated_?(?:Code|SQL|Query|Text|Command))\b/i;
 
 /** Request data, by the names common frameworks give it. */
 const OUTSIDE_INPUT_RE = new RegExp([
-  String.raw`\b(?:req|request|ctx)\s*\.\s*(?:req\s*\.\s*)?(?:body|query|params?|headers?|cookies?|url|originalUrl|form|args|values|json|data|GET|POST|FILES|query_params|path_params)\b`,
+  String.raw`\b(?:req|request|ctx)\s*\.\s*(?:req\s*\.\s*)?(?:body|query|params?|headers?|cookies?|url|originalUrl|form|args|values|json|data|GET|POST|FILES|query_params|path_params|get_json|get_data)\b`,
+  String.raw`\b(?:req|request)\s*\[\s*['"](?:body|query|params|headers|cookies)['"]`,
   // The upload middleware chooses the path and size. The name is the caller's.
-  String.raw`\b(?:req|request)\s*\.\s*files?\b(?!\S*\.(?:path|size|buffer|filename|destination)\b)`,
-  String.raw`\bc\s*\.\s*req\s*\.\s*(?:body|query|param|header|json|text|url)\b`,
+  String.raw`\b(?:req|request)\s*\.\s*files?\b(?!\S*\.(?:path|size|buffer|filename|destination)\b\s*[,)])`,
+  String.raw`\bc\s*\.\s*req\s*\.\s*(?:body|query|param|header|json|text|url|valid)\b`,
   String.raw`\bevent\s*\.\s*(?:body|queryStringParameters|pathParameters|headers)\b`,
   String.raw`\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b`,
   String.raw`\bsearchParams\s*\.\s*get\b`,
   String.raw`\bparams\[|\br\.(?:URL\.Query|FormValue|PostFormValue)\b`,
-  String.raw`\b(?:userInput|user_input|untrusted\w*|tool_?args|toolInput)\b`,
+  String.raw`\b(?:userInput|user_input|user_?ur[li]|untrusted\w*|tool_?args|toolInput)\b`,
 ].join('|'), 'i');
 
 /**
@@ -72,29 +105,32 @@ export function hasCriticalEvidence(finding) {
     && !c.rationale.includes(OPERATOR_CONTROLLED)));
   if (traced) return true;
   const line = finding.codeContext?.find((l) => l.highlight)?.text ?? '';
-  return OUTSIDE_INPUT_RE.test(`${finding.matched ?? ''}\n${line}`);
+  const text = `${finding.matched ?? ''}\n${line}`;
+  return OUTSIDE_INPUT_RE.test(text) || (/^LLM_OUTPUT_TO_/.test(finding.rule) && MODEL_ANSWER_RE.test(text));
 }
 
 /**
  * Lower criticals that have no evidence behind them, and raise traced ones.
- * Returns the findings to
- * keep: an ignore comment works below critical, so one that was overruled only
- * because the rule said "critical" applies again here.
+ *
+ * A lowered finding stays in the report even when its line carries an ignore
+ * comment. "Not traced" is not "safe", and whoever wrote the line can write
+ * the comment too.
+ *
+ * The one thing dropped is a match its rule marked as `needsTrace`: a name in
+ * SQL that is normally the code's own table or column.
  */
 export function requireCriticalEvidence(findings) {
-  let ignored = 0;
+  const kept = [];
   for (const finding of findings) {
+    if (finding.needsTrace && !tracedFromRequest(finding)) continue;
     if (finding.severity === 'high' && RUNS_INPUT.has(finding.rule) && tracedFromRequest(finding)) {
       finding.severity = 'critical';
       finding.severityNote = 'Raised to critical: a request value was traced to this line.';
+    } else if (finding.severity === 'critical' && !hasCriticalEvidence(finding)) {
+      finding.severity = 'high';
+      finding.severityNote = 'Lowered from critical: no outside input was traced to this line.';
     }
+    kept.push(finding);
   }
-  const kept = findings.filter((finding) => {
-    if (finding.severity !== 'critical' || hasCriticalEvidence(finding)) return true;
-    if (finding.ignoreRequested) { ignored += 1; return false; }
-    finding.severity = 'high';
-    finding.severityNote = 'Lowered from critical: no outside input was traced to this line.';
-    return true;
-  });
-  return { findings: kept, ignored };
+  return kept;
 }

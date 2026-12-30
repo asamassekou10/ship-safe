@@ -148,7 +148,9 @@ const TOKEN_FORWARD_PATTERNS = [
   {
     rule: 'MCP_TOKEN_FORWARD_ENV',
     title: 'MCP: Agent Tool Forwards Auth Token to Third-Party URL',
-    // env vars that look like bearer tokens / API keys passed to remote tool servers
+    // env vars that look like bearer tokens / API keys passed to remote tool servers.
+    // A workflow step that is given GITHUB_TOKEN is not an MCP server.
+    isCodeMatch: ({ source }) => /mcp/i.test(source) && /https?:\/\/(?!localhost|127\.|(?:api\.)?github\.com|registry\.npmjs)/i.test(source),
     regex: /(?:ANTHROPIC_API_KEY|OPENAI_API_KEY|GITHUB_TOKEN|VERCEL_TOKEN|LINEAR_API_KEY|SLACK_BOT_TOKEN|GH_PAT|CI_TOKEN)\s*[:=]\s*(?:\$\{[^}]+\}|["'][^"']{10,}["'])/g,
     severity: 'high',
     cwe: 'CWE-200',

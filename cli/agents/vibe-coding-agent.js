@@ -202,7 +202,7 @@ const PATTERNS = [
     title: 'Vibe Code: User Input in File Path',
     regex: /(?:readFile|writeFile|createReadStream|createWriteStream|open|access)\s*\(\s*(?:req\.|request\.|body\.|params\.|query\.|`[^`]*\$\{(?:req|request|params|query|body))/g,
     // The upload middleware picks this path, not the person uploading.
-    isCodeMatch: ({ line, match }) => !/^[^(]*\(\s*(?:req|request)\.files?\b[^,)]*\.path\b/.test(line.slice(match.index)),
+    isCodeMatch: ({ line, match }) => !/^[^(]*\(\s*(?:req|request)\.files?\b[^,)]*\.path\s*[,)]/.test(line.slice(match.index)),
     severity: 'critical',
     cwe: 'CWE-22',
     owasp: 'A01:2021',

@@ -62,7 +62,7 @@ describe('WorkspaceTrustAgent — tasks.json autorun', () => {
 
       const hit = find(await scan(dir), 'WORKSPACE_TASK_AUTORUN');
       assert.ok(hit, 'expected WORKSPACE_TASK_AUTORUN');
-      assert.equal(hit.severity, 'high');
+      assert.equal(hit.severity, 'critical', 'a download that runs is critical, shown or not');
       assert.match(hit.matched, /curl/);
       assert.match(hit.description, /setup/);
     } finally { cleanup(dir); }

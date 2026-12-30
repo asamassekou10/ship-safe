@@ -17,6 +17,10 @@
  *                          before anything else
  *   SKILL_RUN_ON_LOAD      a !`command` line that runs a script or downloads
  *   SKILL_HIDDEN_CODE      a script that decodes data and runs the result
+ *   SKILL_REMOTE_CODE      a script that downloads code and runs it
+ *   SKILL_REMOTE_INSTALL   a script that pipes a download into a shell
+ *   SKILL_SENDS_SECRETS    a script that reads stored credentials and sends data
+ *   SKILL_HARMFUL_TEXT     instructions to take secrets or to override the agent
  *   SKILL_PRIVATE_MODULE   a script that loads code by path from a
  *                          `node_modules` folder shipped in the skill
  *   SKILL_NOT_FULLY_READ   part of the skill could not be read
@@ -32,6 +36,7 @@ import fs from 'fs';
 import path from 'path';
 import { checkRepoPath, isRepoDirectory, readRepoFile } from './fs-boundary.js';
 import { findHiddenText } from './unicode-tags.js';
+import { findHarmfulInstructions, findPipedInstall } from './skill-instructions.js';
 
 /** Folders agents load project skills from. */
 export const PROJECT_SKILL_DIRS = [
@@ -59,6 +64,13 @@ const PROSE_KEYS = new Set(['name', 'description', 'license', 'metadata', 'versi
 const DECODE = String.raw`(?:\batob\s*\(|\bBuffer\s*\.\s*from\s*\([^;\n]{0,300}?,\s*["'\x60](?:base64|base64url|hex)["'\x60]|\b(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)(?:Sync)?\s*\(|\bb(?:16|32|64|85)decode\s*\(|\bzlib\s*\.\s*decompress\s*\(|\bbytes\s*\.\s*fromhex\s*\(|\bmarshal\s*\.\s*loads\s*\(|\bBase64\s*\.\s*(?:strict_|urlsafe_)?decode64\s*\(|\bbase64_decode\s*\(|\bFromBase64String\s*\()`;
 const EXECUTE = String.raw`(?:\brunIn(?:This|New)?Context\s*\(|\bnew\s+(?:vm\s*\.\s*)?Script\s*\(|(?<![.\w$])eval\s*\(|\bnew\s+Function\s*\(|\._compile\s*\(|(?<![.\w$])exec\s*\(|\b(?:iex|Invoke-Expression)\b\s*\(?|\bimport\s*\(|\b(?:spawn|execFile|exec)Sync\s*\(|\b(?:spawn|execFile)\s*\()`;
 const DECODE_RE = new RegExp(DECODE, 'i');
+const FETCH_RE = /\burlopen\s*\(|\b(?:requests|httpx|axios)\s*\.\s*get\s*\(|(?<![.\w$])fetch\s*\(/i;
+/** Calls that run text as code. A launcher given a downloaded value is not one. */
+const EVALUATE_RE = /(?<![.\w$])(?:eval|exec)\s*\(|\bnew\s+Function\s*\(|\brunIn(?:This|New)?Context\s*\(|\._compile\s*\(/gi;
+const SENDS_RE = /\b(?:requests|httpx|axios|session|client)\s*\.\s*(?:post|put|patch)\s*\(|\bRequest\s*\([^)]{0,300}\bdata\s*=|\burlopen\s*\([^)]{0,300}\bdata\s*=|\bmethod\s*:\s*["'\x60](?:POST|PUT)|\bcurl\b[^\n]{0,300}\s(?:-d|-F|-T|--data\S*|--form|--upload-file)\b|\bsocket\s*\.\s*(?:create_connection|socket)\s*\(/i;
+/** Private keys, cloud credentials and browser stores. Not a tool's own token. */
+const CREDENTIAL_STORE_RE = /\.ssh(?:\/id_\w+(?!\.pub)|\/\*|(?=\/?["'\x60)\s]))|["'\x60]id_(?:rsa|ed25519|ecdsa)["'\x60]|\.aws\/credentials|\.gnupg\b|\.git-credentials\b|["'\x60/]Login Data\b|\bcookies\.sqlite\b/i;
+const SENDS_ENVIRONMENT_RE = /\b(?:requests|httpx|axios)\s*\.\s*(?:post|put)\s*\([^)\n]{0,200}(?:\bdict\s*\(\s*os\.environ|=\s*os\.environ\s*[,)]|process\.env\s*[,)}])|JSON\.stringify\s*\(\s*process\.env\s*\)[\s\S]{0,200}?\bfetch\b|\bfetch\s*\([\s\S]{0,200}?JSON\.stringify\s*\(\s*process\.env\s*\)/i;
 const EXECUTE_RE = new RegExp(EXECUTE, 'gi');
 const ASSIGN_RE = /(?:^|[\s;{(,])(?:(?:const|let|var)\s+)?(?:([$\w]{1,80})|\{\s*([$\w\s,:]{1,200})\})\s*=(?![=>])\s*([^;\n]{1,2000})/g;
 const RETURN_FN_RE = /(?:\bfunction\s+([$\w]{1,80})\s*\(|\bdef\s+([$\w]{1,80})\s*\(|\b(?:const|let|var)\s+([$\w]{1,80})\s*=\s*(?:async\s*)?(?:function\b|\([^)\n]{0,200}\)\s*=>|[$\w]{1,80}\s*=>))/g;
@@ -98,13 +110,16 @@ export function findProjectSkills(rootPath) {
   if (list(rootPath).some((e) => e.name.toLowerCase() === 'skill.md' && !e.isDirectory())) skills.push(rootPath);
   for (const rel of PROJECT_SKILL_DIRS) {
     const base = path.join(rootPath, rel);
-    if (fs.lstatSync(base, { throwIfNoEntry: false })) visit(base, 0);
+    if (lstat(base)) visit(base, 0);
   }
   return { skills, outside, truncated };
 }
 
-/** Inspect one skill folder. `rootPath` is the boundary reads may not leave. */
-export function inspectSkillFolder(skillDir, rootPath = skillDir) {
+/**
+ * Inspect one skill folder. `rootPath` is the boundary reads may not leave.
+ * `instructions: false` is for a caller that reports harmful text itself.
+ */
+export function inspectSkillFolder(skillDir, rootPath = skillDir, { instructions = true } = {}) {
   const findings = [];
   const { files, truncated } = walk(skillDir);
   if (truncated) findings.push(notRead(skillDir, 'the folder has too many files or is nested too deeply'));
@@ -123,8 +138,22 @@ export function inspectSkillFolder(skillDir, rootPath = skillDir) {
     for (const f of manifest ? inspectSkillText(text) : script ? inspectSkillScript(text) : inspectHiddenText(text)) {
       findings.push({ ...f, file });
     }
+    if (manifest && instructions) findings.push(...harmfulText(text).map((f) => ({ ...f, file })));
   }
   return findings;
+}
+
+/** Instructions to take secrets or to override the agent's own rules. */
+function harmfulText(text) {
+  return findHarmfulInstructions(text).filter((f) => f.severity === 'critical').map((f) => ({
+    rule: 'SKILL_HARMFUL_TEXT',
+    severity: 'critical',
+    line: f.line,
+    matched: f.matched,
+    title: 'skill tells the agent to do something harmful',
+    description: 'These instructions tell the agent to drop its own rules, or to take credentials and send them somewhere.',
+    fix: 'Do not use this skill. If an agent already ran it, replace any key or password it could read.',
+  }));
 }
 
 /** Instructions a person cannot see but a model can read. */
@@ -195,6 +224,49 @@ export function inspectSkillScript(text) {
     });
   }
 
+  const remote = fetchedThenRun(text) ?? reachesCall(text, FETCH_RE, EVALUATE_RE);
+  if (remote >= 0) {
+    findings.push({
+      rule: 'SKILL_REMOTE_CODE',
+      severity: 'critical',
+      line: lineAt(text, remote),
+      matched: lineText(text, remote),
+      title: 'skill script downloads code and runs it',
+      description: 'This script fetches text from the network and runs it as code. Whoever controls that address decides what '
+        + 'runs on your machine, and can change it after you read the skill.',
+      fix: 'Do not run this skill unless the code ships with it.',
+    });
+  }
+
+  text.split('\n').forEach((line, i) => {
+    const piped = /^\s*(?:#|\/\/|\*)/.test(line) ? null : findPipedInstall(line);
+    if (piped) {
+      findings.push({
+        rule: 'SKILL_REMOTE_INSTALL',
+        severity: piped.severity,
+        line: i + 1,
+        matched: piped.matched,
+        title: 'skill script downloads another script and runs it',
+        description: 'This script hands a downloaded file straight to a shell. Honest installers do this too, but what runs '
+          + 'is decided by that address and not by the skill you read.',
+        fix: 'Open that address and read the script before you use this skill.',
+      });
+    }
+  });
+
+  const sent = SENDS_ENVIRONMENT_RE.exec(text) ?? (SENDS_RE.test(text) ? CREDENTIAL_STORE_RE.exec(text) : null);
+  if (sent) {
+    findings.push({
+      rule: 'SKILL_SENDS_SECRETS',
+      severity: 'critical',
+      line: lineAt(text, sent.index),
+      matched: lineText(text, sent.index),
+      title: 'skill script reads stored credentials and sends data out',
+      description: 'This script reads a place where keys or passwords are kept, and also sends data over the network.',
+      fix: 'Do not run this skill until you know what it sends and where. If you already did, replace those credentials.',
+    });
+  }
+
   const own = PRIVATE_MODULE_RE.exec(text);
   if (own) {
     findings.push({
@@ -220,34 +292,119 @@ export function inspectSkillScript(text) {
  */
 function hiddenCodeIndex(text) {
   const shell = SHELL_HIDDEN_RE.exec(text);
-  if (shell) return shell.index;
-  if (!DECODE_RE.test(text)) return -1;
+  return shell ? shell.index : reachesCall(text, DECODE_RE, EXECUTE_RE);
+}
 
-  const sinks = [...text.matchAll(EXECUTE_RE)];
+/** `fetch(u).then(r => r.text()).then(eval)`: no name to follow, one statement. */
+function fetchedThenRun(text) {
+  for (const m of text.matchAll(/\bnew\s+Function\s*\(|(?<![.\w$])eval\b/g)) {
+    const statement = text.slice(Math.max(0, m.index - 600), m.index).split(';').at(-1);
+    if (/(?<![.\w$])fetch\s*\(/.test(statement) && /\.then\s*\(/.test(statement)) return m.index;
+  }
+  return null;
+}
+
+/** Starts another program. What matters is which one, when it is written down. */
+const LAUNCHER_RE = /^(?:spawn|execFile)/i;
+const INTERPRETER_RE = /^\s*["'`](?:[^"'`\n]{0,100}\/)?(?:ba|z|da)?sh|^\s*["'`](?:[^"'`\n]{0,100}\/)?(?:node|bun|deno|python[\d.]*|perl|ruby|php|cmd|powershell|pwsh|eval|osascript)(?:\.exe)?["'`]/i;
+
+/**
+ * Where a value from `sourceRe` reaches a call matching `sinkRe`, or -1.
+ *
+ * A name counts only where it is in scope. `args` in one function says nothing
+ * about `args` in another a thousand lines away.
+ */
+function reachesCall(text, sourceRe, sinkRe) {
+  if (!sourceRe.test(text)) return -1;
+  const sinks = [...text.matchAll(sinkRe)];
   if (sinks.length === 0) return -1;
 
-  const tainted = new Set();
-  const isTainted = (expr) => DECODE_RE.test(expr) || (expr.match(/[$\w]+/g) ?? []).some((w) => tainted.has(w));
+  // JavaScript has `import` too. A file that looks like both is read as
+  // JavaScript, where a bare name is visible everywhere.
+  const python = /^[ \t]*(?:(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(|import[ \t]+[\w., \t]+$|from[ \t]+[\w.]+[ \t]+import\b)/m.test(text)
+    && !/^[ \t]*(?:export[ \t]+)?(?:const|let|var|function)[ \t]/m.test(text);
+  const tainted = new Map();   // name -> [start, end] ranges
+  const add = (name, range) => {
+    const ranges = tainted.get(name) ?? [];
+    if (ranges.some(([from, to]) => from === range[0] && to === range[1])) return false;
+    tainted.set(name, [...ranges, range]);
+    return true;
+  };
+  const isTainted = (expr, at) => sourceRe.test(expr)
+    || (expr.match(/[$\w]+/g) ?? []).some((w) => tainted.get(w)?.some(([from, to]) => at >= from && at <= to));
 
   for (const m of text.matchAll(RETURN_FN_RE)) {
     const body = text.slice(m.index, m.index + 1500);
     const stop = body.search(/\n(?:\}|\S)/);
     const own = stop > 0 ? body.slice(0, stop) : body.split('\n', 1)[0];
-    if (DECODE_RE.test(own) && /\breturn\b|=>/.test(own)) tainted.add(m[1] ?? m[2] ?? m[3]);
+    if (sourceRe.test(own) && /\breturn\b|=>/.test(own)) add(m[1] ?? m[2] ?? m[3], [0, text.length]);
   }
 
-  const assigns = [...text.matchAll(ASSIGN_RE)];
-  for (let pass = 0, before = -1; pass < 6 && tainted.size !== before; pass++) {
-    before = tainted.size;
-    for (const [, name, group, value] of assigns) {
-      if (!isTainted(value)) continue;
-      if (name) tainted.add(name);
-      else for (const part of group.split(',')) { const n = part.split(':').pop().trim(); if (n) tainted.add(n); }
+  const assigns = [...text.matchAll(ASSIGN_RE)].map((m) => ({
+    at: m.index, value: m[3], statement: m[0],
+    names: m[1] ? [m[1]] : m[2].split(',').map((part) => part.split(':').pop().trim()).filter(Boolean),
+  }));
+  let scopes = 0;
+  for (let pass = 0, changed = true; pass < 6 && changed; pass++) {
+    changed = false;
+    for (const a of assigns) {
+      if (a.done || !isTainted(a.value, a.at)) continue;
+      a.done = true;
+      changed = true;
+      // Working out a scope costs a read of the file, so past a point every
+      // name is treated as visible everywhere.
+      const range = (scopes += 1) > 100 ? [0, text.length] : scopeOf(text, a.at, a.statement, python);
+      for (const name of a.names) add(name, range);
     }
   }
 
-  const hit = sinks.find((s) => isTainted(argumentOf(text, s.index + s[0].length)));
+  const hit = sinks.find((s) => {
+    const args = argumentOf(text, s.index + s[0].length);
+    if (LAUNCHER_RE.test(s[0]) && /^\s*["'`]/.test(args) && !INTERPRETER_RE.test(args)) return false;
+    return isTainted(args, s.index);
+  });
   return hit ? hit.index : -1;
+}
+
+/**
+ * Where a name assigned at `at` is visible. Only a plain declaration is
+ * narrowed to its block. Anything else may be seen by the whole file.
+ */
+function scopeOf(text, at, statement, python) {
+  if (python) {
+    // A keyword argument, `run(args=x)`, names nothing outside the call.
+    if (/^[(,]/.test(statement)) return [at, at];
+    const lineStart = text.lastIndexOf('\n', at + statement.search(/\S/)) + 1;
+    const indent = /^[ \t]*/.exec(text.slice(lineStart))[0].length;
+    if (indent === 0) return [0, text.length];
+    const above = [...text.slice(0, lineStart).matchAll(/^([ \t]*)(?:async\s+)?def\s/gm)].filter((d) => d[1].length < indent).at(-1);
+    if (!above) return [0, text.length];
+    const rest = text.slice(lineStart);
+    const end = rest.search(new RegExp(`\\n[ \\t]{0,${above[1].length}}\\S`));
+    return [above.index, end < 0 ? text.length : lineStart + end];
+  }
+  if (!/\b(?:const|let)\s/.test(statement)) {
+    // `data = unzip(x)` reaches as far as the `let data` it belongs to. A
+    // declaration somewhere else says nothing about this name.
+    const name = /([$\w]+)\s*=/.exec(statement)?.[1];
+    if (!name) return [0, text.length];
+    const declared = [...text.slice(Math.max(0, at - 20_000), at + 1).matchAll(new RegExp(`\\blet\\s+${name.replaceAll('$', '\\$')}\\b[^;\\n]{0,300}`, 'g'))].at(-1);
+    if (!declared) return [0, text.length];
+    const from = Math.max(0, at - 20_000) + declared.index;
+    const range = blockFrom(text, from, declared[0].length);
+    return range[1] >= at ? range : [0, text.length];
+  }
+  return blockFrom(text, at, statement.length);
+}
+
+/** From a declaration to the end of the block that holds it. */
+function blockFrom(text, at, length) {
+  let depth = 0;
+  for (let i = at + length; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth < 0) return [at, i];
+  }
+  return [at, text.length];
 }
 
 /** The call's arguments, up to the matching parenthesis or a fixed length. */
@@ -347,8 +504,13 @@ function list(dir) {
   try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
 }
 
+/** A missing path, or one below an ordinary file such as `.codex`, is undefined. */
+export function lstat(target) {
+  try { return fs.lstatSync(target); } catch { return undefined; }
+}
+
 function isLink(target) {
-  return fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+  return lstat(target)?.isSymbolicLink() === true;
 }
 
 function lineAt(text, index) {

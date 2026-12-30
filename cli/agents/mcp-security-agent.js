@@ -51,7 +51,7 @@ const PATTERNS = [
     // A server reached over stdio has no caller to authenticate. This is about
     // one that listens on the network, in a file with no sign of a check.
     isCodeMatch: ({ source }) => /StreamableHTTP|SSEServerTransport|WebSocketServerTransport|transport\s*[:=]\s*["'](?:http|sse|streamable)/i.test(source)
-      && !/\b(?:require|verify|check|validate)?_?(?:auth\w*|bearer|api_?key|jwt)\b/i.test(source),
+      && !/\b(?:require|verify|check|validate)?_?(?:auth(?!ors?\b)\w*|bearer|api_?key|jwt)\b/i.test(source.replace(/\/\*[\s\S]*?\*\/|(?:^|\s)(?:\/\/|#).*$/gm, '')),
     severity: 'critical',
     cwe: 'CWE-306',
     owasp: 'A07:2021',

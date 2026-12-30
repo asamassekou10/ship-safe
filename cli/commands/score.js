@@ -43,6 +43,7 @@ import { runDepsAudit } from './deps.js';
 import * as output from '../utils/output.js';
 import { ScoringEngine } from '../agents/scoring-engine.js';
 import { isSuppressible } from '../agents/base-agent.js';
+import { secretSeverity } from '../utils/content-scope.js';
 
 // =============================================================================
 // MAIN COMMAND
@@ -74,7 +75,7 @@ export async function scoreCommand(targetPath = '.', options = {}) {
     spinner.text = `Scanning ${files.length} files...`;
 
     for (const file of files) {
-      const fileFindings = scanFile(file);
+      const fileFindings = scanFile(file, absolutePath);
       findings = findings.concat(fileFindings);
     }
     spinner.stop();
@@ -344,7 +345,7 @@ function isIgnoredByFile(filePath, rootPath) {
  * Same algorithm as scan.js — inline here to avoid circular dependency
  * (scan.js has process.exit() side effects).
  */
-function scanFile(filePath) {
+function scanFile(filePath, rootPath) {
   const findings = [];
 
   try {
@@ -368,7 +369,7 @@ function scanFile(filePath) {
 
           findings.push({
             line: lineNum + 1,
-            severity: pattern.severity,
+            severity: secretSeverity(filePath, pattern.severity, rootPath),
             category: pattern.category || 'secret',
           });
         }

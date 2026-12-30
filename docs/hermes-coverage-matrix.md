@@ -1,6 +1,8 @@
 # Hermes Agent coverage baseline
 
-Ship Safe 10.0 targets one immutable upstream snapshot:
+Ship Safe pins its Hermes contract to one immutable upstream snapshot, and 12.0
+still uses the one below. The checks themselves also run on the source of Hermes
+Agent v1.1.2 in CI (`npm run benchmark:hermes-source`).
 
 - release: **Hermes Agent v0.21.0**
 - tag: [`v2026.8.31`](https://github.com/NousResearch/hermes-agent/releases/tag/v2026.8.31)

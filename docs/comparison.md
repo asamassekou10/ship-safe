@@ -15,7 +15,7 @@ Verified against each project's public rule registry and changelog in August
 
 | | Ship Safe | Semgrep | Gitleaks | Trivy | CodeQL |
 |---|---|---|---|---|---|
-| Interprocedural taint analysis | ✗ | ✅ | ✗ | ✗ | ✅✅ |
+| Interprocedural taint analysis | basic | ✅ | ✗ | ✗ | ✅✅ |
 | Secrets in git history | ✅ | ✗ | ✅✅ | ✗ | ✗ |
 | Dependency CVEs | basic | ✗ | ✗ | ✅✅ | ✗ |
 | Container / IaC misconfig | basic | ✅ | ✗ | ✅✅ | ✗ |
@@ -36,7 +36,8 @@ option. `basic` means Ship Safe checks it but a dedicated tool is better.
 
 - **CodeQL** does real interprocedural dataflow. If a tainted value crosses four
   function boundaries before reaching a sink, CodeQL follows it and Ship Safe
-  does not. Ship Safe is pattern-based and does not attempt this.
+  does not. Ship Safe follows a value across one function call and into other
+  files in JavaScript, TypeScript and Python, and inside one file in PHP.
 - **Gitleaks** has years of tuned entropy heuristics and detector coverage for
   secrets. Ship Safe scans history too, but Gitleaks is the specialist.
 - **Trivy** has a real vulnerability database behind it, plus container image and
@@ -80,9 +81,9 @@ it was a year ago.
 
 The other half of picking a scanner is how much triage it creates. We publish a
 [false-positive benchmark](../benchmarks/false-positives/) measuring Ship Safe on
-mature projects with no known active vulnerabilities: 73 findings across express,
-requests, flask and chalk, with the 1 remaining critical documented as a false
-positive.
+mature projects with no known active vulnerabilities: 38 findings across express,
+requests, flask and chalk, none of them critical. On real apps there are many more,
+and the [real-app benchmark](../benchmarks/real-apps/) says how many.
 
 We deliberately do **not** publish a head-to-head detection comparison. A
 vendor-run benchmark where the vendor picks the corpus is worth very little, and

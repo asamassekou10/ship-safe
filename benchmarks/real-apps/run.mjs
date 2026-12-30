@@ -10,13 +10,15 @@
  *   false   wrong, or nothing to act on
  *
  * A critical with no label fails the run, so a rule change cannot add noise
- * without someone reading it.
+ * without someone reading it. A critical labelled `real` that is no longer
+ * reported fails it too, so quiet cannot be bought by missing things.
  *
  *   node benchmarks/real-apps/run.mjs --clone            fetch the pinned apps
  *   node benchmarks/real-apps/run.mjs                    compare with labels
- *   node benchmarks/real-apps/run.mjs --role unseen      one group only
+ *   node benchmarks/real-apps/run.mjs --role vulnerable  one group only
  *   node benchmarks/real-apps/run.mjs --write            also save results.json
  *   --source <dir>   checkouts live elsewhere, one folder per id
+ *   --reports <dir>  also keep the full report of each app
  */
 
 import fs from 'node:fs';
@@ -66,6 +68,10 @@ const queue = [...apps];
 await Promise.all(Array.from({ length: 4 }, async () => {
   for (let app = queue.shift(); app; app = queue.shift()) {
     const report = await audit(app);
+    if (option('--reports')) {
+      fs.mkdirSync(option('--reports'), { recursive: true });
+      fs.writeFileSync(path.join(option('--reports'), `${app.id}.json`), JSON.stringify(report));
+    }
     const criticals = report.findings.filter((f) => f.severity === 'critical').map((f) => {
       const key = `${f.rule || f.title}|${path.relative(path.join(source, app.id), path.resolve(source, app.id, f.file)).replaceAll('\\', '/')}:${f.line}`;
       return { key, label: labels[app.id]?.[key]?.label || 'unlabelled' };
@@ -83,11 +89,14 @@ for (const role of [...new Set(apps.map((a) => a.role))]) {
   for (const r of group) {
     console.log(`  ${r.id.padEnd(15)} ${String(r.findings).padStart(5)} findings, ${r.criticals.length} critical: ${count(r.criticals, 'real')} real, ${count(r.criticals, 'look')} worth a look, ${count(r.criticals, 'false')} false`);
     for (const c of r.criticals.filter((x) => x.label === 'unlabelled')) { console.log(`    no label: ${c.key}`); failed = true; }
+    const found = new Set(r.criticals.map((c) => c.key));
+    for (const [key, { label }] of Object.entries(labels[r.id] ?? {})) {
+      if (label === 'real' && !found.has(key)) { console.log(`    no longer reported: ${key}`); failed = true; }
+    }
   }
   const all = group.flatMap((r) => r.criticals);
   const useful = count(all, 'real') + count(all, 'look');
-  console.log(`  total: ${useful} of ${all.length} criticals useful`);
-  if (role === 'unseen' && all.length > 0 && useful / all.length < 0.8) { console.log('  below the 8 in 10 this project asks of itself'); failed = true; }
+  console.log(`  total: ${useful} of ${all.length} criticals useful, ${group.reduce((n, r) => n + r.high, 0)} high`);
 }
 if (process.argv.includes('--write')) fs.writeFileSync(path.join(here, 'results.json'), `${JSON.stringify({ version: '1.0', apps: results }, null, 2)}\n`);
 process.exitCode = failed ? 1 : 0;

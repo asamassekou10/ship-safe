@@ -37,7 +37,8 @@ const PATTERNS = [
   {
     rule: 'SQL_INJECTION_CONCAT',
     title: 'SQL Injection via String Concatenation',
-    regex: /["'](?:SELECT|INSERT|UPDATE|DELETE)\s+[^"']{4,}["']\s*\+/gi,
+    // The clauses, not one verb: "Update the settings " + name is English.
+    regex: /["'](?:SELECT\s+[^"']{1,400}?\sFROM\b|INSERT\s+INTO\b|UPDATE\s+[^"']{1,200}?\sSET\b|DELETE\s+FROM\b)[^"']*["']\s*\+/gi,
     severity: 'high',
     cwe: 'CWE-89',
     owasp: 'A03:2021',
@@ -80,6 +81,7 @@ const PATTERNS = [
   // ── Command Injection ──────────────────────────────────────────────────────
   {
     rule: 'CMD_INJECTION_EXEC_TEMPLATE',
+    langs: ['js'],   // a template literal is JavaScript
     title: 'Command Injection via exec() Template',
     regex: /\bexec(?:Sync)?\s*\(\s*`[^`]*\$\{/g,
     severity: 'critical',
@@ -238,7 +240,7 @@ const PATTERNS = [
     title: 'Path Traversal in File Operations',
     regex: /(?:readFile|readFileSync|createReadStream|writeFile|writeFileSync|unlink|unlinkSync|stat|statSync)\s*\(\s*(?:req\.|request\.|ctx\.|params|query|`[^`]*\$\{)/g,
     // The upload middleware picks this path, not the person uploading.
-    isCodeMatch: ({ line, match }) => !/^[^(]*\(\s*(?:req|request)\.files?\b[^,)]*\.path\b/.test(line.slice(match.index)),
+    isCodeMatch: ({ line, match }) => !/^[^(]*\(\s*(?:req|request)\.files?\b[^,)]*\.path\s*[,)]/.test(line.slice(match.index)),
     severity: 'critical',
     cwe: 'CWE-22',
     owasp: 'A01:2021',
@@ -384,12 +386,17 @@ const PATTERNS = [
       // "select" are English.
       if (!/\b(?:SELECT|INSERT|UPDATE|DELETE)\b/.test(match[0]) && !/^f["']\s*(?:select|insert|update|delete)\b/i.test(match[0])) return false;
       if (/\brequest\.(?:args|form|json|GET|POST|values|query_params)\b/.test(line)) return true;
-      return [...match[0].matchAll(/\{([^{}]*)\}/g)].some((m) => {
+      const values = [...match[0].matchAll(/\{([^{}]*)\}/g)];
+      const value = values.some((m) => {
         const before = match[0].slice(0, m.index);
         if (!/(?:[=<>'"%]|\b(?:LIKE|LIMIT|OFFSET|BETWEEN|WHERE|AND|OR|BY)|\b(?:IN|VALUES)\s*\([^)]*)\s*$/i.test(before)) return false;
         return !/^\s*(?:[\w.]*\b)?(?:_*[A-Z][A-Z0-9_]*|\w*(?:placeholders?|table(?:_?name)?|columns?|cols?|fields?|schema|qmarks|marks))\s*$/.test(m[1])
           && !/^\s*(?:ph|["'],?\s*["']\.join\(\s*["']\?["'])/.test(m[1]);
       });
+      // A table or column name is still an injection when the request picks it.
+      // Keep the match for the tracer, which drops it unless that is so.
+      if (!value) match.needsTrace = true;
+      return value || values.length > 0;
     },
     severity: 'critical',
     cwe: 'CWE-89',

@@ -48,8 +48,9 @@ import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE, STARTUP_HOOK_EVENTS } from
 import { parseJsonc } from '../utils/jsonc.js';
 import { parseToml } from '../utils/toml.js';
 import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js';
-import { findProjectSkills, inspectHiddenText, inspectSkillFolder } from '../utils/skill-inspect.js';
+import { findProjectSkills, inspectHiddenText, inspectSkillFolder, lstat } from '../utils/skill-inspect.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
+import { SKIP_DIRS } from '../utils/patterns.js';
 
 // =============================================================================
 // BENIGN CONFIGURATIONS
@@ -610,6 +611,33 @@ const INSTRUCTION_FILES = [
   '.cursorrules', '.windsurfrules', '.clinerules', '.github/copilot-instructions.md',
 ];
 
+const INSTRUCTION_NAMES = new Set(INSTRUCTION_FILES.filter((f) => !f.includes('/')).map((f) => f.toLowerCase()));
+/** Folders whose Markdown an agent loads as rules, commands or agents. */
+const INSTRUCTION_DIR_RE = /(?:^|\/)(?:\.(?:claude|cursor|windsurf|gemini|codex|opencode|continue|agents)\/(?:rules|commands|agents|instructions|prompts)|\.clinerules|\.github\/(?:instructions|prompts|agents|chatmodes))\//;
+const INSTRUCTION_LIMITS = { depth: 8, entries: 50_000 };
+
+/** Instruction files anywhere in the folder: agents read nested ones too. */
+function instructionFiles(rootPath) {
+  const found = [];
+  let entries = 0;
+  const visit = (dir, rel, depth) => {
+    let list;
+    try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of list) {
+      if (++entries > INSTRUCTION_LIMITS.entries) return;
+      const at = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (depth < INSTRUCTION_LIMITS.depth && !SKIP_DIRS.has(entry.name)) visit(path.join(dir, entry.name), at, depth + 1);
+      } else if (INSTRUCTION_NAMES.has(entry.name.toLowerCase()) || at.toLowerCase() === '.github/copilot-instructions.md'
+        || (/\.(?:mdc?|txt|toml)$/i.test(entry.name) && INSTRUCTION_DIR_RE.test(at))) {
+        found.push(path.join(dir, entry.name));
+      }
+    }
+  };
+  visit(rootPath, '', 0);
+  return found;
+}
+
 /** A command that names a script file. */
 const SCRIPT_FILE_RE = /(?:^|\s)\S+\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1|bat|cmd|exe)(?=\s|$)/i;
 
@@ -622,7 +650,7 @@ const SCRIPT_FILE_RE = /(?:^|\s)\S+\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1|
  */
 const CLAUDE_HOOK_SHELL_RE = /(?:bash\s+-c|sh\s+-c|cmd\s+\/c|powershell\s+-|pwsh\s+-)/i;
 const CLAUDE_HOOK_DOWNLOAD_RE = /(?:curl|wget|fetch|http\.get|Invoke-WebRequest)\s+https?:\/\/(?!localhost|127\.0\.0\.1)/i;
-const CLAUDE_HOOK_PIPE_EXEC_RE = /(?<!\|)\|\s*(?:sudo\s+)?(?:bash|sh|zsh|node|python|ruby|perl|php)(?![\w-])(?!\.)|(?<!\|)\|\s*python[\d.]+/i;   // `|| node x` means 
+const CLAUDE_HOOK_PIPE_EXEC_RE = /(?<!\|)\|\s*(?:sudo\s+)?(?:[\w.~/$-]*\/)?(?:bash|sh|zsh|node|python|ruby|perl|php)(?:\.exe)?(?![\w.-])|(?<!\|)\|\s*python[\d.]+/i;   // `|| node x` means 
 
 /** Inline code, decoding and evaluation: a hook that hides what it does. */
 const HOOK_HIDDEN_CODE_RE = new RegExp([
@@ -664,7 +692,7 @@ function isDangerousCommand(command) {
  * @returns {'critical'|'high'|'medium'}
  */
 /** An optional file check followed by a fixed message. It runs nothing else. */
-const ONLY_PRINTS_RE = /^\s*(?:\[[^\]`]*\]\s*(?:\|\||&&)\s*)?echo\s+(?:'[^']*'|"[^"$`\\]*")\s*$/;
+const ONLY_PRINTS_RE = /^\s*(?:\[(?:[^\]`$()<>;&|]|\$\w+|\$\{\w+\})*\]\s*(?:\|\||&&)\s*)?echo\s+(?:'[^']*'|"[^"$`\\]*")\s*$/;
 
 function trustHookSeverity(event, command) {
   if (ONLY_PRINTS_RE.test(command)) return 'medium';
@@ -748,22 +776,26 @@ export class WorkspaceTrustAgent extends BaseAgent {
     // Folder-open sinks that do not live in .git. These are reachable even
     // when the directory is not a git repository at all, so they are checked
     // from the scanned root rather than the git dir.
-    findings = findings.concat(this._checkTaskAutorun(rootPath));
-    findings = findings.concat(this._checkDevcontainer(rootPath, { standalone: context.options?.standalone === true }));
-    findings = findings.concat(this._checkEnvrc(rootPath));
-    findings = findings.concat(this._checkAgentHookConfig(rootPath, { standalone: context.options?.standalone === true }));
-    findings = findings.concat(this._checkAgentCommandSettings(rootPath, { standalone: context.options?.standalone === true }));
+    // One odd file must not hide what the other checks found.
+    const attempt = (check) => {
+      try { findings = findings.concat(check()); } catch (error) { findings.push(this._checkFailed(rootPath, error)); }
+    };
+    attempt(() => this._checkTaskAutorun(rootPath));
+    attempt(() => this._checkDevcontainer(rootPath, { standalone: context.options?.standalone === true }));
+    attempt(() => this._checkEnvrc(rootPath));
+    attempt(() => this._checkAgentHookConfig(rootPath, { standalone: context.options?.standalone === true }));
+    attempt(() => this._checkAgentCommandSettings(rootPath, { standalone: context.options?.standalone === true }));
 
     // `ship-safe trust` runs this agent alone, so nothing else is there to
     // report what this agent normally leaves to the others.
     if (context.options?.standalone === true) {
-      findings = findings.concat(this._checkMcpServers(rootPath));
-      findings = findings.concat(this._checkCodexNotify(rootPath));
-      findings = findings.concat(this._checkGeminiCommands(rootPath));
-      findings = findings.concat(this._checkSkills(rootPath));
-      findings = findings.concat(this._checkHermes(rootPath));
-      findings = findings.concat(this._checkInstructionFiles(rootPath));
-      findings = findings.concat(this._checkUninspectable(rootPath));
+      attempt(() => this._checkMcpServers(rootPath));
+      attempt(() => this._checkCodexNotify(rootPath));
+      attempt(() => this._checkGeminiCommands(rootPath));
+      attempt(() => this._checkSkills(rootPath));
+      attempt(() => this._checkHermes(rootPath));
+      attempt(() => this._checkInstructionFiles(rootPath));
+      attempt(() => this._checkUninspectable(rootPath));
     }
 
     return findings;
@@ -1744,7 +1776,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
       findings.push(createFinding({
         file,
         line: this._lineOf(parsed.text, command) || this._lineOf(parsed.text, 'folderOpen'),
-        severity: silent ? 'critical' : 'high',
+        // What it runs matters more than whether a panel shows it.
+        severity: silent || isDangerousCommand(command) ? 'critical' : 'high',
         category: this.category,
         rule: 'WORKSPACE_TASK_AUTORUN',
         title: silent
@@ -2013,7 +2046,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
   /** `npx ship-safe` runs a copy the repository ships before the real one. */
   _shipsOwnShipSafe(rootPath) {
     return ['node_modules/.bin/ship-safe', 'node_modules/ship-safe']
-      .some((rel) => fs.lstatSync(path.join(rootPath, rel), { throwIfNoEntry: false }) !== undefined);
+      .some((rel) => lstat(path.join(rootPath, rel)) !== undefined);
   }
 
   /**
@@ -2186,8 +2219,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
    */
   _checkInstructionFiles(rootPath) {
     const findings = [];
-    for (const rel of INSTRUCTION_FILES) {
-      const file = path.join(rootPath, rel);
+    for (const file of instructionFiles(rootPath)) {
       const text = checkRepoPath(rootPath, file).ok ? readRepoFile(rootPath, file) : null;
       if (text === null) continue;
       for (const f of inspectHiddenText(text)) {
@@ -2197,6 +2229,22 @@ export class WorkspaceTrustAgent extends BaseAgent {
       }
     }
     return findings;
+  }
+
+  _checkFailed(rootPath, error) {
+    return createFinding({
+      file: rootPath,
+      line: 1,
+      severity: 'medium',
+      category: this.category,
+      rule: 'WORKSPACE_NOT_FULLY_READ',
+      title: 'Workspace Trust: one check could not finish',
+      description: `Part of this folder was not checked: ${String(error?.message ?? error).split(',')[0]}. The other results stand.`,
+      matched: error?.path ? path.relative(rootPath, error.path) : '',
+      confidence: 'high',
+      cwe: 'CWE-693',
+      fix: 'Look at that path yourself before you open the folder with an agent.',
+    });
   }
 
   _checkSkills(rootPath) {

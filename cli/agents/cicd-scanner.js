@@ -10,6 +10,7 @@
  */
 
 import { readRepoFile } from '../utils/fs-boundary.js';
+import { forkCheckout } from '../utils/fork-checkout.js';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { loadTrustedBaseUrls, matchTrustedBaseUrl } from '../utils/base-url-trust.js';
@@ -40,7 +41,7 @@ const PATTERNS = [
     skipComments: true,
     // The trigger alone is safe and common: it runs the base branch's workflow.
     // It becomes an attack when the job also checks out the pull request.
-    isCodeMatch: ({ source }) => /ref\s*:[^\n]*(?:github\.event\.pull_request\.head|github\.head_ref|refs\/pull\/)|gh\s+pr\s+checkout|git\s+fetch[^\n]*pull\//.test(source),
+    isCodeMatch: ({ source }) => forkCheckout(source) !== null,
     severity: 'critical',
     cwe: 'CWE-94',
     owasp: 'CICD-SEC-4',
@@ -132,12 +133,14 @@ const PATTERNS = [
   {
     rule: 'CICD_NO_LOCKFILE_INSTALL',
     title: 'CI/CD: Install Without Lockfile',
-    regex: /npm\s+install(?!\s+--(?:frozen|ci))|yarn\s+(?!--frozen-lockfile)/g,
-    severity: 'high',
+    // Only a bare install of the project. Adding one named tool has no lockfile.
+    regex: /(?<![\w-])npm\s+(?:install|i)(?=\s*(?:$|&&|;|\|))|(?<![\w-])yarn(?:\s+install)?(?=\s*(?:$|&&|;|\|))/g,
+    skipComments: true,
+    severity: 'medium',
     cwe: 'CWE-829',
     owasp: 'CICD-SEC-3',
     confidence: 'medium',
-    description: 'CI runs npm install without --frozen-lockfile. Builds are non-deterministic.',
+    description: 'npm install and yarn can change the lockfile, so CI may build versions nobody reviewed.',
     fix: 'Use npm ci (not npm install) or yarn --frozen-lockfile in CI',
   },
 
@@ -438,12 +441,6 @@ function extractChainSignals(rawContent, self) {
 // =============================================================================
 
 const PR_TARGET_EVENT_RE = /\bpull_request_target\b/;
-const UNSAFE_PR_CHECKOUT_RE =
-  /uses\s*:\s*actions\/checkout@[^\n]+[\s\S]{0,360}(?:\bref\s*:\s*\$\{\{\s*github\.event\.pull_request\.head\.(?:sha|ref)\s*\}\}|\brepository\s*:\s*\$\{\{\s*github\.event\.pull_request\.head\.repo\.full_name\s*\}\})/i;
-const UNSAFE_PR_GIT_RE =
-  /\bgit\s+(?:checkout|switch|fetch|clone)\b[^\n]*(?:github\.event\.pull_request\.head|github\.head_ref|GITHUB_HEAD_REF)/i;
-const TRUSTS_UNSAFE_CHECKOUT_ACTION_RE =
-  /\ballow-unsafe-pr-checkout\s*:\s*true\b/i;
 
 const CODE_EXEC_AFTER_CHECKOUT_RE =
   /(?:^|\n)\s*-?\s*run\s*:\s*(?:[>|]\s*)?[\s\S]{0,700}\b(?:npm|pnpm|yarn|bun)\s+(?:ci|install|test|run|exec)|(?:^|\n)\s*-?\s*run\s*:\s*(?:[>|]\s*)?[\s\S]{0,700}\b(?:pip\s+install|pytest|python\s+setup\.py|make\b|bash\b|sh\b|chmod\s+\+x)/i;
@@ -1361,17 +1358,10 @@ export class CICDScanner extends BaseAgent {
 
     const findings = [];
     const hasPrTarget = PR_TARGET_EVENT_RE.test(content);
-    const unsafeCheckout =
-      UNSAFE_PR_CHECKOUT_RE.test(content) ||
-      UNSAFE_PR_GIT_RE.test(content) ||
-      TRUSTS_UNSAFE_CHECKOUT_ACTION_RE.test(content);
+    const checkout = hasPrTarget ? forkCheckout(content) : null;
 
-    if (hasPrTarget && unsafeCheckout) {
-      const hit = firstMatchLine(content, [
-        UNSAFE_PR_CHECKOUT_RE,
-        UNSAFE_PR_GIT_RE,
-        TRUSTS_UNSAFE_CHECKOUT_ACTION_RE,
-      ]);
+    if (checkout) {
+      const hit = { line: content.slice(0, checkout.index).split('\n').length, matched: checkout.text };
 
       findings.push(createFinding({
         file,

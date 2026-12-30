@@ -26,15 +26,26 @@ existed are gone.
   have.
 - An agent hook in `audit` and `ci` is rated by what it does, as in `trust`. One
   that runs as the session starts is still critical.
-- Secrets in tests are medium at most, and in documentation high at most.
+- Secrets in tests are medium at most, and in documentation high at most. Every
+  command now gives the same key the same severity.
+- **`.txt` files count.** They were treated as documentation, so a key in
+  `credentials.txt` or a problem in `requirements.txt` never failed `ci`.
+- An ignore comment no longer hides a critical that was lowered to high.
+- `rk_live_` Stripe keys are critical. `NODE_TLS_REJECT_UNAUTHORIZED=0` still is.
 
 ### Added
 - **[Real-app benchmark](benchmarks/real-apps/):** 22 pinned apps with a label and
   a reason for every critical, and the results on apps the rules had not met.
 - **PHP:** request values are followed inside a file to SQL, shell commands,
   includes, `eval` and the page.
-- Values are followed when they are trimmed or decoded on the way, and through
-  SQL strings with quotes inside.
+- Values are followed when they are trimmed or decoded on the way, through SQL
+  strings with quotes inside, and from FastAPI and Flask routes, Next.js handlers
+  and sockets.
+- **Skill checks for scripts that download code and run it,** or that read stored
+  credentials and send data out, and for instructions to do the same. `trust` and
+  `scan-skill` now read the same list.
+- `trust` looks for hidden text in nested instruction files and in rules, commands
+  and agents folders (`.cursor/rules`, `.claude/commands` and others).
 - `npm run benchmark:hermes-source` runs the Hermes checks on Hermes Agent v1.1.2
   itself, in CI.
 
@@ -47,6 +58,11 @@ existed are gone.
 - The Hermes checks read every `SKILL.md`, plugin manifest and platform adapter in
   the Hermes repository. Before, they read none of the skills.
 - CVE-2026-71963 is listed as fixed in Hermes 0.21.1.
+- A quoted `'/*'` was read as the start of a comment, which hid the rest of the
+  file from some rules.
+- `trust` stopped with an error when `.codex` or a similar path was a file.
+- Several patterns took minutes on a hostile file. They now take under two seconds.
+- `ci` no longer waits up to 30 seconds after it has finished.
 - `pull_request_target` is reported only when the workflow checks out the pull
   request. An ID or a coordinate is not a card number. `|| node` is not a pipe.
 - One weakness on one line is reported once.

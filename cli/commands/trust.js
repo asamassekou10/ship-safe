@@ -207,7 +207,8 @@ function renderHuman(rootPath, findings, table, reachability) {
       `${chalk.gray('  Checked: .git/config, .git/hooks, .vscode/tasks.json, .devcontainer, .envrc,')}\n` +
         `${chalk.gray('  .codex/config.toml, repository-scoped agent hooks and settings,')}\n` +
         `${chalk.gray('  MCP server config, agent skills with their scripts, and Hermes')}\n` +
-        `${chalk.gray('  Agent project files.')}\n\n`
+        `${chalk.gray('  Agent project files. In instruction files such as AGENTS.md, only')}\n` +
+        `${chalk.gray('  hidden text: read what they say yourself.')}\n\n`
     );
     // Saying what was not checked is the difference between a useful pre-flight
     // and false assurance. This command reads configuration; it has not looked
@@ -241,7 +242,7 @@ function renderHuman(rootPath, findings, table, reachability) {
 
   out.write(`${chalk.bold(critical > 0 ? chalk.red(summary) : summary)}\n`);
   out.write(
-    `${chalk.gray(findings.some((f) => isBlocking(f) && (f.severity === 'critical' || !REVIEW_RULES.has(f.rule)))
+    `${chalk.gray(findings.some((f) => f.severity === 'critical' || (f.severity === 'high' && !REVIEW_RULES.has(f.rule)))
       ? 'Do not open this folder with a coding agent or editor until these are resolved.'
       : findings.some(isBlocking)
       ? 'Read what these run before you open this folder with a coding agent or editor.'

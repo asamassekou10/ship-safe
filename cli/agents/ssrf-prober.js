@@ -18,7 +18,7 @@ const PATTERNS = [
     rule: 'SSRF_USER_URL_FETCH',
     langs: ['js'],   // fetch() is a JS/TS API; the req./ctx. shapes are Express and Koa.
     title: 'SSRF: User Input in fetch()',
-    regex: /(?<![\w.])fetch\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|userUrl|untrustedUrl|suppliedUrl|targetUrl|destinationUrl)\b)/gi,
+    regex: /(?<![\w.])fetch\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|(?:user|untrusted|supplied|target|destination)_?url)\b)/gi,
     // `fetch(request.url)` passes on a request to the same address, as a
     // service worker does. It does not let the caller choose one.
     isCodeMatch: ({ line, match }) => !/^[^(]*\(\s*(?:req|request)\.url\s*[,)]/.test(line.slice(match.index)),
@@ -32,7 +32,7 @@ const PATTERNS = [
     rule: 'SSRF_USER_URL_AXIOS',
     langs: ['js'],   // axios, got, superagent, node-fetch and undici are all npm clients.
     title: 'SSRF: User Input in axios/got/http',
-    regex: /(?<![\w.])(?:axios|got|http|https|request|superagent|node-fetch|undici)(?:\.(?:get|post|put|delete|request))?\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|userUrl|untrustedUrl|suppliedUrl|targetUrl|destinationUrl)\b)/g,   // case matters: `Request(` is a class
+    regex: /(?<![\w.])(?:axios|got|http|https|request|superagent|node-fetch|undici)(?:\.(?:get|post|put|delete|request))?\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|(?:user|untrusted|supplied|target|destination)_?[Uu](?:rl|RL))\b)/g,   // case matters: `Request(` is a class
     severity: 'critical',
     cwe: 'CWE-918',
     owasp: 'A10:2021',
@@ -43,7 +43,7 @@ const PATTERNS = [
     rule: 'SSRF_URL_TEMPLATE',
     langs: ['js'],   // backtick template literals only exist in JS/TS.
     title: 'SSRF: Template Literal in URL',
-    regex: /(?<![\w.])(?:fetch|axios|got|http\.get|https\.get)\s*\(\s*`[^`]*\$\{(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|userUrl|untrustedUrl|suppliedUrl|targetUrl|destinationUrl)\b)/gi,
+    regex: /(?<![\w.])(?:fetch|axios|got|http\.get|https\.get)\s*\(\s*`[^`]*\$\{(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|(?:user|untrusted|supplied|target|destination)_?url)\b)/gi,
     severity: 'critical',
     cwe: 'CWE-918',
     owasp: 'A10:2021',

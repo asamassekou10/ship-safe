@@ -68,7 +68,7 @@ const SUSPICIOUS_NAME_PATTERNS = [
   /^[a-z]+-[a-z]+-[a-z]+-[a-z]+$/, // overly-generic multi-word names
 ];
 
-const INSTALL_FETCH_RE = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n]*(?:https?:|\$|\d{1,3}\.\d)|base64\s+(?:-d|-D|--decode)|\b(?:nc|ncat)\s+\S+\s+\d|powershell\S*\s+-(?:e|enc|c|w)|\/dev\/tcp|\beval\s*["'(]?\s*(?:\$\(|`|atob|Buffer)/i;
+const INSTALL_FETCH_RE = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n]*(?:https?:|\$|\d{1,3}\.\d|\||\s[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:[/:\s]|$))|base64\s+(?:-d|-D|--decode)|\b(?:nc|ncat)\s+\S+\s+\d|powershell\S*\s+-(?:e|enc|c|w)|\/dev\/tcp|\beval\s*["'(]?\s*(?:\$\(|`|atob|Buffer)/i;
 
 export class SupplyChainAudit extends BaseAgent {
   constructor() {

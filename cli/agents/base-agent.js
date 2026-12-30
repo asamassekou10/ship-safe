@@ -26,7 +26,9 @@ import {
 import { isDocumentationFile, markdownCodeLines } from '../utils/content-scope.js';
 import { emptyEvidence } from '../utils/evidence.js';
 
-const DOC_EXTENSIONS = new Set(['.md', '.mdx', '.txt', '.rst', '.adoc', '.rdoc']);
+const DOC_EXTENSIONS = new Set(['.md', '.mdx', '.rst', '.adoc', '.rdoc']);
+/** Text files that are prose. `requirements.txt` and `credentials.txt` are not. */
+const DOC_TEXT_RE = /(?:^|\/)(?:readme|licen[cs]e|copying|notice|authors|contributors|changelog|changes|history|news|third[-_]?party[-_\w]*|llms(?:-full)?)[-_.\w]*\.txt$/;
 
 /**
  * Classify where code lives without changing the existing project/environment
@@ -36,7 +38,7 @@ export function inferCodeScope(file = '') {
   const normalized = String(file).replace(/\\/g, '/').toLowerCase();
   const ext = path.extname(normalized);
 
-  if (DOC_EXTENSIONS.has(ext) || /(?:^|\/)docs?(?:\/|$)/.test(normalized)) return 'docs';
+  if (DOC_EXTENSIONS.has(ext) || DOC_TEXT_RE.test(normalized) || /(?:^|\/)docs?(?:\/|$)/.test(normalized)) return 'docs';
   if (/(?:^|\/)(?:fixtures?|testdata|malicious-fixtures?|examples?|samples?|demos?|mocks?)(?:\/|$)/.test(normalized)) return 'fixture';
   if (/(?:^|\/)benchmarks?(?:\/|$)/.test(normalized)) return 'benchmark';
   if (/(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[^./]+$/.test(normalized)) return 'test';
@@ -49,7 +51,7 @@ export function inferCodeScope(file = '') {
  * file is deployed. Markdown is "docs" for a code rule. For these it is the
  * attack surface, so they are never dropped from the score or the CI gate.
  */
-export const AGENT_READ_RULES = new Set(['AGENT_CFG_UNICODE_TAGS', 'HERMES_SKILL_UNICODE_TAGS']);
+export const AGENT_READ_RULES = new Set(['AGENT_CFG_UNICODE_TAGS', 'AGENT_CFG_HIDDEN_INSTRUCTION', 'HERMES_SKILL_UNICODE_TAGS']);
 
 function codeScopeFor(rule, file) {
   const scope = inferCodeScope(file);
@@ -666,6 +668,7 @@ export class BaseAgent {
             owasp: p.owasp || null,
             fix: p.fix || null,
           });
+          if (match.needsTrace) finding.needsTrace = true;
           // One line of code, and nothing about who can reach it. See
           // utils/critical-evidence.js for what that is allowed to claim.
           if (scope === 'code') finding.linePattern = true;

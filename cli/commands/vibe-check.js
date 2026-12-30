@@ -32,6 +32,7 @@ import {
 } from '../utils/patterns.js';
 import { isHighEntropyMatch, getConfidence } from '../utils/entropy.js';
 import fg from '../utils/glob.js';
+import { secretSeverity } from '../utils/content-scope.js';
 
 // =============================================================================
 // VIBES DATA
@@ -139,7 +140,7 @@ export async function vibeCheckCommand(targetPath = '.', options = {}) {
             if (pattern.requiresEntropyCheck && !isHighEntropyMatch(match[0])) continue;
             secretFindings.push({
               file, line: lineNum + 1, column: match.index + 1,
-              matched: match[0], severity: pattern.severity,
+              matched: match[0], severity: secretSeverity(file, pattern.severity, absolutePath),
               category: pattern.category || 'secrets',
               rule: pattern.name, title: pattern.name.replace(/_/g, ' '),
               description: pattern.description,

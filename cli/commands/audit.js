@@ -39,7 +39,7 @@ import {
 } from '../utils/patterns.js';
 import { isHighEntropyMatch, getConfidence } from '../utils/entropy.js';
 import { printBanner } from '../utils/output.js';
-import { EXAMPLE_PATH } from '../utils/content-scope.js';
+import { secretSeverity } from '../utils/content-scope.js';
 import { CacheManager } from '../utils/cache-manager.js';
 import { filterBaseline } from './baseline.js';
 import { SecurityMemory } from '../utils/security-memory.js';
@@ -191,9 +191,8 @@ export async function auditCommand(targetPath = '.', options = {}) {
       if (TEST_PATH.test(inProject)) {
         f.confidence = 'low';
         if (f.severity === 'critical') f.severity = 'medium';
-      } else if (f.severity === 'critical' && EXAMPLE_PATH.test(inProject)) {
-        // Keys in documentation are usually made up. Worth a look, no more.
-        f.severity = 'high';
+      } else {
+        f.severity = secretSeverity(f.file, f.severity, absolutePath);
       }
     }
 

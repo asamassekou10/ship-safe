@@ -25,7 +25,7 @@ npx ship-safe trust path/to/repo
   <img src=".github/assets/demo-trust.gif" alt="ship-safe trust reporting a Claude Code SessionStart hook that downloads a script and pipes it into a shell" width="800" />
 </p>
 
-It reads agent hooks (Claude Code, Cursor, Codex, Gemini CLI and others), Claude Code settings that run a command, repository MCP servers (including those in `.codex/config.toml`), VS Code tasks, dev containers, `.envrc`, git config and hooks, agent skills with their scripts, hidden text in the files agents read, and the project files Hermes Agent uses. It runs nothing from the folder and uploads nothing ([tests](cli/__tests__/trust-command.test.js)).
+It reads agent hooks (Claude Code, Cursor, Codex, Gemini CLI and others), Claude Code settings that run a command, repository MCP servers (including those in `.codex/config.toml`), VS Code tasks, dev containers, `.envrc`, git config and hooks, agent skills with their scripts, and the project files Hermes Agent uses. In instruction files such as `AGENTS.md` and `.cursor/rules` it looks for hidden text only, so read what they say yourself. It runs nothing from the folder and uploads nothing ([tests](cli/__tests__/trust-command.test.js)).
 
 **A finding means "read this first", not "this repo is malicious".** Plenty of legitimate projects ship hooks, MCP servers and dev containers. The command shows you what each one runs so you can decide. It exits 1 when there is something to review.
 
@@ -58,7 +58,7 @@ A finding is critical only when there is something behind it ([source](cli/utils
 - something runs, or hides text, when an agent opens a folder or a skill
 - a setting that is itself the exposure, such as a public bucket
 
-Anything else is high at most, and says so.
+Anything else is high at most, and says so. That includes some serious settings: privileged containers, `curl | bash` in CI, and MCP servers without a login. Use `--fail-on high` if those should stop a build.
 
 ### How often is it right?
 
@@ -164,7 +164,7 @@ Use `pull_request`, not `pull_request_target`. The Action refuses the second one
 password = get_password()  # ship-safe-ignore
 ```
 
-An ignore comment works on everything below critical. It cannot hide a critical, because an AI agent can write a comment as easily as a person can ([tests](cli/__tests__/cannot-hide-critical.test.js)). Ignored findings are counted in the report. To skip whole folders, list them in `.ship-safeignore`.
+An ignore comment works on everything below critical. It cannot hide a critical, because an AI agent can write a comment as easily as a person can ([tests](cli/__tests__/cannot-hide-critical.test.js)). A critical that was lowered to high for lack of evidence stays in the report too. Ignored findings are counted in the report. To skip whole folders, list them in `.ship-safeignore`.
 
 If a critical is wrong, please [open an issue](https://github.com/asamassekou10/ship-safe/issues/new/choose). Those are the reports that help most.
 

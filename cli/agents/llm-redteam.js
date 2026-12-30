@@ -39,7 +39,7 @@ const PATTERNS = [
   {
     rule: 'LLM_SECRET_IN_PROMPT',
     title: 'Sensitive Data in LLM Prompt',
-    regex: /\b(?:system|prompt|content)\w*\s*[:=][^\n]*(?:\{|\+)\s*(?:process\.env\.|os\.environ\W{1,3}|os\.getenv\W{1,3}|config\.|settings\.)?\w*(?:API_KEY|api_key|SECRET|PASSWORD|ACCESS_TOKEN|PRIVATE_KEY|DATABASE_URL)\b/g,
+    regex: /\b(?:system|prompt|content)\w*\s*[:=][^\n]*(?:\{|\+)\s*(?:process\.env\.|os\.environ\W{1,3}|os\.getenv\W{1,3}|config\.|settings\.)?\w*(?:API_KEY|api_key|SECRET(?:_KEY)?|PASSWORD|(?:ACCESS|AUTH|API|BEARER)_TOKEN|PRIVATE_KEY|DATABASE_URL)\b/g,
     // The value has to be put into the text. Naming one (a translation key,
     // a warning not to share it) is not a leak.
     severity: 'critical',
@@ -74,7 +74,7 @@ const PATTERNS = [
   {
     rule: 'LLM_OUTPUT_TO_SQL',
     title: 'LLM Output in SQL Query',
-    regex: /\b(?:query|execute|raw)\s*\(\s*(?:completion|response|result|output|generated\w*|llm\w*|gpt\w*|claude\w*|ai(?:[A-Z_]\w*)?)\b/g,
+    regex: /\b(?:query|execute|raw)\s*\(\s*(?:completion\w*|(?:response|result|output)(?:_?[Tt]ext|_?[Cc]ode|_?[Ss][Qq][Ll])?|generated\w*|llm\w*|gpt\w*|claude\w*|ai(?:[A-Z_]\w*)?)\b/g,
     severity: 'critical',
     cwe: 'CWE-89',
     owasp: 'LLM05',
@@ -95,7 +95,7 @@ const PATTERNS = [
   {
     rule: 'LLM_OUTPUT_TO_SHELL',
     title: 'LLM Output in Shell Command',
-    regex: /(?:(?<![\w.$])(?:exec|spawn|system|popen)(?:Sync)?|\b(?:child_process|cp)\.(?:exec|spawn)(?:Sync)?|\bos\.(?:system|popen)|\bsubprocess\.\w+)\s*\(\s*(?:completion|response|result|output|generated\w*|llm\w*|gpt\w*|claude\w*|ai(?:[A-Z_]\w*)?)\b/g,
+    regex: /(?:(?<![\w.$])(?:exec|spawn|system|popen)(?:Sync)?|\b(?:child_process|childProcess|cp)\.(?:exec|spawn)(?:Sync)?|\brequire\(\s*['"](?:node:)?child_process['"]\s*\)\.(?:exec|spawn)(?:Sync)?|\bos\.(?:system|popen)|\bsubprocess\.\w+)\s*\(\s*(?:completion\w*|(?:response|result|output)(?:_?[Tt]ext|_?[Cc]ode|_?[Ss][Qq][Ll])?|generated\w*|llm\w*|gpt\w*|claude\w*|ai(?:[A-Z_]\w*)?)\b/g,
     // `pattern.exec(output)` is a regular expression, not a shell.
     severity: 'critical',
     cwe: 'CWE-78',

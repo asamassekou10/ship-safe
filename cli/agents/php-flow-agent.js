@@ -15,13 +15,15 @@ import { BaseAgent, createFinding } from './base-agent.js';
 
 const REQUEST = /\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b|\$_SERVER\s*\[\s*['"](?:HTTP_\w+|QUERY_STRING|REQUEST_URI|PHP_SELF|PATH_INFO)['"]/;
 const ASSIGN = /^\s*(\$\w+)(?:\[[^\]]*\])?\s*(\.?)=(?!=)\s*(.*)$/;
-const NUMERIC = /\(\s*(?:int|float|bool)\s*\)|\b(?:intval|floatval|is_numeric|ctype_digit|md5|sha1|hash|password_hash|count|strlen|isset|empty|in_array)\s*\(/;
+/** Calls that return a number, a hash or yes/no, whatever they are given. */
+const HARMLESS_CALL = /\b(?:intval|floatval|boolval|is_\w+|ctype_\w+|md5|sha1|hash|password_hash|count|strlen|isset|empty|in_array|array_key_exists)\s*\(/i;
+const HARMLESS_FILTER = /\b(?:filter_var|filter_input)\s*\([^()]*FILTER_VALIDATE_(?:INT|FLOAT|BOOL(?:EAN)?)\b|\barray_map\s*\(\s*["'](?:intval|floatval)["']/i;
 
 const SINKS = [
   {
     rule: 'PHP_SQL_INJECTION', title: 'SQL Injection: Request Value in Query', severity: 'critical', cwe: 'CWE-89', owasp: 'A03:2021',
     // The string itself is the evidence, whichever driver runs it.
-    re: /["']\s*(?:SELECT\b.*\bFROM\b|INSERT\s+INTO\b|UPDATE\b.*\bSET\b|DELETE\s+FROM\b)/i,
+    re: /["']\s*(?:SELECT\b.{0,2000}?\bFROM\b|INSERT\s+INTO\b|UPDATE\b.{0,500}?\bSET\b|DELETE\s+FROM\b)/i,
     safe: /\b(?:mysqli_real_escape_string|real_escape_string|pg_escape_\w+|->quote)\s*\(/,
     what: 'is written into an SQL query', fix: 'Use a prepared statement and bind the value.',
   },
@@ -77,48 +79,53 @@ export class PhpFlowAgent extends BaseAgent {
       const line = raw.replace(/(?:^|\s)(?:\/\/|#).*$/, '');
       if (/^\s*(?:\*|\/\*)/.test(line)) return;
       if (/^\s*(?:(?:public|private|protected|static)\s+)*function\b/.test(line)) tainted.clear();
-
-      // `if (is_numeric($id))` and an allow list settle what the value can be.
-      const guard = /\bif\s*\(.*\b(?:is_numeric|is_int|ctype_\w+|in_array|filter_var|array_key_exists)\s*\(/.test(line);
-      if (guard) for (const name of [...tainted.keys()]) if (names(line, name)) tainted.delete(name);
-
-      const origin = this._origin(line, i + 1, tainted);
-      if (origin) {
-        for (const sink of SINKS) {
-          if (!sink.re.test(line) || sink.safe.test(line) || origin.cleaned.has(sink.rule)) continue;
-          // The request value has to come after the call, not decide whether it runs.
-          const rest = line.slice(line.search(sink.re));
-          // For SQL that means inside the string, or joined to it. A value in
-          // the argument list after it is bound, which is the safe way.
-          const after = sink.rule === 'PHP_SQL_INJECTION' ? (SQL_STRING.exec(rest)?.[0] ?? rest) : rest;
-          if (!REQUEST.test(after) && ![...tainted.keys()].some((name) => names(after, name))) continue;
-          const finding = createFinding({
-            file, line: i + 1, severity: sink.severity, category: this.category, rule: sink.rule, title: sink.title,
-            description: `A request value read on line ${origin.line} ${sink.what} on line ${i + 1}, with no escaping in between.`,
-            matched: line.trim().slice(0, 160), confidence: 'high', cwe: sink.cwe, owasp: sink.owasp, fix: sink.fix,
-          });
-          finding.codeContext = lines.slice(Math.max(0, i - 3), i + 4).map((text, k) => {
-            const n = Math.max(0, i - 3) + k + 1;
-            return { line: n, text, highlight: n === i + 1 };
-          });
-          if (!this.isSuppressed(raw, sink.severity)) findings.push(finding);
-        }
-      }
-
-      const assigned = ASSIGN.exec(line);
-      if (!assigned) return;
-      const [, name, append, value] = assigned;
-      if (name.startsWith('$_')) return;   // writing to $_SERVER is the script's own doing
-      const from = this._origin(value, i + 1, tainted);
-      if (from && !NUMERIC.test(value)) {
-        const cleaned = new Set(from.cleaned);
-        for (const sink of SINKS) if (sink.safe.test(value)) cleaned.add(sink.rule);
-        tainted.set(name, { line: from.line, cleaned });
-      } else if (!append) {
-        tainted.delete(name);
-      }
+      // Two statements on one line are two steps, not one.
+      for (const statement of statements(line)) this._step(statement, { file, raw, i, lines, tainted, findings });
     });
     return findings;
+  }
+
+  _step(statement, { file, raw, i, lines, tainted, findings }) {
+    // `if (is_numeric($id))` and an allow list settle what the value can be.
+    const guard = /\bif\s*\(.*\b(?:is_numeric|is_int|ctype_\w+|in_array|filter_var|array_key_exists)\s*\(/.test(statement);
+    if (guard) for (const name of [...tainted.keys()]) if (names(statement, name)) tainted.delete(name);
+
+    const line = carried(statement);
+    const origin = this._origin(line, i + 1, tainted);
+    if (origin) {
+      for (const sink of SINKS) {
+        if (!sink.re.test(line) || sink.safe.test(line) || origin.cleaned.has(sink.rule)) continue;
+        // The request value has to come after the call, not decide whether it runs.
+        const rest = line.slice(line.search(sink.re));
+        // For SQL that means inside the string, or joined to it. A value in
+        // the argument list after it is bound, which is the safe way.
+        const after = sink.rule === 'PHP_SQL_INJECTION' ? (SQL_STRING.exec(rest)?.[0] ?? rest) : rest;
+        if (!REQUEST.test(after) && ![...tainted.keys()].some((name) => names(after, name))) continue;
+        const finding = createFinding({
+          file, line: i + 1, severity: sink.severity, category: this.category, rule: sink.rule, title: sink.title,
+          description: `A request value read on line ${origin.line} ${sink.what} on line ${i + 1}, with no escaping in between.`,
+          matched: statement.trim().slice(0, 160), confidence: 'high', cwe: sink.cwe, owasp: sink.owasp, fix: sink.fix,
+        });
+        finding.codeContext = lines.slice(Math.max(0, i - 3), i + 4).map((text, k) => {
+          const n = Math.max(0, i - 3) + k + 1;
+          return { line: n, text, highlight: n === i + 1 };
+        });
+        if (!this.isSuppressed(raw, sink.severity)) findings.push(finding);
+      }
+    }
+
+    const assigned = ASSIGN.exec(line);
+    if (!assigned) return;
+    const [, name, append, value] = assigned;
+    if (name.startsWith('$_')) return;   // writing to $_SERVER is the script's own doing
+    const from = this._origin(value, i + 1, tainted);
+    if (from) {
+      const cleaned = new Set(from.cleaned);
+      for (const sink of SINKS) if (sink.safe.test(value)) cleaned.add(sink.rule);
+      tainted.set(name, { line: from.line, cleaned });
+    } else if (!append) {
+      tainted.delete(name);
+    }
   }
 
   /** Where the request value in `text` was read, or null when there is none. */
@@ -127,4 +134,48 @@ export class PhpFlowAgent extends BaseAgent {
     for (const [name, origin] of tainted) if (names(text, name)) return origin;
     return null;
   }
+}
+
+/** Split a line at `;`, `{` and `}` outside quoted text. */
+function statements(line) {
+  const parts = [];
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) { if (c === '\\') i++; else if (c === quote) quote = null; continue; }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === ';' || c === '{' || c === '}') { parts.push(line.slice(start, i)); start = i + 1; }
+  }
+  parts.push(line.slice(start));
+  return parts.filter((p) => p.trim());
+}
+
+/**
+ * A statement with the parts removed that cannot carry the caller's text: a
+ * cast, a call that returns a number, a comparison, the condition of a ternary
+ * and the key of an array lookup.
+ *
+ * `min()` and `max()` stay: PHP compares a number with text as text, and hands
+ * the text back.
+ */
+function carried(statement) {
+  let text = statement;
+  for (const re of [HARMLESS_FILTER, HARMLESS_CALL]) {
+    for (let hit = re.exec(text), n = 0; hit && n < 50; hit = re.exec(text), n++) {
+      let depth = 0;
+      let end = text.indexOf('(', hit.index);
+      for (; end < text.length; end++) {
+        if (text[end] === '(') depth++;
+        else if (text[end] === ')' && --depth === 0) break;
+      }
+      text = `${text.slice(0, hit.index)}0${text.slice(end + 1)}`;
+    }
+  }
+  const variable = String.raw`\$\w+(?:\[[^\]\[]*\])*`;
+  return text
+    .replace(new RegExp(String.raw`\(\s*(?:int|integer|float|double|bool|boolean)\s*\)\s*${variable}`, 'gi'), '0')
+    .replace(new RegExp(String.raw`${variable}\s*[!=]==?\s*(?:'[^']*'|"[^"]*"|[\w$]+)`, 'g'), '0')
+    .replace(new RegExp(String.raw`${variable}\s*\?(?![?>:-])`, 'g'), '0 ?')
+    .replace(/(\$(?!_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b)\w+)\[\s*\$\w+(?:\[[^\]]*\])?\s*\]/g, '$1[0]');
 }

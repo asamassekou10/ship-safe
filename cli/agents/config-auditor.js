@@ -15,6 +15,18 @@ import { BaseAgent, createFinding } from './base-agent.js';
 // DOCKERFILE PATTERNS
 // =============================================================================
 
+/**
+ * Whether a Dockerfile value is no secret: empty, a variable filled in later,
+ * or a word that says so. Anything that only starts like one is reported.
+ */
+function isPlaceholderEnv(name, value) {
+  return value.length < 5
+    || /^\$(?:[A-Z_][A-Z0-9_]*|\{[^}]*\})$/.test(value)
+    || /^(?:true|false|none|null|undefined|change[-_]?me|(?:dummy|fake|placeholder|example|build|test|not[-_]?used)(?:[-_][a-z_-]*)?|your[-_][\w-]*|x{3,}|<[^>]*>|deadbeef|cafebabe|\w+_key_here|\w+_secret_here)$/i.test(value)
+    || /PUBLIC|MAX_|LIMIT|COUNT/i.test(name)
+    || (/_KEY$/i.test(name) && /^\.{0,2}\//.test(value));   // a path to a key file
+}
+
 const DOCKERFILE_PATTERNS = [
   // DOCKER_RUN_AS_ROOT removed — the per-line negative lookahead was broken
   // (USER is on a separate line from CMD). The whole-file DOCKER_NO_USER check
@@ -40,8 +52,8 @@ const DOCKERFILE_PATTERNS = [
   {
     rule: 'DOCKER_SECRET_ENV',
     title: 'Docker: Secret in ENV/ARG',
-    regex: /^\s*(?:ENV|ARG)\s+(?:.*\s)?\w*(?:PASSWORD|SECRET|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|TOKEN|CREDENTIAL)S?\s*=\s*["']?(?![\s"'$]|(?:true|false|none|null|changeme|dummy|placeholder|example|build|your)\b)[^\s"'$]{6,}/gi,
-    // An empty default or a ${VARIABLE} puts no secret in the image.
+    regex: /^\s*(?:ENV|ARG)\s+(?:.*\s)?(\w*(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|_KEY|APIKEY)S?)\s*=\s*("[^"\n]*"|'[^'\n]*'|\S+)/gi,
+    isCodeMatch: ({ match }) => !isPlaceholderEnv(match[1], match[2].replace(/^["']|["']$/g, '')),
     severity: 'critical',
     cwe: 'CWE-798',
     description: 'Secrets in ENV/ARG are baked into image layers. Use Docker secrets or runtime env.',

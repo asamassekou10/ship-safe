@@ -245,6 +245,9 @@ export class MemoryPoisoningAgent extends BaseAgent {
 
     // Check injection patterns
     for (const pattern of INJECTION_PATTERNS) {
+      // A manual that says "run the shell script" is a manual. In a file an
+      // agent loads by itself, the same words are an instruction to it.
+      if (pattern.rule === 'MEMORY_POISON_TOOL_ABUSE' && !isDirectMemory && !/AGENTS\.md$/i.test(filePath)) continue;
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (this.isSuppressed(line, pattern.severity)) continue;

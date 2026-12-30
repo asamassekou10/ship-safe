@@ -24,6 +24,7 @@ import { findingFingerprint } from '../utils/finding-fingerprint.js';
 import { compareFindingSets, snapshotFinding } from '../utils/finding-delta.js';
 import fg from '../utils/glob.js';
 import { writeFileNoFollow } from '../utils/fs-boundary.js';
+import { secretSeverity } from '../utils/content-scope.js';
 
 const BASELINE_FILE = '.ship-safe/baseline.json';
 
@@ -66,7 +67,7 @@ async function quickScan(rootPath) {
           let m;
           while ((m = p.pattern.exec(lines[i])) !== null) {
             if (p.requiresEntropyCheck && !isHighEntropyMatch(m[0])) continue;
-            findings.push({ file, line: i + 1, rule: p.name, matched: m[0], severity: p.severity });
+            findings.push({ file, line: i + 1, rule: p.name, matched: m[0], severity: secretSeverity(file, p.severity, rootPath) });
           }
         }
       }

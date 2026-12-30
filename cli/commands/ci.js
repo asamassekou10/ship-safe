@@ -57,6 +57,7 @@ import { resetBoundaryState, skippedCoverage, summarizeSkipped, writeFileNoFollo
 import { redactLocalPaths } from '../utils/path-redaction.js';
 import { childToolEnv } from '../utils/safe-git.js';
 import { redactMatched } from '../utils/finding-redaction.js';
+import { secretSeverity } from '../utils/content-scope.js';
 
 const PACKAGE_VERSION = JSON.parse(
   fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
@@ -109,7 +110,7 @@ export async function ciCommand(targetPath = '.', options = {}) {
             if (pattern.requiresEntropyCheck && !isHighEntropyMatch(match[0])) continue;
             secretFindings.push({
               file, line: lineNum + 1, column: match.index + 1,
-              matched: match[0], severity: pattern.severity,
+              matched: match[0], severity: secretSeverity(file, pattern.severity, absolutePath),
               category: pattern.category || 'secrets',
               rule: pattern.name, title: pattern.name.replace(/_/g, ' '),
               description: pattern.description,

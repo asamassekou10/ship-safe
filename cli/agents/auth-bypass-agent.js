@@ -57,13 +57,20 @@ const PATTERNS = [
   {
     rule: 'JWT_VERIFY_DISABLED',
     title: 'JWT Verification Disabled',
-    regex: /jwt\.decode\s*\(/g,
+    regex: /\bjwt\.decode\s*\(/g,
+    // In JavaScript decode() never checks the signature. PyJWT's decode() does,
+    // unless it is told not to.
+    isCodeMatch: ({ source, sourceOffset }) => {
+      const call = source.slice(sourceOffset, sourceOffset + 400);
+      const python = /\b(?:import\s+jwt|from\s+jwt|from\s+jose|def\s+\w+\()/.test(source);
+      return !python || /verify_signature["']?\s*[:=]\s*False|\bverify\s*=\s*False/.test(call);
+    },
     severity: 'high',
     cwe: 'CWE-345',
     owasp: 'A07:2021',
     confidence: 'medium',
     description: 'jwt.decode() does not verify the signature. Use jwt.verify() for authentication.',
-    fix: 'Use jwt.verify(token, secret) instead of jwt.decode(token)',
+    fix: 'Check the signature: jwt.verify(token, secret) in JavaScript, or drop the option that turns verification off in Python',
   },
 
   // ── Cookie Security ────────────────────────────────────────────────────────
@@ -345,6 +352,7 @@ const PATTERNS = [
   // ── TLS/SSL ────────────────────────────────────────────────────────────────
   {
     rule: 'TLS_REJECT_UNAUTHORIZED',
+    skipComments: true,
     title: 'TLS Certificate Verification Disabled',
     regex: /NODE_TLS_REJECT_UNAUTHORIZED\s*[=:]\s*['"]?0['"]?/g,
     severity: 'critical',

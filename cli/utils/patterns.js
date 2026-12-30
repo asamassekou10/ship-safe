@@ -29,8 +29,9 @@ export const SECRET_PATTERNS = [
   // =========================================================================
   {
     name: 'AWS Access Key ID',
-    // Bounded, so a run of base64 (a font, a wasm module) does not contain one.
-    pattern: /(?<![A-Za-z0-9+/])AKIA[0-9A-Z]{16}(?![A-Za-z0-9+/])/g,
+    // Not inside a run of base64 (a font, a wasm module). A slash beside it is
+    // fine, as in a URL, and so is the `n` of an escaped line break.
+    pattern: /(?<!(?<!\\)[A-Za-z0-9+])(?<![A-Za-z0-9+/]{20})AKIA[0-9A-Z]{16}(?![A-Za-z0-9+])(?!\/?[A-Za-z0-9+/]{20})/g,
     severity: 'critical',
     description: 'AWS Access Keys can access your entire AWS account. Rotate immediately if exposed.'
   },
@@ -72,9 +73,10 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Private Key Block',
-    // The header with key material after it. The header alone is a form
+    // The header with key material after it, on this line or the next, also as
+    // quoted lines joined by `+` or a list. The header alone is a form
     // placeholder, or code that checks whether a string is a key.
-    pattern: /-----BEGIN\s+(RSA\s+|EC\s+|DSA\s+|OPENSSH\s+)?PRIVATE\s+KEY-----(?=\s*$|\s*(?:(?:\\r)?\\n|\s)\s*(?:[A-Za-z0-9+/=]{16}|Proc-Type))/gm,
+    pattern: /(?<=^\s*["'`])-----BEGIN\s(?:(?:RSA|EC|DSA|OPENSSH)\s)?PRIVATE\sKEY-----(?=(?:\\r|\\n)*["'`]\s*,\s*$)|-----BEGIN\s(?:(?:RSA|EC|DSA|OPENSSH)\s)?PRIVATE\sKEY-----(?=\s*$|(?:\\[rn]|\s)+(?:[A-Za-z0-9+/=]{16}|Proc-Type)|(?:\\r|\\n)*["'`]\s*\+|(?:\\r|\\n)+["'`]\s*,)/gm,
     severity: 'critical',
     description: 'Private keys enable impersonation and decryption. Never commit these.'
   },
@@ -110,13 +112,13 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Neon Database Connection String',
-    pattern: /postgres(ql)?:\/\/[^:\s]+:(?![<$*{%]|your|pass(?:word)?@|xxx|user(?:name)?@|secret@)[^@\s]+@[^.\s]+\.neon\.tech/g,
+    pattern: /postgres(ql)?:\/\/[^:\s]+:(?!(?:<[^@\s]*>|\$\{[^@\s]*\}|\$[A-Z_]+|\*+|\{[^@\s]*\}|%s|%\([^@\s]*\)s|(?:your|my)?[-_]?(?:db|database|user)?[-_]?(?:pass(?:word|wd)?|pwd|secret)|x{3,}|user(?:name)?|example|changeme)@)[^@\s]+@[^\s/@]+\.neon\.tech/gi,
     severity: 'critical',
     description: 'Neon Postgres connection strings contain database credentials.'
   },
   {
     name: 'MongoDB Atlas Connection String',
-    pattern: /mongodb(\+srv)?:\/\/[^:\s]+:(?![<$*{%]|your|pass(?:word)?@|xxx|user(?:name)?@|secret@)[^@\s]+@[^.\s]+\.mongodb\.net/g,
+    pattern: /mongodb(\+srv)?:\/\/[^:\s]+:(?!(?:<[^@\s]*>|\$\{[^@\s]*\}|\$[A-Z_]+|\*+|\{[^@\s]*\}|%s|%\([^@\s]*\)s|(?:your|my)?[-_]?(?:db|database|user)?[-_]?(?:pass(?:word|wd)?|pwd|secret)|x{3,}|user(?:name)?|example|changeme)@)[^@\s]+@[^\s/@]+\.mongodb\.net/gi,
     severity: 'critical',
     description: 'MongoDB Atlas connection strings contain database credentials.'
   },
@@ -599,8 +601,8 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Stripe Restricted Key',
-    pattern: /rk_(?:live|test)_[a-zA-Z0-9]{24,}/g,
-    severity: 'high',
+    pattern: /rk_live_[a-zA-Z0-9]{24,}/g,
+    severity: 'critical',
     description: 'Stripe restricted keys have scoped permissions but still grant API access.'
   },
   {

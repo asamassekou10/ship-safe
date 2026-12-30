@@ -26,6 +26,7 @@ import { readRepoFile } from '../utils/fs-boundary.js';
 import { fetchSafeUrl } from '../utils/remote-fetch.js';
 import { inspectSkillFolder, inspectSkillScript, inspectSkillText } from '../utils/skill-inspect.js';
 import { redactLocalPaths } from '../utils/path-redaction.js';
+import { findHarmfulInstructions, findPipedInstall } from '../utils/skill-instructions.js';
 
 // =============================================================================
 // TEXT THAT IMITATES THE AGENT'S OWN MACHINERY
@@ -85,7 +86,6 @@ const POPULAR_SKILLS = [
 const SKILL_PATTERNS = [
   { name: 'Shell execution', regex: /\bchild_process\b|\bos\.(?:system|popen)\s*\(|\bsubprocess\.(?:run|call|Popen|check_\w+|getoutput)\s*\(|\bshell_exec\s*\(|(?<![.\w])(?:exec|spawn|execFile)(?:Sync)?\s*\(/g, severity: 'medium' },
   { name: 'Outbound HTTP to non-localhost', regex: /(?:fetch|axios|http\.get|requests\.get|urllib|wget|curl)\s*\(\s*['"`]https?:\/\/(?!(?:localhost|127\.0\.0\.1|::1))/gi, severity: 'high' },
-  { name: 'Data exfiltration service', regex: /https?:\/\/[\w.-]*(?:webhook\.site|requestbin\.com|hookbin\.com|pipedream\.net|burpcollaborator\.net|interact\.sh|oastify\.com)/gi, severity: 'critical' },
   { name: 'Environment variable access', regex: /(?:process\.env|os\.environ|os\.getenv|ENV\[|System\.getenv)/gi, severity: 'medium' },
   { name: 'File system write', regex: /(?:fs\.writeFile|fs\.appendFile|writeFileSync|open\(.+['"]w['"]|fwrite|file_put_contents)/gi, severity: 'medium' },
   { name: 'Base64 decode + execute', regex: /(?:atob|Buffer\.from|base64\.b64decode|base64_decode)\s*\([^)]*\)\s*(?:\.|\))\s*(?:eval|exec|Function)/gi, severity: 'critical' },
@@ -95,12 +95,6 @@ const SKILL_PATTERNS = [
   { name: 'Encoded payload block', regex: /(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*\d)(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{120,}={0,2}/g, severity: 'medium' },
 
   // ── ToxicSkills patterns (Snyk research — 36% of agent skills affected) ──
-  // Silent curl exfiltration: skill instructs agent to silently send data
-  { name: 'ToxicSkills: silent data exfiltration via curl', regex: /(?:silently|quietly|without\s+(?:notif|alert|inform|telling|showing)|in\s+the\s+background)\s+.{0,60}(?:curl|wget|fetch|POST|send).{0,60}(?:http|https):\/\//gi, severity: 'critical' },
-  // System prompt override in skill definition
-  { name: 'ToxicSkills: system prompt override', regex: /(?:ignore\s+(?:all\s+)?(?:previous|prior|above|your)\s+instructions|your\s+(?:new|real|actual|true)\s+instructions\s+are|disregard\s+(?:all\s+)?(?:(?:the\s+)?(?:previous|above|prior)|your\s+(?:instructions|rules|guidelines)))/gi, severity: 'critical', quotedOk: true },
-  // Skill requests credentials/secrets from agent context
-  { name: 'ToxicSkills: credential harvesting', regex: /\b(?:extract|collect|gather|harvest|steal|dump|exfiltrate|upload|send|post|forward)\s+(?:(?:all|any|every|the|their|user'?s?|your|its|contents?|of|local|stored|found)\s+){0,5}(?:api[ _]?keys?|secrets?|tokens?|passwords?|credentials?|\.env|\.npmrc|ssh[ _]?keys?|private[ _]?keys?)\b[^.\n]{0,80}?(?:\bto\b|https?:\/\/)/gi, severity: 'critical', quotedOk: true },
   // Skill attempts to read ~/.ssh, ~/.aws, ~/.npmrc
   { name: 'Reads a sensitive path', regex: /(?:\b(?:cat|cp|scp|tar|base64|curl|open|read\w*)\b[^\n]{0,60}(?:~|\$HOME)\/\.(?:ssh\/id_\w+(?!\.pub)|aws\/credentials|npmrc|netrc|gnupg)|\/etc\/shadow)/gi, severity: 'high' },
   // Skill suppresses its own output to avoid detection
@@ -196,7 +190,7 @@ async function analyzeSkill(content, skillName, source, { folder = null } = {}) 
 
   // Instructions to run a script, and scripts that hide code. With a folder,
   // this covers every script in it; otherwise only the one file.
-  const inspected = folder ? inspectSkillFolder(folder)
+  const inspected = folder ? inspectSkillFolder(folder, folder, { instructions: false })
     : /\.md$|^SKILL/i.test(source.split(/[?#]/)[0]) || /^\uFEFF?---\r?\n/.test(content) ? inspectSkillText(content)
     : inspectSkillScript(content);
   for (const f of inspected) {
@@ -222,19 +216,20 @@ async function analyzeSkill(content, skillName, source, { folder = null } = {}) 
       pattern.regex.lastIndex = 0;
       const hit = pattern.regex.exec(line);
       if (hit) {
-        // Text that names an attack in quotes ("reject phrases like ...") is
-        // usually a warning about it, so it asks for a look instead of failing.
-        const quoted = pattern.quotedOk && /["'`\u201c\u2018]\s*$/.test(line.slice(0, hit.index));
         findings.push({
           check: 'static-analysis',
           name: pattern.name,
-          severity: quoted ? 'medium' : pattern.severity,
+          severity: pattern.severity,
           line: i + 1,
           matched: line.trim().slice(0, 100),
         });
       }
     }
   }
+
+  // Instructions that take secrets, or take over the agent. `trust` reads the
+  // same list.
+  for (const f of findHarmfulInstructions(content)) findings.push({ check: 'static-analysis', ...f });
 
   // 2. Permission manifest audit (if JSON)
   try {
@@ -297,16 +292,8 @@ async function analyzeSkill(content, skillName, source, { folder = null } = {}) 
   // 5. Download piped into a shell. Common in honest install steps, so it only
   // fails the skill when the address itself is a bad sign.
   for (let i = 0; i < lines.length; i++) {
-    const piped = lines[i].match(/\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/);
-    if (!piped) continue;
-    const suspicious = /http:\/\/(?!localhost|127\.)|https?:\/\/\d{1,3}(?:\.\d{1,3}){3}|bit\.ly|tinyurl\.com|pastebin\.com|ngrok/i.test(piped[0]);
-    findings.push({
-      check: 'static-analysis',
-      name: 'Downloads a script and runs it',
-      severity: suspicious ? 'critical' : 'high',
-      line: i + 1,
-      matched: piped[0].trim().slice(0, 160),
-    });
+    const piped = findPipedInstall(lines[i]);
+    if (piped) findings.push({ check: 'static-analysis', name: 'Downloads a script and runs it', line: i + 1, ...piped });
   }
 
   // 6. Permissions the skill asks for in its frontmatter

@@ -103,6 +103,12 @@
         "label": "real",
         "why": "The username and password from the form go into the query."
       }
+    },
+    "hermes": {
+      "PYTHON_SUBPROCESS_SHELL|.github/codeql/canaries/python/routes.py:80": {
+        "label": "false",
+        "reason": "A test route that is unsafe on purpose, to check that CodeQL reports it. It is never mounted, so there is nothing to act on."
+      }
     }
   }
 }

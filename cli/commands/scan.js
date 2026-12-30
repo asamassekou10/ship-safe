@@ -34,11 +34,12 @@ import {
   MAX_FILE_SIZE,
   loadGitignorePatterns
 } from '../utils/patterns.js';
-import { isDocumentationFile, markdownCodeLines } from '../utils/content-scope.js';
+import { secretSeverity, isDocumentationFile, markdownCodeLines } from '../utils/content-scope.js';
 import { isHighEntropyMatch, getConfidence } from '../utils/entropy.js';
 import { commentMask } from '../utils/source-context.js';
 import * as output from '../utils/output.js';
 import { CacheManager } from '../utils/cache-manager.js';
+import { isSuppressible } from '../agents/base-agent.js';
 
 const PACKAGE_VERSION = JSON.parse(
   fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
@@ -166,7 +167,7 @@ export async function scanCommand(targetPath = '.', options = {}) {
     let scannedCount = 0;
 
     for (const file of filesToScan) {
-      const findings = await scanFile(file, allPatterns, options);
+      const findings = await scanFile(file, allPatterns, options, absolutePath);
       if (findings.length > 0) {
         results.push({ file, findings });
       }
@@ -350,7 +351,7 @@ function isTestFile(filePath) {
 // FILE SCANNING
 // =============================================================================
 
-async function scanFile(filePath, patterns = SECRET_PATTERNS, options = {}) {
+async function scanFile(filePath, patterns = SECRET_PATTERNS, options = {}, rootPath = path.dirname(filePath)) {
   const findings = [];
 
   try {
@@ -371,8 +372,9 @@ async function scanFile(filePath, patterns = SECRET_PATTERNS, options = {}) {
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
       const line = lines[lineNum];
 
-      // Inline suppression: # ship-safe-ignore on the same line
-      if (/ship-safe-ignore/i.test(line)) continue;
+      // Inline suppression: # ship-safe-ignore on the same line. It cannot hide
+      // a critical finding, here or in any other command.
+      const lineMarked = /ship-safe-ignore/i.test(line);
 
       // A comment does not execute, so a rule about code that runs cannot be
       // describing a vulnerability here. Secrets are exempt: a key written in a
@@ -380,6 +382,7 @@ async function scanFile(filePath, patterns = SECRET_PATTERNS, options = {}) {
       const inProse = prose?.[lineNum] === true;
 
       for (const pattern of patterns) {
+        if (lineMarked && isSuppressible(pattern.severity)) continue;
         // Secrets are meaningful in prose and code examples alike, so they
         // remain in scope. Vulnerability patterns require deployed-code
         // context unless the caller explicitly opts into fenced examples.
@@ -409,7 +412,7 @@ async function scanFile(filePath, patterns = SECRET_PATTERNS, options = {}) {
             column: match.index + 1,
             matched: match[0],
             patternName: pattern.name,
-            severity: pattern.severity,
+            severity: secretSeverity(filePath, pattern.severity, rootPath),
             confidence,
             description: pattern.description,
             category: pattern.category || 'secret'

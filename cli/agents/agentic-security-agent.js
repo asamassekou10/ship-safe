@@ -171,7 +171,9 @@ const PATTERNS = [
     // form matched 104 times on hermes-agent. Require an actual self-call:
     // the agent invoking its own run/invoke entry point.
     regex: /\b(?:self|this)\s*\.\s*(?:run|invoke|call|execute|step)\s*\(|\b(?:agent|assistant)\s*\.\s*(?:run|invoke|call|execute)\s*\([^)]*\b(?:self|this|agent)\b/g,
-    severity: 'high',
+    // A class that calls its own run() is ordinary. An agent class is the case.
+    isCodeMatch: ({ source }) => /\bclass\s+\w*Agent\b|\b(?:openai|anthropic|langchain|langgraph|crewai|autogen)\b/i.test(source),
+    severity: 'medium',
     cwe: 'CWE-674',
     owasp: 'A04:2021',
     confidence: 'medium',
@@ -195,7 +197,8 @@ const PATTERNS = [
     // within 100 characters of a variable called `result`. The loose version
     // matched `subprocess.run` anywhere near a `result =` binding and fired
     // 329 times on hermes-agent, almost all of it ordinary CLI code.
-    regex: /\b(?:completion|response|output|result|generated)\w*\s*(?:\.\w+)?\s*\.\s*(?:execute|run|send|post|delete|pay|transfer|deploy)\s*\(/g,
+    // `response.send()` answers a web request and `outputs.delete()` edits a map.
+    regex: /\b(?:completion|generated|llm_?(?:output|response|result)|(?:model|agent|ai)_?(?:output|response|result))\w*\s*(?:\.\w+)?\s*\.\s*(?:execute|run|send|post|delete|pay|transfer|deploy)\s*\(|\b(?:response|output|result)\w*\s*(?:\.\w+)?\s*\.\s*(?:execute|pay|transfer|deploy)\s*\(/gi,
     severity: 'high',
     cwe: 'CWE-862',
     owasp: 'A01:2021',

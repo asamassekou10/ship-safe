@@ -73,10 +73,9 @@ outside it is a vulnerability: report it privately as described above.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 10.x.x  | :white_check_mark: |
-| 9.x.x   | :white_check_mark: |
-| 8.x.x   | :x:                |
-| < 8     | :x:                |
+| 12.x.x  | :white_check_mark: |
+| 11.x.x  | :white_check_mark: |
+| < 11    | :x:                |
 
 We support the current major release and the immediately previous major
 release with security fixes. Upgrade guidance is published in
@@ -91,6 +90,4 @@ opt-in and its data flow is documented in the
 events, scopes organization resources, and treats scan reports as customer
 data.
 
-Enterprise deployment and assurance work is tracked in
-[docs/enterprise-readiness.md](docs/enterprise-readiness.md). That document is
-a delivery checklist, not a claim of certification or compliance.
+Ship Safe holds no security certification and does not claim one.

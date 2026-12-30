@@ -16,7 +16,17 @@ const MARKDOWN_EXTENSIONS = new Set([
 ]);
 
 /** Files where a credential is most often an example. */
-export const EXAMPLE_PATH = /\.(?:mdx?|rst|adoc|txt)$|(?:^|[\\/])(?:docs?|documentation|examples?|samples?)[\\/]/i;
+export const EXAMPLE_PATH = /\.(?:mdx?|rst|adoc)$|(?:^|[\\/])(?:docs?|documentation|examples?|samples?)[\\/]/i;
+
+/**
+ * How serious a leaked key is where it was found. A key in documentation is
+ * usually made up: worth a look, no more. Every command asks here, so the same
+ * key gets the same answer from all of them.
+ */
+export function secretSeverity(file, severity, rootPath = null) {
+  const inProject = rootPath ? path.relative(rootPath, file) : String(file);
+  return severity === 'critical' && EXAMPLE_PATH.test(inProject) ? 'high' : severity;
+}
 
 /** Whether a path is a documentation format with fenced code blocks. */
 export function isDocumentationFile(filePath) {

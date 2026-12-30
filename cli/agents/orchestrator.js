@@ -80,12 +80,14 @@ export class Orchestrator {
     // helpers. This keeps doc-example opt-in consistent for agents whose
     // existing helpers do not otherwise need the full context object.
     agent.scanOptions = context.options || {};
+    // Cleared when the agent answers, or the process waits out every timer.
+    let timer;
     return Promise.race([
       agent.analyze(context),
       new Promise((_, reject) => {
-        setTimeout(() => reject(new Error(`timed out after ${timeout / 1000}s`)), timeout);
+        timer = setTimeout(() => reject(new Error(`timed out after ${timeout / 1000}s`)), timeout);
       }),
-    ]);
+    ]).finally(() => clearTimeout(timer));
   }
 
   /**
@@ -315,8 +317,7 @@ export class Orchestrator {
     }
 
     // ── 7c. "Critical" has to be earned ──────────────────────────────────────
-    const { findings: earned, ignored } = requireCriticalEvidence(allFindings);
-    allFindings = earned;
+    allFindings = requireCriticalEvidence(allFindings);
 
     // Deterministic verification and path-aware tuning define the posture
     // score. Preserve that evidence before optional model analysis annotates
@@ -375,7 +376,7 @@ export class Orchestrator {
     // Roll the suppression tally up to the scan level so callers (CLI output,
     // JSON, CI gates) can show it without walking agentResults.
     const suppression = {
-      suppressed: ignored + agentResults.reduce((n, a) => n + (a.suppressedCount || 0), 0),
+      suppressed: agentResults.reduce((n, a) => n + (a.suppressedCount || 0), 0),
       floorAttempts: agentResults.reduce((n, a) => n + (a.floorSuppressionAttempts || 0), 0),
     };
 
@@ -447,9 +448,16 @@ export class Orchestrator {
     // The VIBE_ rules restate injection rules for quick scans. One line with one
     // weakness is one finding, so the specific rule speaks for both.
     const weakness = (f) => `${f.file}:${f.line}:${f.cwe === 'CWE-95' ? 'CWE-94' : f.cwe}`;
-    const covered = new Set(findings.filter(f => f.cwe && !/^VIBE_/.test(f.rule)).map(weakness));
+    const covered = new Map();
+    for (const f of findings) if (f.cwe && !/^VIBE_/.test(f.rule) && !covered.has(weakness(f))) covered.set(weakness(f), f);
+    const rank = ['critical', 'high', 'medium', 'low', 'info'];
     return findings.filter(f => {
-      if (/^VIBE_/.test(f.rule) && f.cwe && covered.has(weakness(f))) return false;
+      const specific = /^VIBE_/.test(f.rule) && f.cwe ? covered.get(weakness(f)) : null;
+      if (specific) {
+        // Merging two findings must not lose the more serious rating.
+        if (rank.indexOf(f.severity) < rank.indexOf(specific.severity)) specific.severity = f.severity;
+        return false;
+      }
       const key = `${f.file}:${f.line}:${f.rule}`;
       if (seen.has(key)) return false;
       seen.add(key);

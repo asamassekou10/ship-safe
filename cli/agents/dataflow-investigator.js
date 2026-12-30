@@ -91,13 +91,16 @@ export const LANGUAGES = {
      */
     sources: [
       { re: /\breq(?:uest)?\.(?:body|query|params|headers|cookies|url|originalUrl)\b/, what: 'the HTTP request' },
+      { re: /\breq(?:uest)?\s*\[\s*['"](?:body|query|params|headers|cookies|url)['"]\s*\]/, what: 'the HTTP request' },
+      { re: /\bc\.req\.(?:valid|query|param|header|json|text|parseBody)\s*\(/, what: 'the HTTP request' },
       { re: /\bctx\.(?:request|query|params|body|headers)\b/,                          what: 'the HTTP request' },
       { re: /\bevent\.(?:body|queryStringParameters|pathParameters|headers)\b/,        what: 'the invocation event' },
       { re: /\b(?:searchParams|URLSearchParams)\b/,                                    what: 'the URL query string' },
-      { re: /\bformData\.get(?:All)?\s*\(/,                                                    what: 'submitted form data' },
+      { re: /\bformData\.(?!append\b|set\b|delete\b)\w+|\bObject\.fromEntries\s*\(\s*formData\b/, what: 'submitted form data' },
       { re: /\bprocess\.argv\b/,          what: 'the command line',  ceiling: 'likely', because: OPERATOR_CONTROLLED },
       { re: /\bprocess\.env\b/,           what: 'the environment',   ceiling: 'likely', because: OPERATOR_CONTROLLED },
       { re: /\bawait\s+(?:req|request)\.(?:json|text|formData)\s*\(/,                  what: 'the HTTP request body' },
+      { re: /\bawait\s+(?:\w+\.)*(?:llm|openai|anthropic|gemini|chatModel)\b[\w.]*\s*\(/i, what: 'model output' },
       { re: /\b(?:completion|response|message|choice)s?\.(?:content|text|message|output)\b/, what: 'model output' },
       { re: /\b(?:window\.)?location\.(?:hash|search|href|pathname)\b|\bdocument\.(?:URL|referrer|documentURI)\b/, what: 'the page URL, which the person following a link controls' },
       { re: /\bdocument\.cookie\b|\bwindow\.name\b/,                                  what: 'browser state a same-site page can set' },
@@ -143,7 +146,7 @@ export const LANGUAGES = {
     scope: 'indent',
 
     sources: [
-      { re: /\brequest\.(?:args|form|json|data|values|files|cookies|headers|get_json)\b/, what: 'the Flask request' },
+      { re: /\brequest\.(?:args|form|json|data|values|files|cookies|headers|get_json|get_data|query_string|view_args|stream|query_params|path_params)\b/, what: 'the Flask request' },
       { re: /\brequest\.(?:GET|POST|FILES|COOKIES|META|body)\b/,                          what: 'the Django request' },
       { re: /\bsys\.argv\b/,              what: 'the command line', ceiling: 'likely', because: OPERATOR_CONTROLLED },
       { re: /\b(?:input|raw_input)\s*\(/,  what: 'standard input',   ceiling: 'likely', because: OPERATOR_CONTROLLED },
@@ -207,6 +210,9 @@ const VERDICT_CEILINGS = new Map([
 
 const MAX_HOPS = 12;
 const MAX_SEEDS = 4;
+
+/** Assignments looked up for one value before the trace gives up. */
+const MAX_STEPS = 60;
 
 /** Call sites examined per function before the pass gives up on distinguishing them. */
 const MAX_CALL_SITES = 12;
@@ -359,6 +365,7 @@ export class DataflowInvestigator {
     if (!seeds.length) return null;
 
     const traces = seeds.map((seed) => {
+      this._steps = MAX_STEPS;
       // A sanitiser wrapped around the value *at the sink* is the ordinary way
       // this is fixed, and the backward walk cannot see it: it only inspects
       // assignment right-hand sides, so `innerHTML = `${esc(m.v)}`` looks
@@ -403,83 +410,125 @@ export class DataflowInvestigator {
     return null;
   }
 
-  /** Walk one identifier backwards through the file. */
-  _walk(name, fromLine, lines, hops, depth, file, lang) {
+  /**
+   * Walk one identifier backwards through the file.
+   *
+   * The nearest assignment is not always the one that ran. In
+   *
+   *   let host = req.query.host;
+   *   if (!host) host = 'localhost';
+   *
+   * the value is the caller's whenever they send one. So an assignment inside
+   * a branch the sink is not in never settles the question: the search goes on,
+   * a tainted answer wins, and "safe" needs every one of them to be safe.
+   */
+  _walk(name, fromLine, lines, hops, depth, file, lang, useLine = fromLine) {
     if (depth >= MAX_HOPS) return null;
+    // Every branch can split the search in two. Past the budget the answer is
+    // "not known", which neither confirms a finding nor clears it.
+    if ((this._steps -= 1) < 0) return null;
 
     for (let i = fromLine - 2; i >= 0; i--) {
       const line = lines[i];
-      const rhs = assignmentTo(name, line, lang) ?? destructuredAcrossLines(lines, i, name);
-      if (rhs === null || rhs === undefined) continue;
+      const assigned = assignmentTo(name, line, lang) ?? destructuredAcrossLines(lines, i, name);
+      if (assigned === null || assigned === undefined) continue;
 
-      const hop = {
-        line: i + 1,
-        excerpt: line.trim().slice(0, 120),
-        text: `${name} is assigned here`,
-        file,
+      const here = this._resolve(name, assigned, i, lines, hops, depth, file, lang);
+      if (here && here.verdict !== 'refuted') return here;
+      if (!isConditional(lines, i, useLine, lang)) return here;
+      const earlier = this._walk(name, i + 1, lines, hops, depth, file, lang, useLine);
+      if (earlier && earlier.verdict !== 'refuted') return earlier;
+      return here && earlier ? here : null;
+    }
+
+    return this._beyondFile(name, fromLine, lines, hops, depth, file, lang);
+  }
+
+  /** What one assignment says about `name`, or null when it says nothing. */
+  _resolve(name, assigned, i, lines, hops, depth, file, lang) {
+    const line = lines[i];
+    // `x ? 'a' : 'b'` and `TABLE[x]` pick a value. They do not carry x.
+    const rhs = carriedValue(assigned, lang);
+
+    const hop = {
+      line: i + 1,
+      excerpt: line.trim().slice(0, 120),
+      text: `${name} is assigned here`,
+      file,
+    };
+    const path_ = [...hops, hop];
+
+    const sanitizer = matchAny(lang.sanitizers, rhs);
+    if (sanitizer) {
+      return {
+        verdict: 'refuted',
+        rationale: `${name} is the result of ${sanitizer.what} on the path to the sink, so the value reaching it is not the caller's to shape.`,
+        hops: path_,
       };
-      const path_ = [...hops, hop];
+    }
 
-      const sanitizer = matchAny(lang.sanitizers, rhs);
-      if (sanitizer) {
-        return {
-          verdict: 'refuted',
-          rationale: `${name} is the result of ${sanitizer.what} on the path to the sink, so the value reaching it is not the caller's to shape.`,
-          hops: path_,
-        };
-      }
-
-      // A call's return value is not its arguments. `const rows = await
-      // db.query(sql, req.params.id)` assigns what the database gave back, and
-      // reading the request inside the parentheses as the origin of `rows`
-      // confirms a finding about data the caller never controlled. That shape
-      // -- `const x = await something(req...)` -- is one of the most common
-      // lines in any web application.
-      //
-      // Transforms are the exception: JSON.parse and its neighbours return
-      // their input in another form, so taint really does pass through them.
-      const source = matchAny(lang.sources, rhs);
-      if (source && sourceOnlyInsideOpaqueCall(rhs, source.re)) {
-        return null;
-      }
-      if (source) {
-        return {
-          verdict: source.ceiling || 'confirmed',
-          rationale: `${name} is assigned from ${source.what} and reaches the sink without validation on that path.${ceilingNote(source)}`,
-          hops: path_,
-        };
-      }
-
-      if (lang.literal.test(rhs)) {
-        return {
-          verdict: 'refuted',
-          rationale: `${name} resolves to a literal written into the source, so no caller controls the value reaching the sink.`,
-          hops: path_,
-        };
-      }
-
-      // `x = x.slice(0, 200)` or `x = ok ? x : ''` keeps the value it had, so
-      // the answer is further up. Other values mixed in can taint it, and
-      // while they are unread it cannot be called safe.
-      const ids = identifiersIn(rhs, lang);
-      if (ids.includes(name)) {
-        const others = ids.filter((id) => id !== name && !new RegExp(`\\.${id.replace(/\$/g, '\\$')}\\b`).test(rhs)).slice(0, 2);
-        for (const other of others) {
-          const mixed = this._walk(other, i + 1, lines, path_, depth + 1, file, lang);
-          if (mixed && mixed.verdict !== 'refuted') return mixed;
-        }
-        const earlier = this._walk(name, i + 1, lines, path_, depth + 1, file, lang);
-        return others.length && earlier?.verdict === 'refuted' ? null : earlier;
-      }
-
-      // The value came from another identifier — keep walking that one. In
-      // `base64.b64decode(data)` that is the argument, not the module.
-      const callee = rhs.match(/^\s*(?:await\s+)?([\w$.]+)\s*\(/)?.[1];
-      const owner = callee && PASSTHROUGH_CALL.test(callee) ? callee.split('.')[0] : null;
-      const next = ids.find((id) => id !== name && id !== owner);
-      if (next) return this._walk(next, i + 1, lines, path_, depth + 1, file, lang);
-
+    // A call's return value is not its arguments. `const rows = await
+    // db.query(sql, req.params.id)` assigns what the database gave back, and
+    // reading the request inside the parentheses as the origin of `rows`
+    // confirms a finding about data the caller never controlled. That shape
+    // -- `const x = await something(req...)` -- is one of the most common
+    // lines in any web application.
+    //
+    // Transforms are the exception: JSON.parse and its neighbours return
+    // their input in another form, so taint really does pass through them.
+    const source = matchAny(lang.sources, rhs);
+    if (source && sourceOnlyInsideOpaqueCall(rhs, source.re)) {
       return null;
+    }
+    if (source) {
+      return {
+        verdict: source.ceiling || 'confirmed',
+        rationale: `${name} is assigned from ${source.what} and reaches the sink without validation on that path.${ceilingNote(source)}`,
+        hops: path_,
+      };
+    }
+
+    if (lang.literal.test(rhs)) {
+      return {
+        verdict: 'refuted',
+        rationale: `${name} resolves to a literal written into the source, so no caller controls the value reaching the sink.`,
+        hops: path_,
+      };
+    }
+
+    // `x = x.slice(0, 200)` or `x = ok ? x : ''` keeps the value it had, so
+    // the answer is further up. Other values mixed in can taint it, and
+    // while they are unread it cannot be called safe.
+    const ids = identifiersIn(rhs, lang);
+    if (ids.includes(name)) {
+      const others = ids.filter((id) => id !== name && !new RegExp(`\\.${id.replace(/\$/g, '\\$')}\\b`).test(rhs)).slice(0, 2);
+      for (const other of others) {
+        const mixed = this._walk(other, i + 1, lines, path_, depth + 1, file, lang);
+        if (mixed && mixed.verdict !== 'refuted') return mixed;
+      }
+      const earlier = this._walk(name, i + 1, lines, path_, depth + 1, file, lang);
+      return others.length && earlier?.verdict === 'refuted' ? null : earlier;
+    }
+
+    // The value came from another identifier — keep walking that one. In
+    // `base64.b64decode(data)` that is the argument, not the module.
+    const callee = rhs.match(/^\s*(?:await\s+)?([\w$.]+)\s*\(/)?.[1];
+    const owner = callee && PASSTHROUGH_CALL.test(callee) ? callee.split('.')[0] : null;
+    const next = ids.find((id) => id !== name && id !== owner);
+    if (next) return this._walk(next, i + 1, lines, path_, depth + 1, file, lang);
+
+    return null;
+  }
+
+  /** `name` has no assignment above: a parameter, or something not visible. */
+  _beyondFile(name, fromLine, lines, hops, depth, file, lang) {
+    const route = routeParameter(lines, fromLine, name, lang);
+    if (route) {
+      return {
+        verdict: 'confirmed',
+        rationale: `${name} is ${route.what} and reaches the sink without validation.`,
+        hops: [...hops, { line: route.line, excerpt: (lines[route.line - 1] || '').trim().slice(0, 120), text: `${name} arrives from outside here`, file }],
+      };
     }
 
     // An inline arrow handed straight to an iterator is not a function
@@ -600,7 +649,7 @@ export class DataflowInvestigator {
     // A common name matched by name alone says nothing about *this* function.
     // Require the caller to import the file that defines it.
     if (AMBIGUOUS_NAME.has(name)) {
-      return sites.filter((site) => site.file !== definedIn && importsFrom(this._read(site.file, this._fileCache), definedIn));
+      return sites.filter((site) => site.file === definedIn || importsFrom(this._read(site.file, this._fileCache), definedIn));
     }
     return sites;
   }
@@ -609,6 +658,126 @@ export class DataflowInvestigator {
 // =============================================================================
 // SYNTAX HELPERS
 // =============================================================================
+
+/**
+ * Whether the assignment on line index `at` may not have run by `useLine`: it
+ * is guarded on its own line, or sits in a block that closed before the use.
+ */
+function isConditional(lines, at, useLine, lang) {
+  const line = lines[at] || '';
+  if (lang.scope === 'indent') {
+    if (/^\s*(?:if|elif|else|except|for|while|with|try)\b.*:\s*\S/.test(line)) return true;
+    const own = indentOf(line);
+    for (let k = at + 1; k < useLine; k++) {
+      const next = lines[k] || '';
+      if (next.trim() && !lang.comment.test(next) && indentOf(next) < own) return true;
+    }
+    return false;
+  }
+  if (/\b(?:if|else|catch|case|for|while)\b[^;]*[\s){][\w$.]+\s*=(?!=)|&&\s*\(?\s*[\w$]+\s*=(?!=)/.test(line)) return true;
+  let depth = 0;
+  for (let k = at + 1; k < useLine; k++) {
+    for (const c of stripStrings(lines[k] || '')) {
+      if (c === '{') depth++;
+      else if (c === '}' && --depth < 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The part of an expression whose value is kept. A condition decides between
+ * values and a key looks one up, so a request value there is not passed on.
+ */
+function carriedValue(expr, lang) {
+  let text = String(expr);
+  if (lang.id === 'py') {
+    text = text.replace(/\bif\b(?:(?!\bif\b).)*?\belse\b/g, ',');
+  } else {
+    text = dropConditions(text);
+  }
+  const compared = /[\w$.]+(?:\[[^\]]*\]|\([^()]*\))?\s*(?:===?|!==?)\s*(?:'[^']*'|"[^"]*"|[\w$.]+)/g;
+  text = text.replace(compared, 'true');
+  // `TABLE[req.query.x]`, but not `req.query['x']`, whose value is the caller's.
+  return text.replace(/(?<![\w$.])([A-Za-z_$][\w$]*)\[([^\][]*(?:\[[^\]]*\])?[^\][]*)\]/g, (all, owner, key) => (
+    /^(?:req|request|event|ctx)$/.test(owner) || !lang.sources.some((s) => s.re.test(key)) ? all : `${owner}[0]`));
+}
+
+/** Remove `cond ?` from each ternary, leaving both results. */
+function dropConditions(text) {
+  const starts = [0];
+  const stack = [];          // open quote or bracket
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const top = stack.at(-1);
+    if (top === '"' || top === "'" || top === '`') {
+      out += c;
+      if (c === '\\') out += text[++i] ?? '';
+      else if (c === top) stack.pop();
+      else if (top === '`' && c === '$' && text[i + 1] === '{') { out += text[++i]; stack.push('{'); starts.push(out.length); }
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { stack.push(c); out += c; continue; }
+    if ('([{'.includes(c)) { stack.push(c); out += c; starts.push(out.length); continue; }
+    if (')]}'.includes(c)) { stack.pop(); if (starts.length > 1) starts.pop(); out += c; continue; }
+    if (c === ',') { out += c; starts[starts.length - 1] = out.length; continue; }
+    if (c === '?' && text[i + 1] === '?') { out += '??'; i++; continue; }
+    if (c === '?' && text[i + 1] !== '.') { out = out.slice(0, starts.at(-1)); continue; }
+    out += c;
+  }
+  return out;
+}
+
+/** Python route decorators: Flask, FastAPI, Starlette, Sanic and similar. */
+const ROUTE_DECORATOR = /^\s*@[\w.]+\.(?:get|post|put|patch|delete|route|websocket|api_route)\s*\(/;
+
+/**
+ * Whether `name` is a parameter a framework fills from the request: a Python
+ * route function, a Next.js route handler, or a socket message handler.
+ */
+function routeParameter(lines, fromLine, name, lang) {
+  const word = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
+  if (lang.id === 'py') {
+    let inner = indentOf(lines[fromLine - 1] || '');
+    for (let i = fromLine - 2; i >= 0; i--) {
+      if (!/^\s*(?:async\s+)?def\s/.test(lines[i] || '') || indentOf(lines[i]) >= inner) continue;
+      inner = indentOf(lines[i]);
+      const head = lines.slice(i, i + 20).join('\n').match(/\(([\s\S]*?)\)\s*(?:->[^:\n]+)?:/)?.[1] ?? '';
+      const param = splitTopLevel(head).find((p) => word.test(p.split(/[:=]/)[0]));
+      if (!param) continue;
+      const decorators = [];
+      for (let k = i - 1; k >= 0 && k >= i - 10 && (lines[k] || '').trim(); k--) decorators.push(lines[k]);
+      const route = decorators.find((d) => ROUTE_DECORATOR.test(d));
+      // A number, an id or an injected dependency is not text the caller wrote.
+      if (!route || /:\s*(?:Optional\[)?(?:int|float|bool|UUID|date|datetime)\b|\bDepends\s*\(|\bSession\b/.test(param)
+        || new RegExp(`<(?:int|float|uuid):${name}>`).test(route)) return null;
+      return { line: i + 1, what: 'a parameter of a route, filled from the request' };
+    }
+    return null;
+  }
+  for (const scope of openers(lines, fromLine)) {
+    const line = lines[scope];
+    const handler = line.match(/export\s+(?:async\s+)?(?:function\s+|const\s+)(?:GET|POST|PUT|PATCH|DELETE)\b[^(]*\(([^)]*)\)/);
+    if (handler && word.test(handler[1])) return { line: scope + 1, what: 'a route handler parameter, filled from the request' };
+    const sockets = line.matchAll(/\b(?:socket|ws|io|client|conn|connection|s)\.on\s*\(\s*['"`][\w:.-]+['"`]\s*,\s*(?:async\s*)?\(?([^)=]*)\)?\s*=>/g);
+    if ([...sockets].some((m) => word.test(m[1])) && lines.some((l) => /socket\.io|\bio\.on\s*\(|WebSocketServer/.test(l))) {
+      return { line: scope + 1, what: 'a message sent by a connected client' };
+    }
+  }
+  return null;
+}
+
+/** Indexes of the lines above whose block still holds `lineNum`, and that line. */
+function openers(lines, lineNum) {
+  const found = [lineNum - 1];
+  let depth = 0;
+  for (let i = lineNum - 2; i >= 0; i--) {
+    depth += bracketDelta(stripStrings(lines[i] || ''));
+    if (depth > 0) { found.push(i); depth = 0; }
+  }
+  return found;
+}
 
 /**
  * An inline arrow passed to an iterator, whose parameter list contains `name`.
@@ -792,7 +961,7 @@ function dedupeHops(hops) {
  * barrier this pass cannot see through, and a barrier it cannot see through is
  * not a path it may confirm.
  */
-const PASSTHROUGH_CALL = /\b(?:JSON\.parse|decodeURI(?:Component)?|unescape|atob|Buffer\.from|String|toString|trim|slice|substring|substr|split|join|concat|replace|toLowerCase|toUpperCase|normalize|json|loads|str|b64decode|unquote(?:_plus)?|bytes|strip|encode|decode)\s*$/;
+const PASSTHROUGH_CALL = /\b(?:JSON\.parse|Object\.fromEntries|decodeURI(?:Component)?|unescape|atob|Buffer\.from|String|toString|trim|slice|substring|substr|split|join|concat|replace|toLowerCase|toUpperCase|normalize|json|loads|str|b64decode|unquote(?:_plus)?|bytes|strip|encode|decode)\s*$/;
 
 /**
  * True when the only place an untrusted source appears is inside the arguments
@@ -937,8 +1106,9 @@ function assignmentTo(name, line, lang = LANGUAGES.js) {
   const declaration = line.match(new RegExp(`(?:const|let|var)\\s+${escaped}\\s*(?::[^=]+)?=\\s*(.+?);?\\s*$`));
   if (declaration) return declaration[1];
 
-  const reassignment = line.match(new RegExp(`^\\s*${escaped}\\s*=\\s*(.+?);?\\s*$`));
-  if (reassignment) return reassignment[1];
+  // Also inside `if (...) x = y;`, `try { x = y; }` and `x += y`.
+  const reassignment = line.match(new RegExp(`(?:^|[;{)&|(]|\\belse\\b)\\s*${escaped}\\s*(\\+|\\|\\||\\?\\?|&&)?=(?![=>])\\s*([^;]+?)\\s*(?:;.*|\\}.*)?$`));
+  if (reassignment) return reassignment[1] ? `${name} ${reassignment[1]} ${reassignment[2]}` : reassignment[2];
 
   // const { name } = expr  /  const { other: name } = expr
   const destructured = line.match(new RegExp(`(?:const|let|var)\\s*\\{[^}]*\\b${escaped}\\b[^}]*\\}\\s*=\\s*(.+?);?\\s*$`));

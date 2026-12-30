@@ -20,7 +20,7 @@
 import fs from 'fs';
 import path from 'path';
 import { isRepoDirectory, readRepoFile } from './fs-boundary.js';
-import { inspectSkillFolder } from './skill-inspect.js';
+import { inspectSkillFolder, lstat } from './skill-inspect.js';
 import { parseJsonc } from './jsonc.js';
 
 export const HERMES_RECIPE = '.hermes/environment.json';
@@ -79,7 +79,7 @@ function plugins(rootPath) {
   const visit = (dir, depth) => {
     if (!isRepoDirectory(rootPath, dir)) {
       // A link here, or a real folder reached through a link higher up.
-      const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+      const stat = lstat(dir);
       if (stat?.isSymbolicLink() || stat?.isDirectory()) unread.push(dir);
       return;
     }
@@ -171,5 +171,5 @@ function list(dir) {
 }
 
 function exists(target) {
-  return fs.lstatSync(target, { throwIfNoEntry: false }) !== undefined;
+  return lstat(target) !== undefined;
 }
