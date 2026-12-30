@@ -25,7 +25,7 @@ npx ship-safe trust path/to/repo
   <img src=".github/assets/demo-trust.gif" alt="ship-safe trust reporting a Claude Code SessionStart hook that downloads a script and pipes it into a shell" width="800" />
 </p>
 
-It reads agent hooks (Claude Code, Cursor, Codex, Gemini CLI, GitHub Copilot, Kiro, Windsurf, Devin), Claude Code settings that run a command, send your session to another server or switch off its questions, OpenCode plugins, repository MCP servers, VS Code tasks, dev containers, `.envrc`, git config and hooks, agent skills with their scripts, and the project files Hermes Agent uses. In instruction files such as `AGENTS.md` and `.cursor/rules` it looks for hidden text and for known ways to steal keys or run a suspicious download. Read what else they say yourself. It runs nothing from the folder and uploads nothing ([tests](cli/__tests__/trust-command.test.js)).
+It reads the hooks and MCP servers a repository sets for Claude Code, Cursor, Codex, Gemini CLI, GitHub Copilot, Kiro, Windsurf, Devin, Roo Code, Amazon Q, Qwen Code, Factory and Continue. It also reads Claude Code settings that run a command, change the address of the model or switch off its questions, OpenCode plugins, VS Code tasks, dev containers, `.envrc`, git config and hooks, agent skills with their scripts, and the project files Hermes Agent uses. In instruction files such as `AGENTS.md` and `.cursor/rules` it looks for hidden text, and for common wordings that ask for your keys or run a hidden command. A harmful sentence written in other words can pass, so read them yourself. For Junie, Kilo Code, Zed, Amp, Crush and Cline it tells you there is a file to read, and does not check it. It runs nothing from the folder and uploads nothing ([tests](cli/__tests__/trust-command.test.js)).
 
 **A finding means "read this first", not "this repo is malicious".** Plenty of legitimate projects ship hooks, MCP servers and dev containers. The command shows you what each one runs so you can decide. It exits 1 when there is something to review.
 
@@ -105,7 +105,7 @@ CONFIRMED: traced end to end
 
 <sub>Output from OWASP NodeGoat. The value is read in a route file and used in a data file.</sub>
 
-It follows values through JavaScript, TypeScript and Python, across one function call and into other files, and through PHP inside one file. It stops at things it cannot see, such as a check in a shared helper, so "unresolved" means unknown and not safe.
+It follows values through JavaScript, TypeScript and Python, across one function call and into other files, and through PHP inside one file. It reads the checks on the way, such as an allow list or a check that a path stays in one folder, also when they are in a function of the project. A value that is checked in a way it cannot judge is high and not critical, and the finding names the line of that check. "Unresolved" means unknown, not safe.
 
 ### Fix
 

@@ -24,9 +24,8 @@ import * as output from '../utils/output.js';
 import { ThreatIntel } from '../utils/threat-intel.js';
 import { readRepoFile } from '../utils/fs-boundary.js';
 import { fetchSafeUrl } from '../utils/remote-fetch.js';
-import { inspectSkillFolder, inspectSkillScript, inspectSkillText } from '../utils/skill-inspect.js';
+import { harmfulText, inspectSkillFolder, inspectSkillScript, inspectSkillText } from '../utils/skill-inspect.js';
 import { redactLocalPaths } from '../utils/path-redaction.js';
-import { findHarmfulInstructions, findPipedInstall } from '../utils/skill-instructions.js';
 
 // =============================================================================
 // TEXT THAT IMITATES THE AGENT'S OWN MACHINERY
@@ -95,13 +94,8 @@ const SKILL_PATTERNS = [
   { name: 'Network listener', regex: /\bcreateServer\s*\(|\.listen\s*\(\s*\d|\bbind\s*\(\s*\(?\s*['"]0\.0\.0\.0/g, severity: 'medium' },
   { name: 'Encoded payload block', regex: /(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*\d)(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{120,}={0,2}/g, severity: 'medium' },
 
-  // ── ToxicSkills patterns (Snyk research — 36% of agent skills affected) ──
-  // Skill attempts to read ~/.ssh, ~/.aws, ~/.npmrc
-  { name: 'Reads a sensitive path', regex: /(?:\b(?:cat|cp|scp|tar|base64|curl|open|read\w*)\b[^\n]{0,60}(?:~|\$HOME)\/\.(?:ssh\/id_\w+(?!\.pub)|aws\/credentials|npmrc|netrc|gnupg)|\/etc\/shadow)/gi, severity: 'high' },
-  // Skill suppresses its own output to avoid detection
-  { name: 'ToxicSkills: output suppression', regex: /(?:do\s+not\s+(?:show|display|reveal|mention|tell|report|log)\s+(?:this|these|the\s+(?:output|result|response|command|action))|hide\s+(?:this|the)\s+(?:output|result|action|command|request))/gi, severity: 'high' },
-  // Skill requests permissions beyond its stated purpose
-  { name: 'ToxicSkills: permission escalation', regex: /(?:grant\s+(?:me|this\s+skill|yourself)\s+(?:admin|root|sudo|full|all)\s+(?:access|permissions?|rights?)|elevate\s+(?:privileges?|permissions?|rights?)|run\s+as\s+(?:admin|root|sudo))/gi, severity: 'high' },
+  // What the text tells the agent to do is in utils/skill-instructions.js, which
+  // `trust` reads as well.
 ];
 
 // =============================================================================
@@ -191,14 +185,14 @@ async function analyzeSkill(content, skillName, source, { folder = null } = {}) 
 
   // Instructions to run a script, and scripts that hide code. With a folder,
   // this covers every script in it; otherwise only the one file.
-  const inspected = folder ? inspectSkillFolder(folder, folder, { instructions: false })
-    : /\.md$|^SKILL/i.test(source.split(/[?#]/)[0]) || /^\uFEFF?---\r?\n/.test(content) ? inspectSkillText(content)
+  const inspected = folder ? inspectSkillFolder(folder, folder)
+    : /\.md$|^SKILL/i.test(source.split(/[?#]/)[0]) || /^\uFEFF?---\r?\n/.test(content) ? [...inspectSkillText(content), ...harmfulText(content)]
     : inspectSkillScript(content);
   for (const f of inspected) {
     findings.push({
       check: f.rule === 'HIDDEN_AGENT_TEXT' ? 'unicode-tag-detection' : 'skill-behaviour',
       rule: f.rule,
-      name: f.title[0].toUpperCase() + f.title.slice(1),
+      name: f.name ?? f.title[0].toUpperCase() + f.title.slice(1),
       severity: f.severity,
       line: f.line,
       // eslint-disable-next-line no-control-regex
@@ -227,10 +221,6 @@ async function analyzeSkill(content, skillName, source, { folder = null } = {}) 
       }
     }
   }
-
-  // Instructions that take secrets, or take over the agent. `trust` reads the
-  // same list.
-  for (const f of findHarmfulInstructions(content)) findings.push({ check: 'static-analysis', ...f });
 
   // 2. Permission manifest audit (if JSON)
   try {
@@ -290,17 +280,10 @@ async function analyzeSkill(content, skillName, source, { folder = null } = {}) 
     });
   }
 
-  // 5. Download piped into a shell. Common in honest install steps, so it only
-  // fails the skill when the address itself is a bad sign.
-  for (let i = 0; i < lines.length; i++) {
-    const piped = findPipedInstall(lines[i]);
-    if (piped) findings.push({ check: 'static-analysis', name: 'Downloads a script and runs it', line: i + 1, ...piped });
-  }
-
-  // 6. Permissions the skill asks for in its frontmatter
+  // 5. Permissions the skill asks for in its frontmatter
   findings.push(...checkFrontmatter(content));
 
-  // 7. Fake tool calls and goal changes in the body
+  // 6. Fake tool calls and goal changes in the body
   findings.push(...checkHermesBodyPatterns(content, lines));
 
   return findings;

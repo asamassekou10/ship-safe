@@ -88,6 +88,10 @@
       "SQL_INJECTION_CONCAT|data/static/codefixes/dbSchemaChallenge_1.ts:5": {
         "label": "look",
         "why": "Real SQL injection, in a wrong answer of a quiz. The app shows this file and does not run it."
+      },
+      "SSRF_USER_URL_FETCH|routes/profileImageUrlUpload.ts:24": {
+        "label": "real",
+        "why": "The address from the form is fetched by the server."
       }
     },
     "pygoat": {
@@ -118,6 +122,14 @@
       "SSRF_PYTHON_REQUESTS|dockerized_labs/ssrf_lab/app.py:37": {
         "label": "real",
         "why": "The address from the form is fetched, and the answer is shown."
+      },
+      "SQL_INJECTION_CONCAT|dockerized_labs/sql_injection_lab/app.py:57": {
+        "label": "real",
+        "why": "The username and password from the form go into the query. This is the line that runs it."
+      },
+      "PATH_TRAVERSAL_FS|dockerized_labs/ssrf_lab/app.py:22": {
+        "label": "real",
+        "why": "The file name from the form is opened and shown, so ../ reaches other files."
       }
     },
     "hermes": {

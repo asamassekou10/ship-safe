@@ -40,6 +40,7 @@
  */
 
 import fs from 'fs';
+import { bodyEnd, guardOn, patternSettles, settledChoice, splitAt } from '../utils/value-guards.js';
 import path from 'path';
 import { attachEvidence, createClaim } from '../utils/evidence.js';
 import { isAbsenceRule } from './absence-investigator.js';
@@ -119,6 +120,7 @@ export const LANGUAGES = {
       { re: /\b(?:parseInt|parseFloat|Number|BigInt)\s*\(/,        what: 'numeric coercion' },
       { re: /\bencodeURIComponent\s*\(/,                           what: 'URI encoding', fits: /XSS|HTML|SSRF|URL|REDIRECT|PATH/ },
       { re: /\bpath\.basename\s*\(/,                             what: 'path.basename', fits: /PATH|FILENAME/ },
+      { re: /\bString\s*\(/,                                       what: 'text, which cannot hold a query operator', fits: /^NOSQL_INJECTION_DYNAMIC/ },
       { re: /\b(?:escapeHtml|DOMPurify\.sanitize|sanitizeHtml)\s*\(/i, what: 'HTML escaping', fits: /XSS|HTML/ },
       { re: /\b(?:escape|sanitize(?!Html)\w*|purify)\s*\(/i,     what: 'escaping or sanitization' },
       { re: /\b\w*(?:[sS]chema|validator)\w*\.(?:parse|validate|assert)\s*\(/,      what: 'schema validation' },
@@ -277,10 +279,10 @@ export class DataflowInvestigator {
       const lines = this._read(finding.file, fileCache);
       if (!lines) continue;
 
-      let trace = this._trace(finding, lines, languageFor(finding.file));
-      const check = finding.needsTrace && finding.traceText && trace?.verdict === 'confirmed' ? checkedOnTheWay(trace, lines, finding) : null;
-      if (check) trace = { ...trace, verdict: 'likely', rationale: `${trace.rationale} Line ${check} looks like a check on it, which Ship Safe did not judge.` };
+      const trace = this._trace({ ...finding, line: stepOf(lines, finding) }, lines, languageFor(finding.file));
       if (!trace) continue;
+      if (trace.check) finding.uncheckedGuard = { line: trace.check, through: trace.through ?? null };
+      for (const hop of trace.hops) hop.line = (this._read(hop.file || finding.file, fileCache)?.origin?.[hop.line - 1] ?? hop.line);
 
       const ceiling = VERDICT_CEILINGS.get(finding.rule);
       if (ceiling && trace.verdict === 'confirmed') {
@@ -324,7 +326,7 @@ export class DataflowInvestigator {
     if (cache.has(file)) return cache.get(file);
     let lines;
     try {
-      lines = fs.readFileSync(file, 'utf-8').split('\n');
+      lines = oneStepPerLine(fs.readFileSync(file, 'utf-8').split('\n'), languageFor(file));
     } catch { lines = null; }
     cache.set(file, lines);
     return lines;
@@ -337,7 +339,13 @@ export class DataflowInvestigator {
     if (lines[finding.line - 1] === undefined) return null;
     // Some rules name the one argument that matters. A request value in the
     // body of a `fetch` does not choose where it goes.
-    const sinkLine = finding.traceText ? this._carried(finding.traceText, lang) : lines[finding.line - 1];
+    const use = withoutFixedFields(finding.traceText ? this._carried(finding.traceText, lang) : lines[finding.line - 1], lines, finding.line - 1, lang);
+    // `${ALLOWED.includes(sort) ? sort : 'name'}` written into the call.
+    const context = { lines, lang: lang.id, rule: finding.rule };
+    const sinkLine = use.replace(/\$?\{([^{}]*(?:\?|\bif\b)[^{}]*)\}/g, (all, inner) => {
+      const kept = settledChoice(inner, context, finding.line - 1);
+      return kept ? all.replace(inner, kept) : all;
+    });
 
     // A comment is not code that runs. Tracing one confirmed `eval(req.body.x)`
     // written as an example in this project's own documentation — three
@@ -357,11 +365,11 @@ export class DataflowInvestigator {
     const live = liveInput(sinkLine, finding.file, finding.rule);
     const direct = this._source(live, lang, lines);
     if (direct) {
-      return {
+      return this._checked({
         verdict: direct.ceiling || 'confirmed',
         rationale: `The value passed to the sink comes directly from ${direct.what}, with no intervening assignment to validate it.${ceilingNote(direct)}`,
         hops,
-      };
+      }, sourceExpressions(live, direct.re), functionStart(lines, finding.line, lang), finding.line, lines, lang, finding.file);
     }
     if (this._source(sinkLine, lang, lines) && remainingInputs(live, lang).length === 0) {
       return {
@@ -377,9 +385,9 @@ export class DataflowInvestigator {
     // refuting requires *every* seed to be accounted for. The result was that
     // wrapping a value in the tool's own recommended sanitiser moved the
     // finding from "likely" to "unresolved" instead of clearing it.
-    const escapers = localEscapers(lines, lang);
-    const seeds = identifiersIn(sinkLine, lang)
-      .filter((id) => !isSanitizerCallee(id, sinkLine, lang, escapers))
+    const escapers = localEscapers(lines);
+    const seeds = valueNames(sinkLine, lang)
+      .filter((id) => !isSanitizerCallee(id, sinkLine, lang, escapers) && !isImported(lines, id, lang) && !isOwnObject(id, sinkLine))
       .slice(0, MAX_SEEDS);
     if (!seeds.length) return null;
 
@@ -447,6 +455,10 @@ export class DataflowInvestigator {
    * either, so there it counts only in a file that handles requests.
    */
   _source(text, lang, lines) {
+    // A path segment or a header is always text. Only a body or a query can
+    // hold the object a MongoDB filter would read as an operator. `$where` runs
+    // text as code, so there text is enough.
+    if (/^NOSQL_INJECTION_DYNAMIC/.test(this._rule)) text = text.replace(/\b(?:req|request|ctx)\.(?:params|headers|cookies)\b/g, '0');
     const onServer = /^(?:SSRF|PATH_TRAVERSAL)/.test(this._rule);
     return lang.sources.find((s) => s.re.test(text)
       && !(onServer && (s.browser || (s.serverOnly && !readsRequestUrl(text, lines))))) ?? null;
@@ -454,7 +466,8 @@ export class DataflowInvestigator {
 
   /** For a request address, only the part that picks the host. */
   _carried(expr, lang) {
-    return /^SSRF/.test(this._rule) ? addressHead(expr, lang) : expr;
+    if (/^SSRF/.test(this._rule)) return addressHead(expr, lang);
+    return /^PATH/.test(this._rule) ? withoutFolders(expr) : expr;
   }
 
   _walk(name, fromLine, lines, hops, depth, file, lang, useLine = fromLine) {
@@ -463,12 +476,22 @@ export class DataflowInvestigator {
     // "not known", which neither confirms a finding nor clears it.
     if ((this._steps -= 1) < 0) return null;
 
+    const around = new Set(openers(lines, useLine));
+    const checked = (trace, from) => this._checked(trace, usedAs(name, lines[useLine - 1] || ''), from, useLine, lines, lang, file);
+
     for (let i = fromLine - 2; i >= 0; i--) {
       const line = lines[i];
-      const assigned = assignmentTo(name, line, lang) ?? destructuredAcrossLines(lines, i, name);
+      // `name` is a parameter from here on. The same name further up is
+      // another variable, in another function.
+      if (declaresParameter(line, name, lang) && (lang.id === 'py' ? contains(lines, i, useLine, lang, indentOf(lines[useLine - 1] || '')) : around.has(i))) {
+        return checked(this._beyondFile(name, fromLine, lines, hops, depth, file, lang), i + 1);
+      }
+      if (!line.includes(name)) continue;
+      const assigned = assignmentTo(name, wholeStatement(lines, i, lang), lang) ?? destructuredAcrossLines(lines, i, name);
       if (assigned === null || assigned === undefined) continue;
+      if (outOfScope(lines, i, useLine, lang) || insideCall(lines, i, lang)) continue;
 
-      const here = this._resolve(name, assigned, i, lines, hops, depth, file, lang);
+      const here = checked(this._resolve(name, assigned, i, lines, hops, depth, file, lang, useLine), i + 1);
       if (here && here.verdict !== 'refuted') return here;
       if (!isConditional(lines, i, useLine, lang)) return here;
       const earlier = this._walk(name, i + 1, lines, hops, depth, file, lang, useLine);
@@ -476,13 +499,72 @@ export class DataflowInvestigator {
       return here && earlier ? here : null;
     }
 
-    return this._beyondFile(name, fromLine, lines, hops, depth, file, lang);
+    return checked(this._beyondFile(name, fromLine, lines, hops, depth, file, lang), functionStart(lines, useLine, lang));
+  }
+
+  /**
+   * A tainted value is not a hole when the code checks it first. `subjects` are
+   * the ways the value is written where it is used: `sort`, or `body.sort`.
+   */
+  _checked(trace, subjects, from, use, lines, lang, file) {
+    if (!trace || !['confirmed', 'likely'].includes(trace.verdict) || trace.check) return trace;
+    const context = { lines, lang: lang.id, rule: this._rule, lookup: (name) => this._function(name, lines, lang, file) };
+    const guards = subjects.map((subject) => guardOn(subject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), context, from, use));
+    if (!guards.length || guards.some((g) => !g)) return trace;
+    const open = guards.find((g) => g.effect !== 'settles');
+    const step = (open || guards[0]).line;
+    const at = lines.origin?.[step - 1] ?? step;
+    const hops = [...trace.hops, { line: step, excerpt: (lines[step - 1] || '').trim().slice(0, 120), text: `${truncate(subjects[0], 40)} is checked here`, file }];
+    if (open) {
+      return { ...trace, verdict: 'likely', check: at, hops, rationale: `${trace.rationale.replace(/ and reaches the sink without validation[^.]*/, '')} Line ${at} checks it. Ship Safe cannot tell from here what that check lets through.` };
+    }
+    return { verdict: 'refuted', rationale: `${truncate(subjects[0], 40)} is checked on line ${at}, and only values the code allows get past that line.`, hops };
+  }
+
+  /** The definition of a function, in this file or in one it imports from. */
+  _function(name, lines, lang, file, owner = name) {
+    const key = `${file}\0${owner}\0${name}`;
+    this._functions ??= new Map();
+    if (this._functions.has(key)) return this._functions.get(key);
+    const search = (text, language, where) => {
+      for (let at = 0; at < text.length; at++) {
+        if (!text[at].includes(name)) continue;
+        // The parameters can stand on the lines below.
+        const open = /(?:\bdef|\bfunction\s*\*?|=\s*(?:async\s*)?)\s*[\w$]*\s*\([^)]*$/.test(text[at]) ? text.slice(at, at + 25).join(' ') : text[at];
+        const match = language.functionDefs.reduce((hit, re) => hit || open.match(re), null);
+        if (match?.[1] === name && !CONTROL_FLOW.has(name)) return { lines: text, at, params: splitParams(match[2], language), lang: language.id, file: where };
+      }
+      return null;
+    };
+    let found = owner === name ? search(lines, lang, file) : null;
+    if (!found) {
+      const imports = lines.filter((l) => IMPORT_FORMS.some((form) => form.test(l)) && new RegExp(`(?<![\\w$])${owner.replaceAll('$', '\\$')}(?![\\w$])`).test(l));
+      for (const other of imports.length ? this._fileList || [] : []) {
+        const base = path.basename(other).replace(/\.[^.]+$/, '');
+        const language = languageFor(other);
+        if (!language || !imports.some((l) => l.includes(base === 'index' ? path.basename(path.dirname(other)) : base))) continue;
+        found = search(this._read(other, this._fileCache) || [], language, other);
+        if (found) break;
+      }
+    }
+    this._functions.set(key, found);
+    return found;
   }
 
   /** What one assignment says about `name`, or null when it says nothing. */
-  _resolve(name, assigned, i, lines, hops, depth, file, lang) {
+  _resolve(name, assigned, i, lines, hops, depth, file, lang, useLine = i + 2) {
     const line = lines[i];
+    // `ALLOWED.has(x) ? x : 'a'` is one of ours either way.
+    const written = assigned;
+    assigned = withoutFixedFields(assigned, lines, i, lang);
+    assigned = settledChoice(assigned, { lines, lang: lang.id, rule: this._rule, lookup: (n) => this._function(n, lines, lang, file) }, i) ?? assigned;
     // `x ? 'a' : 'b'` and `TABLE[x]` pick a value. They do not carry x.
+    const arms = depth < MAX_HOPS && !/^\s*\[/.test(assigned) ? bothArms(assigned, lang) : null;
+    if (arms) {
+      const answers = arms.map((arm) => this._resolve(name, arm, i, lines, hops, depth + 1, file, lang, useLine));
+      const open = answers.find((a) => a && a.verdict !== 'refuted');
+      return open ?? (answers.every(Boolean) ? answers[0] : null);
+    }
     const kept = this._carried(carriedValue(assigned, lang), lang);
 
     const hop = {
@@ -495,6 +577,17 @@ export class DataflowInvestigator {
 
     // Cleaning one part says nothing about the rest: `Number(a) + b` still
     // carries b.
+    const zod = lang.id === 'js' ? zodField(assigned, name, lines[useLine - 1] || '', lines) : null;
+    const judged = zod?.shape ? (patternSettles(zod.shape[1], zod.shape[2], this._rule) ? 'settles' : 'open') : zod;
+    if (judged === 'settles') return { verdict: 'refuted', rationale: `${name} went through a schema that only lets fixed kinds of values past.`, hops: path_ };
+    if (judged) {
+      const input = this._source(kept.replace(/\bz\.object\b/g, ''), lang, lines);
+      if (!input) return null;
+      const line_ = lines.origin?.[i] ?? i + 1;
+      return judged === 'open'
+        ? { verdict: input.ceiling || 'confirmed', rationale: `${name} comes from ${input.what}. The schema on line ${line_} checks that it is text, and lets any text through.`, hops: path_ }
+        : { verdict: 'likely', check: line_, rationale: `${name} comes from ${input.what}. Line ${line_} checks it. Ship Safe cannot tell from here what that check lets through.`, hops: path_ };
+    }
     const sanitizer = matchAny(sanitizersFor(lang, this._rule), kept) || allowlisted(assigned, lang);
     const rhs = sanitizer ? withoutCleaned(kept, lang, this._rule) : kept;
     if (sanitizer && (allowlisted(assigned, lang) || (!this._source(rhs, lang, lines) && remainingInputs(rhs, lang).length === 0))) {
@@ -516,14 +609,15 @@ export class DataflowInvestigator {
     // their input in another form, so taint really does pass through them.
     const source = this._source(rhs, lang, lines);
     if (source && sourceOnlyInsideOpaqueCall(rhs, source.re)) {
-      return null;
+      const own = this._projectCall(rhs, lines, lang, file);
+      return own ? this._throughFunction(own, rhs, name, i, lines, path_, depth, file, lang) : null;
     }
     if (source) {
-      return {
+      return this._checked({
         verdict: source.ceiling || 'confirmed',
         rationale: `${name} is assigned from ${source.what} and reaches the sink without validation on that path.${ceilingNote(source)}`,
         hops: path_,
-      };
+      }, sourceExpressions(rhs, source.re), functionStart(lines, i + 1, lang), i + 1, lines, lang, file);
     }
 
     if (lang.literal.test(rhs)) {
@@ -535,7 +629,7 @@ export class DataflowInvestigator {
     }
 
     // `x === 'desc' ? 'DESC' : 'ASC'`: only fixed values are left, and no call.
-    if (rhs !== assigned && !/[\w$\])]\s*\(/.test(stripStrings(rhs)) && !this._source(rhs, lang, lines) && remainingInputs(rhs, lang).length === 0) {
+    if (rhs !== written && !/[\w$\])]\s*\(/.test(stripStrings(rhs)) && !this._source(rhs, lang, lines) && remainingInputs(rhs, lang).length === 0) {
       return {
         verdict: 'refuted',
         rationale: `${name} is one of the fixed values written on that line, so the caller can only choose between them.`,
@@ -543,28 +637,150 @@ export class DataflowInvestigator {
       };
     }
 
+    // `const file = findFile(id)`: what comes back depends on the function.
+    const own = this._projectCall(rhs, lines, lang, file);
+    if (own) {
+      return this._throughFunction(own, rhs, name, i, lines, path_, depth, file, lang);
+    }
+
     // `x = x.slice(0, 200)` or `x = ok ? x : ''` keeps the value it had, so
     // the answer is further up. Other values mixed in can taint it, and
     // while they are unread it cannot be called safe.
-    const ids = identifiersIn(rhs, lang);
+    const ids = valueNames(rhs, lang);
     if (ids.includes(name)) {
-      const others = ids.filter((id) => id !== name && !new RegExp(`\\.${id.replace(/\$/g, '\\$')}\\b`).test(rhs)).slice(0, 2);
+      // `stmt = stmt.where(User.name == q)` is the library's own object.
+      const method = rhs.match(/^\s*(?:await\s+)?([\w$]+(?:\.[\w$]+)+)\s*\(/)?.[1];
+      const opaque = method && method.split('.')[0] === name && !PASSTHROUGH_CALL.test(method) && !/\.(?:format|padEnd|padStart|replaceAll)$/.test(method);
+      const others = opaque ? [] : ids.filter((id) => id !== name && !isImported(lines, id, lang)).slice(0, MAX_SEEDS);
+      let unread = false;
       for (const other of others) {
         const mixed = this._walk(other, i + 1, lines, path_, depth + 1, file, lang);
         if (mixed && mixed.verdict !== 'refuted') return mixed;
+        if (!mixed) unread = true;
       }
-      const earlier = this._walk(name, i + 1, lines, path_, depth + 1, file, lang);
-      return others.length && earlier?.verdict === 'refuted' ? null : earlier;
+      // Text grown over many lines is one step, however many lines it takes.
+      const earlier = this._walk(name, i + 1, lines, path_, depth, file, lang);
+      return unread && earlier?.verdict === 'refuted' ? null : earlier;
     }
 
-    // The value came from another identifier — keep walking that one. In
-    // `base64.b64decode(data)` that is the argument, not the module.
+    // The value came from other identifiers, so keep walking those. In
+    // `base64.b64decode(data)` that is the argument, not the module. A call on
+    // an object answers with its own data, so there only the object counts.
     const callee = rhs.match(/^\s*(?:await\s+)?([\w$.]+)\s*\(/)?.[1];
-    const owner = callee && PASSTHROUGH_CALL.test(callee) ? callee.split('.')[0] : null;
-    const next = ids.find((id) => id !== name && id !== owner);
-    if (next) return this._walk(next, i + 1, lines, path_, depth + 1, file, lang);
+    const through = callee && PASSTHROUGH_CALL.test(callee);
+    const first = through ? callee.split('.')[0] : '';
+    const owner = /^(?:JSON|Object|Buffer|path|os|base64|urllib|json|String|Path)$/.test(first) ? first : null;
+    let next = ids.filter((id) => id !== owner && !isImported(lines, id, lang) && !isOwnObject(id, ''));
+    // `path.resolve(__dirname, 'files')` is made of the code's own parts.
+    if (through && ids.length && !next.length) return { verdict: 'refuted', rationale: `${name} is built from fixed text and the program's own folder.`, hops: path_ };
+    if (callee?.includes('.') && !through) next = ids.slice(0, 1);
+    let safe = null;
+    for (const id of next.slice(0, MAX_SEEDS)) {
+      const found = this._walk(id, i + 1, lines, path_, depth + 1, file, lang);
+      if (found && found.verdict !== 'refuted') return found;
+      safe = found && safe !== false ? safe ?? found : false;
+    }
+    if (safe) return safe;
 
     return null;
+  }
+
+  /**
+   * The call an assignment gets its value from, when the function belongs to
+   * the project: `find(id)`, `utils.trunc(id)`, `asyncio.to_thread(find, id)`.
+   */
+  _projectCall(rhs, lines, lang, file) {
+    const call = /^\s*(?:await\s+)?((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\s*\(/.exec(rhs);
+    if (!call) return null;
+    const open = call[0].length - 1;
+    const close = matchingParen(rhs, open);
+    let args = splitTopLevel(rhs.slice(open + 1, close === -1 ? undefined : close));
+    let name = call[1];
+    if (/(?:^|\.)(?:to_thread|run_in_threadpool|run_in_executor|run_sync|sync_to_async)$/.test(name)) {
+      if (/executor$/.test(name)) args = args.slice(1);
+      name = args[0]?.trim() || '';
+      args = args.slice(1);
+    }
+    const [, owner, callee] = /^(?:([\w$.]+)\.)?([A-Za-z_$][\w$]*)$/.exec(name) || [];
+    if (!callee || /^(?:require|new|function|super)$/.test(callee)) return null;
+    if (!owner || owner === 'this' || owner === 'self') {
+      return PASSTHROUGH_CALL.test(callee) ? null : { callee, args, found: this._function(callee, lines, lang, file) };
+    }
+    if (owner.includes('.') || !this._fromProject(owner, lines, lang)) return null;
+    return { callee, args, found: this._function(callee, lines, lang, file, owner) };
+  }
+
+  /** Whether an imported name comes from the project and not from a package. */
+  _fromProject(owner, lines, lang) {
+    const n = new RegExp(`(?<![\\w$])${owner.replaceAll('$', '\\$')}(?![\\w$])`);
+    return lines.some((l) => {
+      if (!n.test(l)) return false;
+      if (lang.id !== 'py') return /^\s*(?:import|(?:const|let|var))\b.*(?:from|require\s*\()\s*['"](?:\.{1,2}\/|[@~#]\/|src\/)/.test(l);
+      const from = /^\s*(?:from\s+(\S+)\s+)?import\s/.exec(l);
+      if (!from?.[1]) return false;
+      const place = from[1].replaceAll('.', '/');
+      return from[1].startsWith('.') || (this._fileList || []).some((f) => f.includes(`/${place}/`) || f.endsWith(`/${place}.py`));
+    });
+  }
+
+  /**
+   * The value of `name` came out of a function call. When the function is in
+   * the project its body says whether the argument comes back out. When it is
+   * not, the trail goes on but nothing after it is certain.
+   */
+  _throughFunction({ callee, args, found }, rhs, name, i, lines, hops, depth, file, lang) {
+    for (const [k, written] of args.entries()) {
+      const keyword = lang.id === 'py' ? /^(\w+)\s*=(?!=)\s*([\s\S]+)$/.exec(written) : null;
+      const argument = keyword ? keyword[2] : written;
+      const param = keyword ? keyword[1] : found?.params[k];
+      if (found && !(param && this._returnsParameter(found, param))) continue;
+      const source = this._source(argument, lang, lines);
+      let trace = null;
+      if (source) {
+        trace = this._checked({
+          verdict: source.ceiling || 'confirmed',
+          rationale: `${name} comes from ${source.what} through ${callee}() and reaches the sink without validation.${ceilingNote(source)}`,
+          hops,
+        }, sourceExpressions(argument, source.re), functionStart(lines, i + 1, lang), i + 1, lines, lang, file);
+      } else {
+        for (const id of valueNames(argument, lang).filter((n) => !isImported(lines, n, lang)).slice(0, 2)) {
+          trace = this._walk(id, i + 1, lines, hops, depth + 1, file, lang);
+          if (trace && trace.verdict !== 'refuted') break;
+        }
+      }
+      if (!trace || trace.verdict === 'refuted') continue;
+      if (found || trace.check) return trace;
+      const line = lines.origin?.[i] ?? i + 1;
+      return { ...trace, verdict: 'likely', check: line, through: callee,
+        rationale: `${trace.rationale.replace(/ and reaches the sink without validation[^.]*/, '')} Line ${line} passes it through ${callee}(), which Ship Safe could not read.` };
+    }
+    return null;
+  }
+
+  /** Whether a function hands the text of a parameter back to its caller. */
+  _returnsParameter(fn, param) {
+    const lang = LANGUAGES[fn.lang];
+    const carries = new Set([param]);
+    const context = { lines: fn.lines, lang: fn.lang, rule: this._rule };
+    const reads = (expr) => {
+      const text = withoutCleaned(carriedValue(expr, lang), lang, this._rule);
+      const call = text.match(/^\s*(?:await\s+)?([\w$.]+)\s*\(/)?.[1];
+      // Only the function's own data comes out of a call it makes.
+      if (call && !PASSTHROUGH_CALL.test(call) && !carries.has(call.split('.')[0])) return false;
+      return remainingInputs(text, lang).some((id) => carries.has(id));
+    };
+    const end = bodyEnd(fn.lines, fn.at, fn.lang);
+    for (let i = fn.at; i < end; i++) {
+      const line = fn.lines[i];
+      if (lang.comment.test(line)) continue;
+      const made = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?\+?=(?![=>])\s*(.+?);?\s*$/.exec(wholeStatement(fn.lines, i, lang));
+      if (made && i > fn.at && reads(made[2])) carries.add(made[1]);
+      const value = /\breturn\s+(.+?);?\s*\}?\s*$/.exec(line)?.[1] ?? (i === fn.at ? /=>\s*(?!\{)(.+?);?\s*$/.exec(line)?.[1] : null);
+      if (!value || !reads(value)) continue;
+      const guards = [...carries].map((n) => guardOn(n.replaceAll('$', '\\$'), context, fn.at + 1, i + 1));
+      if (!guards.some(Boolean)) return true;
+    }
+    return false;
   }
 
   /** `name` has no assignment above: a parameter, or something not visible. */
@@ -613,7 +829,7 @@ export class DataflowInvestigator {
    * abstains on the majority of genuine findings.
    */
   _walkIntoCallers(name, fromLine, lines, hops, depth, file, lang) {
-    if (depth > 0) return null;                       // one boundary, not a call tree
+    if (hops.some((h) => h.crossed)) return null;     // one boundary, not a call tree
 
     // Innermost first, so the closest function that actually declares this
     // parameter wins when nested scopes share a name.
@@ -645,6 +861,7 @@ export class DataflowInvestigator {
         excerpt: (callerLines[site.line - 1] || '').trim().slice(0, 120),
         text: `${enclosing.name} is called here with ${truncate(argument, 40)}`,
         file: site.file,
+        crossed: true,
       };
 
       // Sanitizer before source, and not the other way round: an argument like
@@ -662,11 +879,20 @@ export class DataflowInvestigator {
 
       const source = this._source(argument, lang, callerLines);
       if (source) {
-        verdicts.push({
+        verdicts.push(this._checked({
           verdict: source.ceiling || 'confirmed',
           rationale: `${name} is the ${ordinal(index + 1)} argument to ${enclosing.name}, passed from ${source.what} at the call site, and reaches the sink without validation.${ceilingNote(source)}`,
           hops: [...hops, hop],
-        });
+        }, sourceExpressions(argument, source.re), functionStart(callerLines, site.line, callerLang), site.line, callerLines, callerLang, site.file));
+        continue;
+      }
+
+      // `show(await find(id))`: what is passed on is what `find` answers.
+      const own = this._projectCall(argument, callerLines, callerLang, site.file);
+      if (own) {
+        const through = this._throughFunction(own, argument, name, site.line - 1, callerLines, [...hops, hop], depth + 1, site.file, callerLang);
+        if (!through) return null;
+        verdicts.push(through);
         continue;
       }
 
@@ -745,12 +971,14 @@ function carriedValue(expr, lang) {
   let text = String(expr)
     .replace(/[\w$.]+\.map\(\s*\([^()]*\)\s*=>\s*(?:'(?:\?|%s)'|"(?:\?|%s)"|`[$:]\$\{\s*\w+\s*(?:\+\s*\w+\s*)?\}`)\s*\)/g, '0')
     .replace(/(["'])[,\s]*(?:\?|%s)[,\s]*\1\s*(?:for\s+\w+\s+in\s+[\w.]+|\*\s*len\([\w.]+\))/g, '0')
-    .replace(/\[\s*(["'])(?:\?|%s)\1\s*\]\s*\*\s*len\([\w.]+\)/g, '0');
+    .replace(/\[\s*(["'])(?:\?|%s)\1\s*\]\s*\*\s*len\([\w.]+\)/g, '0')
+    .replace(/(?<![\w$.])0\.join\(\s*(?:'[^']*'|"[^"]*")\s*\)/g, '0');
   if (lang.id === 'py') {
     text = text.replace(/\bif\b(?:(?!\bif\b).)*?\belse\b/g, ',');
   } else {
     text = dropConditions(text);
   }
+  text = withoutFiltered(withoutLookups(text), lang);
   const compared = /[\w$.]+(?:\[[^\]]*\]|\([^()]*\))?\s*(?:===?|!==?)\s*(?:'[^']*'|"[^"]*"|[\w$.]+)/g;
   text = text.replace(compared, 'true');
   // `TABLE[req.query.x]`, but not `req.query['x']`, whose value is the caller's.
@@ -761,6 +989,62 @@ function carriedValue(expr, lang) {
     .replace(/(?<![\w$.])(?!(?:req|request|event|ctx)\.)([A-Za-z_$][\w$]*(?:\.[\w$]+)+)\[([^\][]*)\]/g, (all, owner, key) => (
       lang.sources.some((s) => s.re.test(key)) ? `${owner}[0]` : all))
     .replace(/(?<![\w$.])[A-Z][A-Z0-9_]+\.get\s*\([^()]*\)/g, (all) => (/^(?:ENV|ARGV|GET|POST|COOKIES|META|FILES|REQUEST)\./.test(all) ? all : '0'));
+}
+
+/** `ok ? clean(x) : cut(x)`: each half has its own story. Only when both call something. */
+function bothArms(expr, lang) {
+  if (lang.id !== 'js') return null;
+  const parts = splitAt(expr.replace(/;\s*$/, '').replace(/\?\?|\?\./g, (m) => (m === '??' ? '||' : '.')), ['?']);
+  const arms = parts.length === 2 ? splitAt(parts[1], [':']) : [];
+  return arms.length === 2 && arms.some((a) => /[\w$]\s*\(/.test(a)) ? arms : null;
+}
+
+/**
+ * `name.replace(/[^\\w-]+/g, '')` keeps letters, digits and dashes and drops the
+ * rest, so what comes out cannot leave the place it is put in.
+ */
+function withoutFiltered(text, lang) {
+  if (lang.id === 'py') return text.replace(/\bre\.sub\(\s*r?(["'])\[\^(?:\\[wd-]|[\w-])+\][+*]?\1\s*,\s*r?(["'])[\w-]?\2\s*,\s*[\w.]+(?:\[[^\]]*\]|\([^()]*\))*\s*\)/g, '0');
+  const re = /\.replace(?:All)?\(\s*\/\[\^(?:\\[wd-]|[\w-])+\][+*]?\/i?gi?\s*,\s*(["'`])[\w-]?\1\s*\)/;
+  for (let n = 0, hit = re.exec(text); hit && n < 20; hit = re.exec(text), n++) {
+    const start = receiverStart(text, hit.index);
+    text = `${text.slice(0, start)}0${text.slice(hit.index + hit[0].length)}`;
+  }
+  return text;
+}
+
+/** Where the value begins that a method at `end` is called on: `String(req.query.id)`, `a.b[0]`. */
+function receiverStart(text, end) {
+  let start = end;
+  for (let depth = 0; start > 0; start--) {
+    const c = text[start - 1];
+    if (')]'.includes(c)) depth++;
+    else if ('(['.includes(c)) { if (depth === 0) break; depth--; } else if (depth === 0 && !/[\w$.?!]/.test(c)) break;
+  }
+  return start;
+}
+
+/** `name.split('/')[-1]` and `.pop()`: only the last part of a path, with no folder in it. */
+function withoutFolders(text) {
+  const re = /\.split\(\s*(?:["']\/["']|\/\[[\\/]+\]\/)\s*\)\s*(?:\[\s*-1\s*\]|\.pop\(\)|\.at\(\s*-1\s*\)|\.slice\(\s*-1\s*\)\[0\])/;
+  for (let n = 0, hit = re.exec(text); hit && n < 20; hit = re.exec(text), n++) {
+    text = `${text.slice(0, receiverStart(text, hit.index))}0${text.slice(hit.index + hit[0].length)}`;
+  }
+  return text;
+}
+
+/** `files.get(path)` answers with what is in `files`, whatever `path` says. */
+function withoutLookups(text) {
+  const re = /(?<![\w$.])(?!(?:req|request|event|ctx|c|params|query|body|form|args|headers|cookies|data|payload|json)\.)([A-Za-z_$][\w$]*)\.get\(/g;
+  for (let hit = re.exec(text); hit; hit = re.exec(text)) {
+    const end = matchingParen(text, hit.index + hit[0].length - 1);
+    if (end === -1) break;
+    // `app.get('/x', handler)` registers a route. Nothing is looked up.
+    if (/=>|\bfunction\b|^\s*['"`]\//.test(text.slice(hit.index + hit[0].length, end))) continue;
+    text = text.slice(0, hit.index) + hit[1] + text.slice(end + 1);
+    re.lastIndex = hit.index + hit[1].length;
+  }
+  return text;
 }
 
 /** The cleaning steps that mean something for this rule. HTML escaping does not make a shell command safe. */
@@ -795,35 +1079,16 @@ function addressHead(expr, lang) {
   return text.split(/\s\+\s/)[0];
 }
 
-const CHECK_RE = /valid|allow|safe|check|verif|assert|sanit|startswith|is_?relative|relpath|commonpath|['"]\.\.|\.(?:test|match|includes|has|get)\s*\(|\bre\.(?:match|fullmatch)|\bnot\s+in\b|\bin\s+[A-Z_]{3,}|===|!==|==|!=/i;
-
-/** The line, if any, between the request and the call that looks like a check on the value. */
-function checkedOnTheWay(trace, lines, finding) {
-  const names = [...new Set([
-    ...trace.hops.map((h) => h.text.match(/^([\w$]+) (?:is|arrives)/)?.[1]),
-    ...(finding.traceText.match(/[A-Za-z_$][\w$]*/g) || []),
-  ].filter((n) => n && !/^(?:path|os|fs|join|resolve|req|res|request|str|String|URL|new)$/.test(n)))];
-  if (!names.length) return null;
-  const word = new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replaceAll('$', '\\$')).join('|')})(?![\\w$])`);
-  const here = trace.hops.filter((h) => h.file === finding.file).map((h) => h.line);
-  const from = trace.hops.some((h) => h.file !== finding.file) ? finding.line - 40 : Math.min(...here);
-  const code = (l) => l.replace(/(?:\/\/|(?<=\s)#).*$/, '').replace(/typeof\s+[\w$.]+\s*[!=]==?\s*['"]\w+['"]/g, '')
-    .replace(/[\w$.]+\s*[!=]==?\s*(?:null|undefined|None|''|"")/g, '').replace(/\b(?:query|args|params|form|headers|searchParams|environ)\.get\s*\(/g, '(');
-  for (let i = Math.max(from, 1); i < finding.line; i++) {
-    const line = code(lines[i - 1] || '');
-    if (word.test(line) && CHECK_RE.test(line)) return i;
-  }
-  return null;
-}
-
 /** A check against a fixed list, which decides the value without wrapping it. */
 function allowlisted(expr, lang) {
+  // `ok ? a : b` was already read arm by arm.
+  if (lang.id === 'py' ? /\bif\b/.test(expr) : /\?(?![.?])/.test(expr)) return null;
   return lang.sanitizers.find((s) => /allowlist/.test(s.what) && s.re.test(expr)) || null;
 }
 
 /** An expression with every cleaned call replaced by a plain value. */
 function withoutCleaned(expr, lang, rule) {
-  let text = String(expr);
+  let text = /^PATH/.test(rule) ? withoutFolders(String(expr)) : String(expr);
   for (const { re, what } of sanitizersFor(lang, rule)) {
     if (/allowlist/.test(what)) continue;
     for (let guard = 0; guard < 20; guard++) {
@@ -834,6 +1099,249 @@ function withoutCleaned(expr, lang, rule) {
       const start = hit.index - /[\w$.]*$/.exec(text.slice(0, hit.index))[0].length;
       text = `${text.slice(0, start)}0${text.slice(close + 1)}`;
     }
+  }
+  return text;
+}
+
+/**
+ * Lines with one statement each. `(req, res) => { const id = req.query.id;
+ * db.query(id); }` is three steps, and a walk from line to line sees none of
+ * them. `origin` holds the line number each step has in the file.
+ */
+export function oneStepPerLine(lines, lang) {
+  if (lang?.id !== 'js') return lines;
+  const steps = [];
+  steps.origin = [];
+  let inTemplate = false;
+  let inComment = false;
+  lines.forEach((line, i) => {
+    const pieces = !inTemplate && !inComment && line.length < 5000 && /[;{]\s*[^\s;})\]]/.test(line) ? splitSteps(line) : [line];
+    for (const piece of pieces) { steps.push(piece); steps.origin.push(i + 1); }
+    if (((line.replace(/\\./g, '').match(/`/g) || []).length) % 2) inTemplate = !inTemplate;
+    if (line.lastIndexOf('/*') > line.lastIndexOf('*/')) inComment = true;
+    else if (line.includes('*/')) inComment = false;
+  });
+  return steps;
+}
+
+function splitSteps(line) {
+  const out = [];
+  const stack = [];
+  let quote = null;
+  let start = 0;
+  const cut = (at) => { if (line.slice(start, at).trim()) { out.push(line.slice(start, at)); start = at; } };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+      else if (quote === '`' && c === '$' && line[i + 1] === '{') { stack.push('`'); quote = null; i++; }
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { quote = c; continue; }
+    if (c === '/' && line[i + 1] === '/') break;
+    if (c === '/' && /(?:^|[(,=!&|?:;{}[]|\breturn)\s*$/.test(line.slice(0, i))) {
+      const end = /^\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//.exec(line.slice(i));
+      if (end) { i += end[0].length - 1; continue; }
+    }
+    if (c === '(' || c === '[') stack.push(c);
+    else if (c === '{') {
+      const block = /(?:\)|=>|\b(?:else|try|finally|do))\s*$/.test(line.slice(0, i)) || !line.slice(0, i).trim();
+      stack.push(block ? 'block' : '{');
+      if (block) cut(i + 1);
+    } else if (c === ')' || c === ']') stack.pop();
+    else if (c === '}') {
+      const top = stack.pop();
+      if (top === '`') quote = '`';
+      else if (top === 'block') cut(i);
+    } else if (c === ';' && (stack.length === 0 || stack.at(-1) === 'block')) cut(i + 1);
+  }
+  // The end of a block stays with what follows it: `});`, `} else {`.
+  if (line.slice(start).trim() || out.length === 0) out.push(line.slice(start));
+  return out;
+}
+
+/** The step a finding is about, on a line that holds several. */
+function stepOf(lines, finding) {
+  if (!lines.origin) return finding.line;
+  const first = lines.origin.indexOf(finding.line);
+  if (first === -1) return finding.line;
+  let at = first;
+  while (lines.origin[at + 1] === finding.line) at++;
+  if (at === first) return first + 1;
+  if (finding.column) {
+    let column = 0;
+    for (let k = first; k <= at; k++) if ((column += lines[k].length) >= finding.column) return k + 1;
+  }
+  const seen = String(finding.matched || '').trim().slice(0, 24);
+  for (let k = first; k <= at; k++) if (seen && lines[k].includes(seen)) return k + 1;
+  return at + 1;
+}
+
+/** Zod types that leave no room for text of the caller's own. */
+const ZOD_FIXED = /\.(?:enum|nativeEnum|literal|number|int|boolean|bigint|date|uuid|guid|cuid2?|ulid|nanoid|datetime)\s*\(|\bcoerce\.(?:number|boolean|bigint|date)\b/;
+
+/**
+ * What a zod schema lets through for one field. `z.string()` checks the type
+ * and passes any text, so only the field's own rule can settle the question.
+ */
+function zodField(rhs, name, use, lines) {
+  const call = /(?<![\w$.])([\w$.]*[\w$)])?\s*\.(?:safeParse|parse)(?:Async)?\s*\(/.exec(rhs);
+  if (!call || /^JSON$/.test(call[1] || '')) return null;
+  let spec = rhs;
+  if (!/\bz\s*\./.test(rhs)) {
+    const owner = (call[1] || '').split('.')[0];
+    const at = lines.findIndex((l) => owner && new RegExp(`(?<![\\w$.])${owner.replaceAll('$', '\\$')}\\s*(?::[^=]+)?=`).test(l));
+    if (at === -1 || !/\bz\s*\./.test(lines.slice(at, at + 3).join(' '))) return null;
+    spec = '';
+    for (let i = at; i < lines.length && i < at + 40; i++) {
+      spec += ` ${lines[i]}`;
+      if ((spec.match(/[({]/g) || []).length <= (spec.match(/[)}]/g) || []).length && /;\s*$|\)\s*$/.test(spec)) break;
+    }
+  }
+  const field = new RegExp(`(?<![\\w$.])${name.replaceAll('$', '\\$')}(?:\\??\\.data)?\\??\\.([A-Za-z_$][\\w$]*)`).exec(use)?.[1] ?? name;
+  const start = new RegExp(`(?<![\\w$])${field.replaceAll('$', '\\$')}\\s*:\\s*(?=z\\b)`).exec(spec);
+  if (!start && /\.object\s*\(/.test(spec)) return 'unknown';
+  let rule = start ? spec.slice(start.index + start[0].length) : spec.slice(spec.search(/\bz\s*\./));
+  rule = rule.slice(0, endOfField(rule));
+  if (ZOD_FIXED.test(rule)) return 'settles';
+  const shape = /\.regex\(\s*\/((?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+)\/([a-z]*)/.exec(rule);
+  if (shape) return { shape };
+  return /\.(?:refine|transform|superRefine|pipe)\s*\(/.test(rule) ? 'unknown' : /\.(?:string|any|unknown|url|email)\s*\(/.test(rule) ? 'open' : 'unknown';
+}
+
+function endOfField(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if ('([{'.includes(text[i])) depth++;
+    else if (')]}'.includes(text[i]) && --depth < 0) return i;
+    else if ((text[i] === ',' || text[i] === ';') && depth === 0) return i;
+  }
+  return text.length;
+}
+
+/** Names an expression reads, not counting property names. */
+function valueNames(expr, lang) {
+  const names = remainingInputs(expr, lang);
+  return names.length ? names : identifiersIn(expr, lang).slice(0, 1);
+}
+
+/** How `name` is written on the line that uses it: `sort`, or `body.sort`. */
+function usedAs(name, line) {
+  const word = new RegExp(`(?<![\\w$.])${name.replaceAll('$', '\\$')}(?![\\w$])((?:\\??\\.[A-Za-z_$][\\w$]*(?!\\s*\\()|\\[\\s*(?:'[^']*'|"[^"]*"|\\d+)\\s*\\])*)`, 'g');
+  const found = [...line.matchAll(word)].map((m) => `${name}${m[1]}`);
+  // `sort=sort` and `{ sort: sort }` name it once more.
+  const forms = [...new Set(found)];
+  return forms.length ? forms.slice(0, 4) : [name];
+}
+
+/** The request values an expression reads, as they are written. */
+function sourceExpressions(expr, re) {
+  const all = [...String(expr).matchAll(new RegExp(re.source, `${re.flags.replace('g', '')}g`))].map((m) => {
+    const rest = String(expr).slice(m.index + m[0].length);
+    const more = /^(?:\??\.[A-Za-z_$][\w$]*(?!\s*\()|\[\s*(?:'[^']*'|"[^"]*"|\d+)\s*\]|\.get\(\s*(?:'[^']*'|"[^"]*")\s*\)|(?<=\()(?:'[^']*'|"[^"]*")\))*/.exec(rest)[0];
+    return `${m[0]}${more}`;
+  });
+  return [...new Set(all)].slice(0, 4);
+}
+
+/** Index of the first line of the outermost function around `line`. */
+function functionStart(lines, line, lang) {
+  if (lang.id !== 'py') return Math.min(...openers(lines, line));
+  let own = indentOf(lines[line - 1] || '');
+  for (let i = line - 2; i >= 0 && own > 0; i--) {
+    if (!lines[i].trim() || /^\s*[)\]}]/.test(lines[i]) || indentOf(lines[i]) >= own) continue;
+    own = indentOf(lines[i]);
+    if (/^\s*(?:async\s+)?def\s/.test(lines[i])) return i;
+  }
+  return 0;
+}
+
+/** A name that an import brought in: a module or a constant, not a value read here. */
+function isImported(lines, name, lang) {
+  const n = name.replaceAll('$', '\\$');
+  const re = lang.id === 'py'
+    ? new RegExp(`^\\s*(?:import|from)\\s.*(?<![\\w.])${n}\\b`)
+    : new RegExp(`^\\s*import\\b.*(?<![\\w$])${n}(?![\\w$]).*\\bfrom\\b|(?:const|let|var)\\s+(?:${n}|\\{[^}]*(?<![\\w$])${n}(?![\\w$])[^}]*\\})\\s*=\\s*require\\s*\\(`);
+  return lines.some((l) => l.includes(name) && re.test(l));
+}
+
+/** The folder of the script, or the object a call is made on: `db.query(...)`. */
+function isOwnObject(name, text) {
+  return /^__(?:dirname|filename|file__)$/.test(name)
+    || (/^(?:res|response|reply|db|pool|conn|connection|cursor|cur|app|router|console|logger|log)$/.test(name) && !new RegExp(`(?<![\\w$.])${name}(?!\\.)(?![\\w$])`).test(stripStrings(text)));
+}
+
+/** Whether a line opens a function that takes `name` as a parameter. */
+function declaresParameter(line, name, lang) {
+  if (!line.includes(name)) return false;
+  const word = new RegExp(`(?<![\\w$.])${name.replaceAll('$', '\\$')}(?![\\w$])`);
+  if (lang.id === 'py') {
+    const params = /^\s*(?:async\s+)?def\s+\w+\s*\((.*)/.exec(line)?.[1];
+    return Boolean(params && splitTopLevel(params).some((p) => word.test(p.split(/[:=]/)[0])));
+  }
+  const lists = [
+    ...line.matchAll(/\bfunction\b[^(]{0,80}\(([^()]*)\)/g), ...line.matchAll(/\(([^()]*)\)\s*(?::[^=(){}]{1,80})?=>/g),
+    ...line.matchAll(/(?<![\w$.)])([A-Za-z_$][\w$]*)\s*=>/g), ...line.matchAll(/^\s*(?:(?:async|static|public|private|protected)\s+)*(?!(?:if|for|while|switch|catch|with|return)\b)[A-Za-z_$][\w$]*\s*\(([^()]*)\)\s*(?::[^{]{1,80})?\{\s*$/g),
+  ];
+  return lists.some((m) => word.test(m[1].replace(/=[^,]*/g, '')));
+}
+
+/** Whether a Python line continues a call: `media=True,` names an argument there. */
+function insideCall(lines, at, lang) {
+  if (lang.id !== 'py') return false;
+  let depth = 0;
+  for (let i = at - 1; i >= 0 && i >= at - 30; i--) {
+    const text = stripStrings(lines[i] || '').replace(/#.*$/, '');
+    depth += (text.match(/[)\]}]/g) || []).length - (text.match(/[([{]/g) || []).length;
+    if (depth < 0) return true;
+    if (/^\s*(?:async\s+)?(?:def|class)\s/.test(text)) return false;
+  }
+  return false;
+}
+
+/** An assignment on line `at` that the code on `useLine` cannot see. */
+function outOfScope(lines, at, useLine, lang) {
+  const line = lines[at];
+  if (lang.id === 'py') {
+    let own = indentOf(line);
+    for (let i = at; i >= 0 && own > 0; i--) {
+      // `):` ends a signature written over several lines. It is not a block.
+      if (!lines[i].trim() || /^\s*[)\]}]/.test(lines[i]) || indentOf(lines[i]) >= own) continue;
+      own = indentOf(lines[i]);
+      if (/^\s*(?:async\s+)?def\s/.test(lines[i])) return !contains(lines, i, useLine, lang, indentOf(lines[useLine - 1] || ''));
+    }
+    return false;
+  }
+  if (!/\b(?:const|let)\b/.test(line) || /^\s*for\b/.test(line)) return false;
+  let depth = 0;
+  for (let k = at + 1; k < useLine; k++) {
+    for (const c of stripStrings(lines[k] || '')) {
+      if (c === '{') depth++;
+      else if (c === '}' && --depth < 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * A statement that builds text over several lines, as one line. Objects and
+ * functions are left alone: a value in one property says nothing of the rest.
+ */
+function wholeStatement(lines, at, lang) {
+  let text = lines[at];
+  const value = /(?:^|[^=!<>])\+?=(?![=>])\s*(.*)$/.exec(text)?.[1];
+  if (value === undefined || !/^(?:[rbuf]{0,2}["'`(]|\[|$|\\$)|[+,(]\s*$/.test(value) || /=>|\bfunction\b/.test(value)) return text;
+  const unfinished = (t) => {
+    if (lang.id === 'py' && ((t.match(/"{3}/g) || []).length % 2 || (t.match(/'{3}/g) || []).length % 2)) return true;
+    if (lang.id !== 'py' && (t.match(/(?<!\\)`/g) || []).length % 2) return true;
+    const bare = stripStrings(t);
+    return /(?:[^=!<>]=|[+\\])\s*$/.test(bare) || (bare.match(/[([]/g) || []).length > (bare.match(/[)\]]/g) || []).length;
+  };
+  for (let i = at + 1; i < lines.length && i <= at + 40; i++) {
+    const next = lines[i] || '';
+    if (!unfinished(text) && !(lang.id === 'js' && /^\s*(?:\+|\?[^.]|:|\.(?:join|concat|trim)\b)/.test(next))) break;
+    text = `${text.replace(/\\\s*$/, '')} ${next.trim()}`;
   }
   return text;
 }
@@ -902,6 +1410,31 @@ function typedAsNumber(lines, fromLine, name) {
     return typed.test(signature) && lines.slice(Math.max(0, i - 6), i).some((l) => ROUTE_DECORATOR.test(l));
   }
   return false;
+}
+
+/**
+ * `job.codec` when `job: Job` and the class says `codec: Literal['a', 'b']`.
+ * The framework turns away anything else, so the field carries no free text.
+ */
+function withoutFixedFields(text, lines, at, lang) {
+  if (lang.id !== 'py' || !/\w\.\w/.test(text)) return text;
+  let from = at;
+  while (from >= 0 && !(/^\s*(?:async\s+)?def\s/.test(lines[from] || '') && indentOf(lines[from]) < indentOf(lines[at] || ''))) from--;
+  if (from < 0) return text;
+  const signature = lines.slice(from, from + 20).join('\n').split(/\)\s*(?:->[^:]*)?:/)[0];
+  return text.replace(/(?<![\w.])([A-Za-z_]\w*)\.([A-Za-z_]\w*)(?![\w(])/g, (all, name, field) => {
+    const type = new RegExp(`(?:[(,\\s])${name}\\s*:\\s*([A-Z]\\w*)`).exec(signature)?.[1];
+    const start = type ? lines.findIndex((l) => new RegExp(`^\\s*class\\s+${type}\\s*\\(.*(?:BaseModel|Schema|Struct)\\b`).test(l)) : -1;
+    if (start === -1) return all;
+    for (let k = start + 1; k < lines.length && (!lines[k].trim() || indentOf(lines[k]) > indentOf(lines[start])); k++) {
+      const declared = new RegExp(`^\\s*${field}\\s*:\\s*(.+?)\\s*(?:=.*)?$`).exec(lines[k])?.[1];
+      if (!declared) continue;
+      const kinds = declared.replace(/^(?:Optional|List|list|Set|set)\[(.*)\]$/, '$1').split(/\s*\|\s*/);
+      return kinds.every((kind) => /^(?:Literal\[(?![^\]]*\bstr\b)[^\]]*\]|UUID\d?|int|float|bool|Decimal|date|datetime|None|(?:Positive|NonNegative|Negative|Strict)?(?:Int|Float))$/.test(kind)
+        || (/^[A-Z]\w*$/.test(kind) && lines.some((l) => new RegExp(`^class\\s+${kind}\\s*\\(.*\\bEnum\\b`).test(l)))) ? '0' : all;
+    }
+    return all;
+  });
 }
 
 /** Python route decorators: Flask, FastAPI, Starlette, Sanic and similar. */
@@ -1006,7 +1539,7 @@ const ESCAPER_DEFS = [
  * Without this, a project that fixed an XSS with its own helper kept seeing the
  * finding, which teaches people to ignore the tool.
  */
-function localEscapers(lines, lang = LANGUAGES.js) {
+function localEscapers(lines) {
   const found = [];
   const seen = new Set();
   for (const line of lines || []) {
@@ -1193,10 +1726,12 @@ function identifiersIn(line, lang = LANGUAGES.js) {
   // string would turn a dict literal or a format placeholder into an
   // identifier to chase.
   const interpolates = lang.id !== 'py' || /\bf['"]/.test(body);
-  const interpolated = interpolates
+  const inside = interpolates
     ? [...body.matchAll(new RegExp(lang.interpolation.source, 'g'))].map((m) => stripStrings(m[1])).join(' ')
     : '';
-  const scope = interpolated || stripStrings(body);
+  // What the strings are joined to counts as well: `query + f"... {x}"`.
+  const joined = inside ? (stripStrings(body).match(/(?:^|[+(,=])\s*[A-Za-z_$][\w$.]*(?=\s*\+)|(?<=\+\s*)[A-Za-z_$][\w$.]*(?!\s*\()/g) || []).join(' ') : '';
+  const scope = inside ? `${inside} ${joined}` : stripStrings(body);
 
   const names = [];
   for (const match of scope.matchAll(/\b([A-Za-z_$][\w$]*)\b(?!\s*\()/g)) {
@@ -1260,7 +1795,13 @@ function destructuredAcrossLines(lines, index, name) {
 function assignmentTo(name, line, lang = LANGUAGES.js) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+  // `parts.push(x)` adds to what the list already held.
+  const added = line.match(new RegExp(`^\\s*${escaped}\\.(?:push|append|unshift|extend)\\((.+)\\)\\s*;?\\s*$`));
+  if (added) return `${name} + ${added[1]}`;
+
   if (lang.id === 'py') {
+    const grown = line.match(new RegExp(`(?:^|:)\\s*${escaped}\\s*\\+=\\s*(.+?)\\s*$`));
+    if (grown) return `${name} + ${grown[1]}`;
     // `name = expr`, with an optional annotation. Python has no declaration
     // keyword, so the bare form is the only form.
     const assigned = line.match(new RegExp(`^\\s*${escaped}\\s*(?::[^=]+)?=\\s*(.+?)\\s*$`));
@@ -1281,13 +1822,17 @@ function assignmentTo(name, line, lang = LANGUAGES.js) {
   const declaration = line.match(new RegExp(`(?:const|let|var)\\s+${escaped}\\s*(?::[^=]+)?=\\s*(.+?);?\\s*$`));
   if (declaration) return declaration[1];
 
-  // Also inside `if (...) x = y;`, `try { x = y; }` and `x += y`.
-  const reassignment = line.match(new RegExp(`(?:^|[;{)&|(]|\\belse\\b)\\s*${escaped}\\s*(\\+|\\|\\||\\?\\?|&&)?=(?![=>])\\s*([^;]+?)\\s*(?:;.*|\\}.*)?$`));
-  if (reassignment) return reassignment[1] ? `${name} ${reassignment[1]} ${reassignment[2]}` : reassignment[2];
+  // `for (const name of expr)` binds too.
+  const loop = line.match(new RegExp(`\\bfor\\s*(?:await\\s*)?\\(\\s*(?:const|let|var)\\s+(?:${escaped}|[\\[{][^\\]}]*(?<![\\w$])${escaped}(?![\\w$])[^\\]}]*[\\]}])\\s+of\\s+(.+?)\\)\\s*\\{?\\s*$`));
+  if (loop) return loop[1];
 
   // const { name } = expr  /  const { other: name } = expr
   const destructured = line.match(new RegExp(`(?:const|let|var)\\s*\\{[^}]*\\b${escaped}\\b[^}]*\\}\\s*=\\s*(.+?);?\\s*$`));
   if (destructured) return destructured[1];
+
+  // Also inside `if (...) x = y;`, `try { x = y; }` and `x += y`.
+  const reassignment = line.match(new RegExp(`(?:^|[;{)&|(]|\\belse\\b)\\s*${escaped}\\s*(\\+|\\|\\||\\?\\?|&&)?=(?![=>])\\s*([^;]+?)\\s*(?:;.*|\\}.*)?$`));
+  if (reassignment) return reassignment[1] ? `${name} ${reassignment[1]} ${reassignment[2]}` : reassignment[2];
 
   return null;
 }
@@ -1298,16 +1843,6 @@ function assignmentTo(name, line, lang = LANGUAGES.js) {
 
 /** Statement keywords whose parenthesised head is not a parameter list. */
 const CONTROL_FLOW = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'do', 'else']);
-
-/** Ways a function acquires a name and a parameter list. */
-const FUNCTION_DEF = [
-  /(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/,
-  /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>/,
-  /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\s*\*?\s*\(([^)]*)\)/,
-  /this\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>/,
-  /this\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\s*\(([^)]*)\)/,
-  /^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{/,
-];
 
 /**
  * Every function definition above `lineNum` whose body still contains it,
@@ -1364,7 +1899,7 @@ function contains(lines, defIndex, lineNum, lang, targetIndent) {
 
     for (let j = defIndex + 1; j < lineNum - 1; j++) {
       const line = lines[j];
-      if (!line.trim() || lang.comment.test(line)) continue;
+      if (!line.trim() || lang.comment.test(line) || /^\s*[)\]}]/.test(line)) continue;
       // A line back at or above the def's own indent closed the body.
       if (indentOf(line) <= defIndent) return false;
     }
@@ -1454,7 +1989,7 @@ function buildCallIndex(files, rootPath, cache) {
     let lines;
     if (cache.has(file)) lines = cache.get(file);
     else {
-      try { lines = fs.readFileSync(file, 'utf-8').split('\n'); } catch { lines = null; }
+      try { lines = oneStepPerLine(fs.readFileSync(file, 'utf-8').split('\n'), languageFor(file)); } catch { lines = null; }
       cache.set(file, lines);
     }
     if (!lines) continue;

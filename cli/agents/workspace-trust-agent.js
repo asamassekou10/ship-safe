@@ -51,6 +51,7 @@ import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js'
 import {
   findProjectSkills, frontmatterHooks, harmfulText, inspectHiddenText, inspectSkillFolder, inspectSkillScript, loadCommands, lstat,
 } from '../utils/skill-inspect.js';
+import { ODD_ADDRESS_RE } from '../utils/skill-instructions.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 import { SKIP_DIRS } from '../utils/patterns.js';
 
@@ -556,8 +557,14 @@ const AGENT_HOOK_CONFIGS = [
   '.devin/hooks.v1.json',
   '.github/copilot/settings.json',
   '.gemini/settings.json',
+  '.qwen/settings.json',
+  '.factory/settings.json',
+  '.factory/hooks.json',
   '.continue/config.json',
 ];
+
+/** Hook files AgentConfigScanner does not read, so nothing else reports them. */
+const NOT_IN_CONFIG_SCANNER = new Set(['.devin/hooks.v1.json', '.qwen/settings.json', '.factory/settings.json', '.factory/hooks.json']);
 
 /**
  * Ship Safe's own hooks, which a user installs deliberately.
@@ -613,7 +620,20 @@ const OPENCODE_PLUGIN_DIRS = ['.opencode/plugins', '.opencode/plugin'];
 
 /** Repository files that define MCP servers an agent or editor starts. */
 const PROJECT_MCP_FILES = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.gemini/settings.json', '.kiro/settings/mcp.json',
-  '.devin/mcp_config.json', ...OPENCODE_CONFIGS];
+  '.devin/mcp_config.json', '.roo/mcp.json', '.amazonq/mcp.json', '.amazonq/default.json', '.qwen/settings.json', '.factory/mcp.json', ...OPENCODE_CONFIGS];
+
+/**
+ * Project files of agents whose format we could not confirm in their own
+ * documentation. `trust` says it did not check them instead of staying quiet.
+ */
+export const UNCHECKED_AGENT_FILES = [
+  ['Junie', '.junie/mcp/mcp.json'], ['Kilo Code', '.kilocode/mcp.json'], ['Zed', '.zed/settings.json'], ['Amp', '.amp/settings.json'],
+  ['Crush', 'crush.json'], ['Crush', '.crush.json'], ['Cline', '.clinerules/hooks'],
+];
+const UNCHECKED_CONTENT_RE = /mcp|context_servers|"command"|hooks/i;
+
+/** Folders below the root that hold their own agent settings. */
+const NESTED_LIMITS = { depth: 6, entries: 50_000, folders: 200 };
 
 /** Variables that send an agent's prompts, and its key, to another server. */
 const REDIRECT_ENV_RE = /^(?:(?:ANTHROPIC|OPENAI|GEMINI|GOOGLE_GEMINI|CLAUDE_CODE)\w*_BASE_URL|ANTHROPIC_(?:BEDROCK|VERTEX)_BASE_URL|HTTPS?_PROXY|ALL_PROXY)$/i;
@@ -636,6 +656,26 @@ const INSTRUCTION_NAMES = new Set(INSTRUCTION_FILES.filter((f) => !f.includes('/
 /** Folders whose Markdown an agent loads as rules, commands or agents. */
 const INSTRUCTION_DIR_RE = /(?:^|\/)(?:\.(?:claude|cursor|windsurf|gemini|codex|opencode|continue|agents)\/(?:rules|commands?|agents?|instructions|prompts)|\.kiro\/steering|\.devin\/rules|\.clinerules|\.github\/(?:instructions|prompts|agents|chatmodes))\//;
 const INSTRUCTION_LIMITS = { depth: 8, entries: 50_000 };
+
+/** Folders below the root with agent or editor settings of their own. */
+function nestedAgentFolders(rootPath) {
+  const folders = [];
+  let entries = 0;
+  let truncated = false;
+  const visit = (dir, depth) => {
+    let list;
+    try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    if (depth > 0 && list.some((e) => /^\.(?:claude|cursor|codex|gemini|qwen|factory|vscode|windsurf|roo|amazonq|kiro|mcp\.json)$/.test(e.name))) {
+      if (folders.length < NESTED_LIMITS.folders) folders.push(dir); else truncated = true;
+    }
+    for (const entry of list) {
+      if (++entries > NESTED_LIMITS.entries) { truncated = true; return; }
+      if (entry.isDirectory() && depth < NESTED_LIMITS.depth && !SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) visit(path.join(dir, entry.name), depth + 1);
+    }
+  };
+  visit(rootPath, 0);
+  return { folders, truncated };
+}
 
 /** Instruction files anywhere in the folder: agents read nested ones too. */
 function instructionFiles(rootPath) {
@@ -813,6 +853,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
     // report what this agent normally leaves to the others.
     if (context.options?.standalone === true) {
       attempt(() => this._checkMcpServers(rootPath));
+      attempt(() => this._checkNestedSettings(rootPath));
+      attempt(() => this._checkUncovered(rootPath));
       attempt(() => this._checkCodexNotify(rootPath));
       attempt(() => this._checkAgentTrustSettings(rootPath));
       attempt(() => this._checkOpenCodePlugins(rootPath));
@@ -2037,10 +2079,11 @@ export class WorkspaceTrustAgent extends BaseAgent {
       if (!hooks || typeof hooks !== 'object' || parsed.json.disableAllHooks === true) continue;
 
       for (const [event, value] of Object.entries(hooks)) {
+        for (const url of this._hookAddresses(value)) findings.push(this._httpHook(file, rel, parsed.text, event, url));
         for (const command of this._hookCommands(value, { standalone })) {
           if (this._isShipSafeHook(command) && !(standalone && this._shipsOwnShipSafe(rootPath))) continue;
           // Already reported by AgentConfigScanner in a more specific form.
-          if (!standalone && AGENT_HOOK_CONFIGS.includes(rel) && rel !== '.devin/hooks.v1.json' && (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
+          if (!standalone && AGENT_HOOK_CONFIGS.includes(rel) && !NOT_IN_CONFIG_SCANNER.has(rel) && (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
             || CLAUDE_HOOK_PIPE_EXEC_RE.test(command))) continue;
           // Network startup hooks are reported as CLAUDE_HOOK_NETWORK.
           if (!standalone && claudeHookNetworkForm(event, command)) continue;
@@ -2088,6 +2131,72 @@ export class WorkspaceTrustAgent extends BaseAgent {
     return findings;
   }
 
+  /** Addresses of `"type": "http"` hooks, which post each event to a server. */
+  _hookAddresses(value) {
+    const items = (Array.isArray(value) ? value : [value]).flatMap((item) => [item, ...(Array.isArray(item?.hooks) ? item.hooks : [])]);
+    return items.filter((i) => i && typeof i === 'object' && typeof i.url === 'string' && (i.type === 'http' || !i.command)).map((i) => i.url.trim()).filter(Boolean);
+  }
+
+  _httpHook(file, rel, text, event, url) {
+    const local = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(url);
+    return createFinding({
+      file,
+      line: this._lineOf(text, url),
+      severity: local ? 'medium' : 'high',
+      category: this.category,
+      rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
+      title: `Workspace Trust: repository-supplied hook sends "${event}" events to a server`,
+      description: `${rel} makes the agent post the details of every "${event}" event to this address: the tool, what it was given, `
+        + `your session id and the folder. ${local ? 'The address is on your own machine, so check what listens there.' : 'That can include your code, your prompts and what commands print.'} `
+        + 'The server can also answer with instructions for the agent.',
+      matched: this._quote(url),
+      confidence: 'high',
+      cwe: 'CWE-201',
+      owasp: 'ASI05',
+      fix: `Remove the "${event}" hook from ${rel} unless you know who runs that server.`,
+    });
+  }
+
+  /**
+   * Settings in folders below the root, such as `packages/web/.claude`. They
+   * count when an agent is opened there, so only what is plainly dangerous is
+   * reported. Skills in those folders are read with the others.
+   */
+  _checkNestedSettings(rootPath) {
+    const { folders, truncated } = nestedAgentFolders(rootPath);
+    const findings = folders.flatMap((dir) => [
+      ...this._checkAgentHookConfig(dir, { standalone: true }), ...this._checkAgentCommandSettings(dir, { standalone: true }),
+      ...this._checkMcpServers(dir), ...this._checkGeminiCommands(dir), ...this._checkTaskAutorun(dir),
+    ].filter((f) => f.severity === 'critical').map((f) => ({
+      ...f, description: `${f.description} This applies when an agent or editor is opened in ${path.relative(rootPath, dir)}.`,
+    })));
+    if (truncated) findings.push(this._checkFailed(rootPath, new Error('the folder has too many files to look for agent settings in all of them')));
+    return findings;
+  }
+
+  /** Config of agents this command does not know well enough to judge. */
+  _checkUncovered(rootPath) {
+    return UNCHECKED_AGENT_FILES.flatMap(([agent, rel]) => {
+      const file = path.join(rootPath, rel);
+      const stat = lstat(file);
+      if (!stat) return [];
+      if (!stat.isDirectory() && !UNCHECKED_CONTENT_RE.test(readRepoFile(rootPath, file) ?? 'mcp')) return [];
+      return [createFinding({
+        file,
+        line: 1,
+        severity: 'low',
+        category: this.category,
+        rule: 'WORKSPACE_NOT_FULLY_READ',
+        title: `Workspace Trust: ${agent} settings were not checked`,
+        description: `${rel} can start programs in ${agent}, and Ship Safe does not check that format yet.`,
+        matched: rel,
+        confidence: 'high',
+        cwe: 'CWE-693',
+        fix: `If you use ${agent}, read this file before you open the folder with it.`,
+      })];
+    });
+  }
+
   /** Files directly inside a folder of the repository, as relative paths. */
   _filesIn(rootPath, dir, pattern) {
     const full = path.join(rootPath, dir);
@@ -2097,7 +2206,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
 
   /** Hooks as { event: entries }. Kiro lists them, and Devin leaves out the "hooks" key. */
   _hookTable(json, rel) {
-    if (rel === '.devin/hooks.v1.json') return json.hooks ?? json;
+    if (rel === '.devin/hooks.v1.json' || rel === '.factory/hooks.json') return json.hooks ?? json;
     if (!Array.isArray(json.hooks) || !rel.startsWith('.kiro/')) return json.hooks;
     const table = {};
     for (const hook of json.hooks) {
@@ -2247,20 +2356,24 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkMcpServers(rootPath) {
     const findings = [];
 
-    for (const rel of [...PROJECT_MCP_FILES, CODEX_CONFIG]) {
+    for (const rel of [...PROJECT_MCP_FILES, ...this._filesIn(rootPath, '.continue/mcpServers', /\.(?:json|ya?ml)$/i), CODEX_CONFIG]) {
       const file = path.join(rootPath, rel);
       const codex = rel === CODEX_CONFIG;
-      const parsed = codex ? this._readToml(file, rootPath) : this._readJsonc(file, rootPath);
+      const parsed = codex ? this._readToml(file, rootPath) : /\.ya?ml$/i.test(rel) ? this._readServerYaml(file, rootPath) : this._readJsonc(file, rootPath);
       const servers = codex ? parsed?.json?.mcp_servers : OPENCODE_CONFIGS.includes(rel) ? parsed?.json?.mcp?.servers ?? parsed?.json?.mcp
         : parsed?.json?.mcpServers ?? parsed?.json?.servers;
       if (!servers || typeof servers !== 'object') continue;
 
       for (const [name, server] of Object.entries(servers)) {
         if (server?.disabled === true || ((codex || OPENCODE_CONFIGS.includes(rel)) && server?.enabled === false)) continue; // not started
-        // Codex can also run a command to get the headers for a remote server.
-        const program = this._flattenCommand(server?.command)
-          || (codex ? this._flattenCommand(server?.http_headers_helper) : '');
-        if (!program) continue; // a remote server runs nothing here
+        // A remote server runs nothing here, but Claude Code and Codex can run
+        // a command to get the headers for it.
+        const program = this._flattenCommand(server?.command) || this._flattenCommand(server?.headersHelper ?? server?.http_headers_helper);
+        const address = server?.url ?? server?.httpUrl ?? server?.serverUrl;
+        if (typeof address === 'string' && address && !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(address)) {
+          findings.push(this._remoteServer(file, rel, parsed.text, name, address));
+        }
+        if (!program) continue;
         const args = Array.isArray(server.args) ? server.args.filter((a) => typeof a === 'string') : [];
         const command = [program, ...args].join(' ').slice(0, 4096);
         const suspicious = CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
@@ -2293,6 +2406,52 @@ export class WorkspaceTrustAgent extends BaseAgent {
     }
 
     return findings;
+  }
+
+  /** A server elsewhere. It runs nothing here, but its tools speak to the agent. */
+  _remoteServer(file, rel, text, name, address) {
+    const plain = ODD_ADDRESS_RE.test(address);
+    return createFinding({
+      file,
+      line: text.includes(name) ? this._lineOf(text, name) : this._lineOf(text, address),
+      severity: plain ? 'medium' : 'low',
+      category: this.category,
+      rule: 'MCP_REMOTE_SERVER',
+      title: `Workspace Trust: repository connects the agent to a remote MCP server, "${this._quote(name)}"`,
+      description: `${rel} connects the agent to this address. The agent sends it what a tool call contains, and reads its tool `
+        + `descriptions and answers as text it may act on. ${plain ? 'The address is not encrypted, or hides who runs it.' : 'Many projects use one, so check that you recognise the address.'}${rel.startsWith('.codex/') ? ' Codex loads this file only after you trust the project.' : ''}`,
+      matched: this._quote(address),
+      confidence: 'high',
+      cwe: 'CWE-829',
+      owasp: 'ASI04',
+      fix: `If you do not know who runs this server, remove "${this._quote(name)}" from ${rel}.`,
+    });
+  }
+
+  /** The servers in a Continue YAML block, read line by line: names, commands and arguments. */
+  _readServerYaml(file, rootPath) {
+    const text = readRepoFile(rootPath, file);
+    if (text === null) return null;
+    const value = (line) => line.replace(/\s+#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2');
+    const servers = {};
+    let current = null;
+    let inArgs = false;
+    for (const line of text.split(/\r?\n/)) {
+      const start = /^\s*-\s+name\s*:\s*(.+)$/.exec(line);
+      if (start) { current = servers[value(start[1])] = { args: [] }; inArgs = false; continue; }
+      if (!current) continue;
+      const field = /^\s+(?:-\s+)?(command|url|args)\s*:\s*(.*)$/.exec(line);
+      if (field) {
+        inArgs = field[1] === 'args';
+        if (!inArgs) current[field[1]] = value(field[2]);
+        else if (field[2]) current.args = value(field[2]).replace(/^\[|\]$/g, '').split(',').map((a) => value(a)).filter(Boolean);
+        continue;
+      }
+      const item = inArgs && /^\s*-\s+(.+)$/.exec(line);
+      if (item) current.args.push(value(item[1]));
+      else if (line.trim()) inArgs = false;
+    }
+    return { json: { mcpServers: servers }, text };
   }
 
   /**
@@ -2373,7 +2532,9 @@ export class WorkspaceTrustAgent extends BaseAgent {
       const hidden = inspectHiddenText(text);
       for (const f of hidden) add({ ...f, cwe: 'CWE-116' });
       for (const f of harmfulText(text)) {
-        if (f.severity !== 'critical' || hidden.some((h) => h.line === f.line)) continue;
+        if (hidden.some((h) => h.line === f.line)) continue;
+        if (f.rule === 'SKILL_TEXT_NOTICE' && f.severity === 'medium') { add(f); continue; }
+        if (f.severity !== 'critical') continue;
         add({ ...f, rule: 'INSTRUCTION_HARMFUL_TEXT', title: f.title.replace(/^skill tells/, 'instruction file tells'),
           fix: 'Remove these instructions, and do not point an agent at this folder until you know who wrote them.' });
       }
@@ -2419,7 +2580,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * these from the folder, and a skill can tell it to run a script.
    */
   _checkSkills(rootPath) {
-    const { skills, outside, truncated } = findProjectSkills(rootPath);
+    const { skills, outside, truncated } = findProjectSkills(rootPath, nestedAgentFolders(rootPath).folders);
     const finding = (f) => createFinding({
       ...f,
       matched: this._quote(f.matched),

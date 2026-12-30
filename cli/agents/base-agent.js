@@ -346,6 +346,14 @@ export function postureFindings(findings, { includeNonProduction = false } = {})
   });
 }
 
+/** The code from one point on, with the next lines when the call goes on there. */
+function argumentFrom(line, lines, at, from) {
+  const rest = line.slice(from, from + 2000);
+  if (/[)\]]/.test(rest) && (rest.split('`').length % 2)) return rest;
+  if (!/^\s*$|`[^`]*$|"{3}|'{3}|[+(,]\s*$/.test(rest)) return rest;
+  return [rest, ...lines.slice(at + 1, at + 30)].join(' ').slice(0, 4000);
+}
+
 /** Text up to the comma or bracket that ends the argument it starts with. */
 function firstArgument(line) {
   let depth = 0;
@@ -689,7 +697,7 @@ export class BaseAgent {
           // The one argument that decides whether the call is dangerous.
           if (p.argument) {
             const from = p.argument === 'first' ? match.index + match[0].length : match.index;
-            finding.traceText = p.argument === 'match' ? match[0] : firstArgument(line.slice(from, from + 2000));
+            finding.traceText = p.argument === 'match' ? match[0] : firstArgument(argumentFrom(line, lines, i, from));
           }
           // One line of code, and nothing about who can reach it. See
           // utils/critical-evidence.js for what that is allowed to claim.

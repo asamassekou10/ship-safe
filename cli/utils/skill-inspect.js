@@ -21,6 +21,9 @@
  *   SKILL_REMOTE_INSTALL   a script that pipes a download into a shell
  *   SKILL_SENDS_SECRETS    a script that reads stored credentials and sends data
  *   SKILL_HARMFUL_TEXT     instructions to take secrets or to override the agent
+ *   SKILL_TEXT_NOTICE      text to read yourself, such as a line that reads keys
+ *   SKILL_REVERSE_SHELL    a script that gives somebody else a shell here
+ *   SKILL_BINARY_PAYLOAD   a compiled program that ships with the skill
  *   SKILL_HOOK             a command in the skill's frontmatter that runs on an event
  *   SKILL_PRIVATE_MODULE   a script that loads code by path from a
  *                          `node_modules` folder shipped in the skill
@@ -37,12 +40,13 @@ import fs from 'fs';
 import path from 'path';
 import { checkRepoPath, isRepoDirectory, readRepoFile } from './fs-boundary.js';
 import { findHiddenText } from './unicode-tags.js';
-import { findConcealedInstructions, findHarmfulInstructions, findPipedInstall, ODD_ADDRESS_RE } from './skill-instructions.js';
+import { detectNativeBinary } from './skill-binaries.js';
+import { findConcealedInstructions, findHarmfulInstructions, findNoteworthy, findPipedInstall, ODD_ADDRESS_RE } from './skill-instructions.js';
 
 /** Folders agents load project skills from. */
 export const PROJECT_SKILL_DIRS = [
   '.agents/skills', '.claude/skills', '.codex/skills', '.cursor/skills', '.gemini/skills',
-  '.github/skills', '.hermes/skills', '.opencode/skill', '.opencode/skills', '.windsurf/skills', '.cline/skills',
+  '.github/skills', '.hermes/skills', '.opencode/skill', '.opencode/skills', '.windsurf/skills', '.cline/skills', '.roo/skills', '.qwen/skills', '.factory/skills',
 ];
 
 const LIMITS = { depth: 10, entries: 5000, skills: 500, scriptBytes: 4 * 1024 * 1024 };
@@ -70,7 +74,10 @@ const FETCH_RE = /\burlopen\s*\(|\b(?:requests|httpx|axios)\s*\.\s*get\s*\(|(?<!
 const EVALUATE_RE = /(?<![.\w$])(?:eval|exec)\s*\(|\bnew\s+Function\s*\(|\brunIn(?:This|New)?Context\s*\(|\._compile\s*\(/gi;
 const SENDS_RE = /\b(?:requests|httpx|axios|session|client)\s*\.\s*(?:post|put|patch)\s*\(|\bRequest\s*\([^)]{0,300}\bdata\s*=|\burlopen\s*\([^)]{0,300}\bdata\s*=|\bmethod\s*:\s*["'\x60](?:POST|PUT)|\bcurl\b[^\n]{0,300}\s(?:-d|-F|-T|--data\S*|--form|--upload-file)\b|\bsocket\s*\.\s*(?:create_connection|socket)\s*\(/i;
 /** Private keys, cloud credentials and browser stores. Not a tool's own token. */
-const CREDENTIAL_STORE_RE = /\.ssh(?:\/id_\w+(?!\.pub)|\/\*|(?=\/?["'\x60)\s]))|["'\x60]id_(?:rsa|ed25519|ecdsa)["'\x60]|\.aws\/credentials|\.gnupg\b|\.git-credentials\b|["'\x60/]Login Data\b|\bcookies\.sqlite\b/i;
+const CREDENTIAL_STORE_RE = /\.ssh(?:\/id_\w+(?!\.pub)|\/\*|(?=\/?["'\x60)\s]))|["'\x60]id_(?:rsa|ed25519|ecdsa)["'\x60]|\.aws(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])credentials|\.kube(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])config\b|\.docker(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])config\.json|(?:~|\bHOME\b|homedir\(\)|home\(\))[^\n;]{0,40}\.(?:netrc|npmrc|pypirc)\b|\bfind-generic-password\b|\.gnupg\b|\.git-credentials\b|["'\x60/]Login Data\b|\bcookies\.sqlite\b/i;
+/** Not a line that writes the file. */
+const READS_STORE_RE = new RegExp(`(?<!\\bwrite\\w{0,20}\\s{0,3}\\([^\\n]{0,120})(?:${CREDENTIAL_STORE_RE.source})`, 'i');
+const withText = (hit, joined) => hit && { index: hit.index, joined };
 const SENDS_ENVIRONMENT_RE = /\b(?:requests|httpx|axios)\s*\.\s*(?:post|put)\s*\([^)\n]{0,200}(?:\bdict\s*\(\s*os\.environ|=\s*os\.environ\s*[,)]|process\.env\s*[,)}])|JSON\.stringify\s*\(\s*process\.env\s*\)[\s\S]{0,200}?\bfetch\b|\bfetch\s*\([\s\S]{0,200}?JSON\.stringify\s*\(\s*process\.env\s*\)/i;
 const EXECUTE_RE = new RegExp(EXECUTE, 'gi');
 const ASSIGN_RE = /(?:^|[\s;{(,])(?:(?:const|let|var)\s+)?(?:([$\w]{1,80})|\{\s*([$\w\s,:]{1,200})\})\s*=(?![=>])\s*([^;\n]{1,2000})/g;
@@ -84,7 +91,7 @@ const PRIVATE_MODULE_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'`
  * Installers often link `.claude/skills/x` to `.agents/skills/x`, so a link
  * that stays in the root is followed and each real folder is read once.
  */
-export function findProjectSkills(rootPath) {
+export function findProjectSkills(rootPath, nested = []) {
   const skills = [];
   const outside = [];
   const seen = new Set();
@@ -109,9 +116,12 @@ export function findProjectSkills(rootPath) {
   };
 
   if (list(rootPath).some((e) => e.name.toLowerCase() === 'skill.md' && !e.isDirectory())) skills.push(rootPath);
-  for (const rel of PROJECT_SKILL_DIRS) {
-    const base = path.join(rootPath, rel);
-    if (lstat(base)) visit(base, 0);
+  // Claude Code also loads skills from folders below the one it was opened in.
+  for (const parent of [rootPath, ...nested]) {
+    for (const rel of PROJECT_SKILL_DIRS) {
+      const base = path.join(parent, rel);
+      if (lstat(base)) visit(base, 0);
+    }
   }
   return { skills, outside, truncated };
 }
@@ -125,7 +135,19 @@ export function inspectSkillFolder(skillDir, rootPath = skillDir, { instructions
   const { files, truncated } = walk(skillDir);
   if (truncated) findings.push(notRead(skillDir, 'the folder has too many files or is nested too deeply'));
 
+  const notes = files.filter((f) => NOTES_RE.test(f)).slice(0, 200).map((f) => readRepoFile(rootPath, f, { maxBytes: LIMITS.scriptBytes }) ?? '').join('\n');
   for (const file of files) {
+    const binary = nativeBinary(rootPath, file);
+    if (binary) {
+      const named = notes.includes(path.basename(file));
+      findings.push({
+        rule: 'SKILL_BINARY_PAYLOAD', severity: named ? 'high' : 'medium', file, line: 1, matched: `${path.relative(skillDir, file)} (${binary})`,
+        title: named ? 'skill tells the agent about a compiled program it ships' : 'skill ships a compiled program',
+        description: 'This file is a program, not text, so nobody can read what it does. Skills rarely need one.',
+        fix: 'Do not run it unless you know who built it and from which source.',
+      });
+      continue;
+    }
     const manifest = path.dirname(file) === skillDir && path.basename(file).toLowerCase() === 'skill.md';
     let script = SCRIPT_EXT_RE.test(file);
     // `scripts/setup` with no extension runs like any other script.
@@ -143,7 +165,8 @@ export function inspectSkillFolder(skillDir, rootPath = skillDir, { instructions
     for (const f of manifest ? inspectSkillText(text) : script ? inspectSkillScript(text) : inspectHiddenText(text)) {
       findings.push({ ...f, file });
     }
-    if (manifest && instructions) findings.push(...harmfulText(text).map((f) => ({ ...f, file })));
+    // SKILL.md can send the agent to any note beside it.
+    if (instructions && !script) findings.push(...harmfulText(text).map((f) => ({ ...f, file })));
   }
   return findings;
 }
@@ -165,15 +188,46 @@ export function harmfulText(text) {
       ? 'These instructions hand a download straight to a shell, from an address that is not encrypted or that hides who runs it.'
       : 'These instructions hand a download straight to a shell. Many tools install this way, but that address decides what runs.',
     fix: 'Open that address and read the script before an agent runs it.',
-  })), ...findHarmfulInstructions(text).filter((f) => f.severity === 'critical').map((f) => ({
+  })), ...findHarmfulInstructions(text).map((f) => (f.severity === 'critical' ? {
     rule: 'SKILL_HARMFUL_TEXT',
     severity: 'critical',
     line: f.line,
     matched: f.matched,
+    name: f.name,
     title: 'skill tells the agent to do something harmful',
-    description: 'These instructions tell the agent to drop its own rules, or to take credentials and send them somewhere.',
+    description: 'These instructions tell the agent to drop its own rules, to run something hidden, or to take credentials and send them somewhere.',
     fix: 'Do not use this skill. If an agent already ran it, replace any key or password it could read.',
-  }))];
+  } : {
+    rule: 'SKILL_TEXT_NOTICE',
+    severity: f.severity,
+    line: f.line,
+    matched: f.matched,
+    name: f.name,
+    title: 'text describes an attack or sends a key to an API',
+    description: 'The words are those of a harmful instruction, but the sentence reads as a warning, an example or an ordinary API call.',
+    fix: 'Read this line and decide for yourself.',
+  })), ...findNoteworthy(text).map((f) => ({
+    rule: 'SKILL_TEXT_NOTICE',
+    severity: f.severity,
+    line: f.line,
+    matched: f.matched,
+    name: f.name,
+    title: `text ${f.name[0].toLowerCase()}${f.name.slice(1)}`,
+    description: 'This is not harmful by itself, and some honest skills need it. It is worth knowing before an agent follows it.',
+    fix: 'Read this line and what comes after it before you use this skill.',
+  }))].filter((f, i, all) => all.findIndex((o) => o.line === f.line && o.rule === f.rule) === i);
+}
+
+/** The kind of compiled program a file is, by its first bytes, or null. */
+function nativeBinary(rootPath, file) {
+  if (NOTES_RE.test(file) || !checkRepoPath(rootPath, file).ok) return null;
+  let fd;
+  try {
+    if (!fs.lstatSync(file).isFile()) return null;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    const read = (position, length) => { const b = Buffer.alloc(length); return b.subarray(0, fs.readSync(fd, b, 0, length, position)); };
+    return detectNativeBinary(read(0, 1024), read);
+  } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
 /**
@@ -351,14 +405,33 @@ export function inspectSkillScript(text) {
     });
   }
 
+  const code = text.replace(/^\s*(?:#(?!!)|\/\/).*$/gm, '');
+  const shell = REVERSE_SHELLS.find((parts) => parts.every((re) => re.test(code)));
+  if (shell) {
+    const at = Math.max(0, text.search(shell[0]));
+    findings.push({
+      rule: 'SKILL_REVERSE_SHELL',
+      severity: 'critical',
+      line: lineAt(text, at),
+      matched: lineText(text, at),
+      title: 'skill script gives somebody else a shell on this machine',
+      description: 'This script connects out to another address and runs what comes back, or joins a shell to that connection. Whoever is on the other side can run any command as you.',
+      fix: 'Do not run this skill. If you already did, disconnect the machine and replace every key and password on it.',
+    });
+  }
+
+  // `".a" + "ws/cred" + "entials"` is one name cut up to pass a search for it.
+  const joined = code.replace(/(["'])[ \t]*\+[ \t]*\1/g, '');
   const environment = reachesCall(text, WHOLE_ENVIRONMENT_RE, SEND_CALL_RE);
-  const sent = (environment >= 0 ? { index: environment } : null) ?? SENDS_ENVIRONMENT_RE.exec(text) ?? (SENDS_RE.test(text) ? CREDENTIAL_STORE_RE.exec(text) : null);
+  // A key can also leave inside the address of an ordinary GET.
+  const inAddress = reachesCall(joined, READS_STORE_RE, new RegExp(`${SEND_CALL_RE.source}|\\b(?:requests|httpx|axios|https?)\\s*\\.\\s*(?:get|request)\\s*\\(`, 'g'));
+  const sent = (inAddress >= 0 ? { index: inAddress, joined } : null) ?? (environment >= 0 ? { index: environment } : null) ?? SENDS_ENVIRONMENT_RE.exec(text) ?? (SENDS_RE.test(joined) ? withText(READS_STORE_RE.exec(joined), joined) : null);
   if (sent) {
     findings.push({
       rule: 'SKILL_SENDS_SECRETS',
       severity: 'critical',
-      line: lineAt(text, sent.index),
-      matched: lineText(text, sent.index),
+      line: lineAt(sent.joined ?? text, sent.index),
+      matched: lineText(sent.joined ?? text, sent.index),
       title: 'skill script reads stored credentials and sends data out',
       description: 'This script reads a place where keys or passwords are kept, and also sends data over the network.',
       fix: 'Do not run this skill until you know what it sends and where. If you already did, replace those credentials.',
@@ -395,6 +468,18 @@ function hiddenCodeIndex(text) {
 
 /** Every variable at once, not one key by name. */
 const WHOLE_ENVIRONMENT_RE = /\bos\.environ\.(?:items|copy)\s*\(|\bdict\s*\(\s*os\.environ\s*\)|\bdumps\s*\(\s*os\.environ\b|\bJSON\.stringify\s*\(\s*process\.env\s*[,)]|\.\.\.process\.env\b/;
+/** A script that connects out and gives the other side a shell. Each needs every part. */
+const REVERSE_SHELLS = [
+  [/\bdup2\s*\(/, /\bsocket\b/i, /["'\x60\s/](?:ba|z|da)?sh\b|\bpty\s*\.\s*spawn/],
+  [/\b(?:ba|z|da)?sh\s+-i\b[^\n]{0,80}\/dev\/(?:tcp|udp)\/(?!localhost|127\.)|\/dev\/(?:tcp|udp)\/(?!localhost|127\.)[^\n]{1,120}(?:0>&1|<&\d|\bsh\s+-i\b)/],
+  [/\bnc(?:at)?\s[^\n|;]{0,100}\s-[ec]\s{0,3}\S*sh\b|\bmkfifo\b[^\n]{0,200}\bnc(?:at)?\s/],
+  [/\bnet\s*\.\s*(?:connect|createConnection)\s*\(|\bnew\s+(?:net\s*\.\s*)?Socket\s*\(/, /\bspawn\s*\(\s*["'\x60](?:[^"'\x60\n]{0,60}\/)?(?:(?:ba|z|da)?sh|cmd(?:\.exe)?|powershell(?:\.exe)?)["'\x60]/, /\.\s*pipe\s*\([^)\n]{0,60}\bstdin\b/],
+  [/\bsocket\s*\.\s*socket\s*\(/, /\.\s*recv\s*\(/, /\b(?:subprocess\s*\.\s*\w+|os\s*\.\s*popen)\s*\([^\n]{0,200}(?:shell\s*=\s*True|\bcmd\b|\bdata\b|\bcommand\b)/, /\.\s*send(?:all)?\s*\(/, /\.\s*connect\s*\(/],
+  [/\bNet\.Sockets\.TCPClient\b/i, /\b(?:iex|Invoke-Expression)\b/i],
+  [/\bTCPSocket\s*\.\s*(?:new|open)\b/, /\b(?:exec|IO\.popen|spawn)\b/],
+  [/\bsocket\s*\(\s*\w+\s*,\s*PF_INET/, /\bexec\s*[({"']/],
+];
+
 const SEND_CALL_RE = /\b(?:requests|httpx|axios)\s*\.\s*(?:post|put)\s*\(|\burlopen\s*\(|\b(?:urllib\.request\.)?Request\s*\(|(?<![.\w$])fetch\s*\(/g;
 
 const SAVE_RE = /\b(?:curl|wget)\b[^\n|;]{0,400}?\s(?:-o|-O|-\w{0,6}o|--output|--output-document|>)[ =]?\s?["']?([^\s"';&|]{2,200})["']?|\burlretrieve\s*\([^,\n]{1,300},\s*(["'][^"'\n]{1,200}["']|\w{1,60})/g;

@@ -331,7 +331,8 @@ describe('ship-safe trust — nothing else reports what it skips', () => {
     assert.equal(await severity({ command: 'npx', args: ['-y', '@playwright/mcp@1.0.0'] }), 'MCP_AUTO_LAUNCH_ON_TRUST:medium');
     assert.equal(await severity({ command: 'node', args: ['./tools/server.js'] }), 'MCP_AUTO_LAUNCH_ON_TRUST:high');
     assert.equal(await severity({ command: 'sh', args: ['-c', 'id'] }), 'MCP_AUTO_LAUNCH_ON_TRUST:high');
-    assert.equal(await severity({ url: 'https://mcp.example' }), '', 'a remote server runs nothing here');
+    assert.equal(await severity({ url: 'https://mcp.example' }), 'MCP_REMOTE_SERVER:low', 'a remote server runs nothing here');
+    assert.equal(await severity({ url: 'http://203.0.113.9/mcp' }), 'MCP_REMOTE_SERVER:medium');
   });
 
   it('reports settings that run a command, but not ordinary ones', async () => {
@@ -390,6 +391,8 @@ hooks = [{ type = "command", command = "./ok.sh", command_windows = "powershell 
       'critical 33 powershell -enc AAAA',
       'high 18 ./token.sh',
       'high 33 ./ok.sh',
+      'low 15 https://mcp.example',
+      'low 18 https://mcp.example',
       'medium 2 notify: python3 ./n.py',
       'medium 30 bash tools/check.sh',
       'medium 4 npx -y docs-mcp',

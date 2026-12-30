@@ -12,8 +12,10 @@
 
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
+import { closing, patternSettles, readIf, splitAt } from '../utils/value-guards.js';
 
-const REQUEST = /\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b|\$_SERVER\s*\[\s*['"](?:HTTP_\w+|QUERY_STRING|REQUEST_URI|PHP_SELF|PATH_INFO)['"]/;
+// PHP itself picks the temporary name and the size of an upload.
+const REQUEST = /\$_(?:GET|POST|REQUEST|COOKIE)\b|\$_FILES\b(?!\s*\[[^\]]*\]\s*\[\s*['"](?:tmp_name|size|error)['"])|\$_SERVER\s*\[\s*['"](?:HTTP_\w+|QUERY_STRING|REQUEST_URI|PHP_SELF|PATH_INFO)['"]/;
 const ASSIGN = /^\s*(\$\w+)(?:\[[^\]]*\])?\s*(\.?)=(?!=)\s*(.*)$/;
 /** Calls that return a number, a hash or yes/no, whatever they are given. */
 const HARMLESS_CALL = /\b(?:intval|floatval|boolval|is_\w+|ctype_\w+|md5|sha1|hash|password_hash|count|strlen|isset|empty|in_array|array_key_exists)\s*\(/i;
@@ -26,6 +28,19 @@ const SINKS = [
     re: /["']\s*(?:SELECT\b.{0,2000}?\bFROM\b|INSERT\s+INTO\b|UPDATE\b.{0,500}?\bSET\b|DELETE\s+FROM\b)/i,
     safe: /\b(?:mysqli_real_escape_string|real_escape_string|pg_escape_\w+|->quote)\s*\(/,
     what: 'is written into an SQL query', fix: 'Use a prepared statement and bind the value.',
+  },
+  {
+    rule: 'PHP_SQL_INJECTION', title: 'SQL Injection: Request Value in Query', severity: 'critical', cwe: 'CWE-89', owasp: 'A03:2021',
+    // The query text was built on earlier lines. A value beside it is bound.
+    re: /\b(?:mysqli_query|mysqli_multi_query|mysqli_prepare|pg_query)\s*\(\s*\$\w+\s*,|\b(?:mysql_query|sqlite_query|pg_query)\s*\((?=\s*\$\w+\s*\))|->(?:query|multi_query|real_query|prepare|exec|execute_query|querySingle|get_results|get_row|get_var)\s*\((?=\s*\$)/,
+    safe: /(?!)/, firstArgument: true,
+    what: 'is written into an SQL query', fix: 'Use a prepared statement and bind the value.',
+  },
+  {
+    rule: 'PHP_UPLOAD_NAME', title: 'File Upload: Saved Under the Name the Sender Chose', severity: 'high', cwe: 'CWE-434', owasp: 'A04:2021',
+    re: /\bmove_uploaded_file\s*\([^,]*,/,
+    safe: /(?!)/,
+    what: 'names the saved file', fix: 'Make your own name with bin2hex(random_bytes(16)) and allow only the file types you expect. A name ending in .php is run by the server.',
   },
   {
     rule: 'PHP_COMMAND_INJECTION', title: 'Command Injection: Request Value in Shell Command', severity: 'critical', cwe: 'CWE-78', owasp: 'A03:2021',
@@ -72,34 +87,82 @@ export class PhpFlowAgent extends BaseAgent {
     const source = this.readFile(file);
     if (!source || !REQUEST.test(source)) return [];
     const lines = source.split(/\r?\n/);
+    // The first pass learns which functions are handed a request value.
+    const handed = new Map();
+    const functions = new Map();
+    lines.forEach((line, i) => {
+      const made = FUNCTION.exec(line);
+      if (made) functions.set(made[1], [...lines.slice(i, i + 15).join(' ').slice(line.indexOf('(')).split(/\)/)[0].matchAll(/\$\w+/g)].map((m) => m[0]));
+    });
+    if (functions.size) this._pass(file, lines, functions, handed, new Map());
+    return this._pass(file, lines, functions, new Map(), handed);
+  }
+
+  /** `calls` is filled with what is passed on, `given` is what was. */
+  _pass(file, lines, functions, calls, given) {
     const tainted = new Map();   // variable -> { line, cleaned: Set of rules }
     const findings = [];
+    const checks = checksIn(lines);
+    let inside = null;
 
     lines.forEach((raw, i) => {
       const line = raw.replace(/(?:^|\s)(?:\/\/|#).*$/, '');
       if (/^\s*(?:\*|\/\*)/.test(line)) return;
-      if (/^\s*(?:(?:public|private|protected|static)\s+)*function\b/.test(line)) tainted.clear();
+      const named = FUNCTION.exec(line)?.[1];
+      if (/^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\b/.test(line)) {
+        tainted.clear();
+        inside = { indent: /^\s*/.exec(line)[0].length };
+        for (const [k, origin] of given.get(named) ?? []) if (functions.get(named)[k]) tainted.set(functions.get(named)[k], { line: origin.line, cleaned: new Set(origin.cleaned) });
+      } else if (inside && /^\s*\}/.test(line) && /^\s*/.exec(line)[0].length <= inside.indent) {
+        tainted.clear();   // its names end with it
+        inside = null;
+      }
+      // `if (!in_array($page, $pages)) exit;` settles what `$page` can be from there on.
+      for (const check of checks) {
+        if (check.from !== i || !check.to) continue;
+        if (tainted.has(check.value)) { check.kept = tainted.get(check.value); tainted.delete(check.value); }
+      }
+      for (const check of checks) {
+        if (check.to === i && check.kept && check.ends && !tainted.has(check.value)) { tainted.set(check.value, check.kept); check.kept = null; }
+      }
       // Two statements on one line are two steps, not one.
-      for (const statement of statements(line)) this._step(statement, { file, raw, i, lines, tainted, findings });
+      for (const statement of statements(line)) this._step(statement, { file, raw, i, lines, tainted, findings, checks, functions, calls });
     });
     return findings;
   }
 
-  _step(statement, { file, raw, i, lines, tainted, findings }) {
-    // `if (is_numeric($id))` and an allow list settle what the value can be.
-    const guard = /\bif\s*\(.*\b(?:is_numeric|is_int|ctype_\w+|in_array|filter_var|array_key_exists)\s*\(/.test(statement);
-    if (guard) for (const name of [...tainted.keys()]) if (names(statement, name)) tainted.delete(name);
-
-    const line = carried(statement);
+  _step(statement, { file, raw, i, lines, tainted, findings, checks, functions, calls }) {
+    let line = carried(statement);
+    for (const check of checks) if (check.value.startsWith('$_') && i >= check.from && i < check.to) line = line.replaceAll(check.value, '0');
     const origin = this._origin(line, i + 1, tainted);
+    const reported = new Set();
     if (origin) {
+      for (const [, name] of line.matchAll(/(?<!function\s)(?<![\w$])([A-Za-z_]\w*)\s*\(/g)) {
+        if (!functions.has(name) || FUNCTION.test(line)) continue;
+        const open = line.search(new RegExp(`(?<![\\w$])${name}\\s*\\(`));
+        const start = line.indexOf('(', open);
+        const end = closing(line, start);
+        splitAt(line.slice(start + 1, end === -1 ? undefined : end), [',']).forEach((argument, k) => {
+          const from = this._origin(argument, i + 1, tainted);
+          if (!from) return;
+          const cleaned = new Set(from.cleaned);
+          for (const sink of SINKS) if (sink.safe.test(argument)) cleaned.add(sink.rule);
+          if (!calls.has(name)) calls.set(name, new Map());
+          const before = calls.get(name).get(k);
+          // Cleaned only when every caller cleans it.
+          calls.get(name).set(k, before ? { line: before.line, cleaned: new Set([...before.cleaned].filter((r) => cleaned.has(r))) } : { line: from.line, cleaned });
+        });
+      }
       for (const sink of SINKS) {
+        if (reported.has(sink.rule)) continue;
         if (!sink.re.test(line) || sink.safe.test(line) || origin.cleaned.has(sink.rule)) continue;
         // The request value has to come after the call, not decide whether it runs.
         const rest = line.slice(line.search(sink.re));
         // For SQL that means inside the string, or joined to it. A value in
         // the argument list after it is bound, which is the safe way.
-        const after = sink.rule === 'PHP_SQL_INJECTION' ? (SQL_STRING.exec(rest)?.[0] ?? rest) : rest;
+        const after = sink.firstArgument ? rest.slice(sink.re.exec(rest)[0].length).split(',')[0] || sink.re.exec(rest)[0]
+          : sink.rule === 'PHP_UPLOAD_NAME' ? rest.slice(sink.re.exec(rest)[0].length)
+            : sink.rule === 'PHP_SQL_INJECTION' ? (SQL_STRING.exec(rest)?.[0] ?? rest) : rest;
         if (!REQUEST.test(after) && ![...tainted.keys()].some((name) => names(after, name))) continue;
         const finding = createFinding({
           file, line: i + 1, severity: sink.severity, category: this.category, rule: sink.rule, title: sink.title,
@@ -111,6 +174,7 @@ export class PhpFlowAgent extends BaseAgent {
           return { line: n, text, highlight: n === i + 1 };
         });
         if (!this.isSuppressed(raw, sink.severity)) findings.push(finding);
+        reported.add(sink.rule);
       }
     }
 
@@ -120,7 +184,9 @@ export class PhpFlowAgent extends BaseAgent {
     if (name.startsWith('$_')) return;   // writing to $_SERVER is the script's own doing
     const from = this._origin(value, i + 1, tainted);
     if (from) {
-      const cleaned = new Set(from.cleaned);
+      // The query is reported where its text is built, not again where it runs.
+      const cleaned = new Set([...from.cleaned, ...reported]);
+      if (append && tainted.has(name)) for (const rule of cleaned) if (!tainted.get(name).cleaned.has(rule) && !reported.has(rule)) cleaned.delete(rule);
       for (const sink of SINKS) if (sink.safe.test(value)) cleaned.add(sink.rule);
       tainted.set(name, { line: from.line, cleaned });
     } else if (!append) {
@@ -134,6 +200,61 @@ export class PhpFlowAgent extends BaseAgent {
     for (const [name, origin] of tainted) if (names(text, name)) return origin;
     return null;
   }
+}
+
+const FUNCTION = /^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?([A-Za-z_]\w*)\s*\(/;
+const VALUE = String.raw`(\$\w+(?:\[\s*(?:'[^']*'|"[^"]*"|\w+)\s*\])*)`;
+const KIND = new RegExp(String.raw`^(?:is_numeric|is_int|ctype_(?:digit|alnum|alpha|xdigit))\(\s*${VALUE}\s*\)$`);
+const LISTED = new RegExp(String.raw`^(?:in_array|array_key_exists)\(\s*${VALUE}\s*,[\s\S]*\)$`);
+const ENTRY = new RegExp(String.raw`^isset\(\s*\$\w+\[\s*${VALUE}\s*\]\s*\)$`);
+const NUMBER = new RegExp(String.raw`^filter_var\(\s*${VALUE}\s*,\s*FILTER_VALIDATE_(?:INT|FLOAT|BOOL(?:EAN)?)\b[\s\S]*\)$`);
+const SHAPE = new RegExp(String.raw`^preg_match\(\s*(['"])(.)([\s\S]*)\2([a-zA-Z]*)\1\s*,\s*${VALUE}\s*\)$`);
+const EXACT = new RegExp(String.raw`^${VALUE}\s*(===?|!==?)\s*(?:'[^']+'|"[^"$]+"|\d+)$`);
+
+/** The value a condition settles, and whether it does so when true. */
+function settledBy(term) {
+  let text = term.trim();
+  let when = true;
+  for (;;) {
+    if (/^!(?!=)/.test(text)) { text = text.slice(1).trim(); when = !when; continue; }
+    const compared = /^([\s\S]*?\))\s*(===?|!==?)\s*(false|true|0|1)$/i.exec(text);
+    if (compared) { text = compared[1]; if (/!/.test(compared[2]) !== /false|0/i.test(compared[3])) when = !when; continue; }
+    break;
+  }
+  const exact = EXACT.exec(text);
+  if (exact) return { value: exact[1], when: /!/.test(exact[2]) ? !when : when };
+  const shape = SHAPE.exec(text);
+  if (shape) return patternSettles(shape[3], shape[4], 'PHP_SQL_COMMAND') ? { value: shape[5], when } : null;
+  const plain = KIND.exec(text) ?? LISTED.exec(text) ?? ENTRY.exec(text) ?? NUMBER.exec(text);
+  return plain ? { value: plain[1], when } : null;
+}
+
+/**
+ * Checks in the file that settle what a value can be, with the lines they
+ * cover. A check that only writes to a log covers nothing.
+ */
+function checksIn(lines) {
+  const found = [];
+  lines.forEach((line, i) => {
+    if (!/\bif\s*\(/.test(line)) return;
+    const check = readIf(lines, i, 'php');
+    if (!check) return;
+    const either = splitAt(check.condition, ['||', ' or ']);
+    const both = either.length > 1 ? [] : splitAt(check.condition, ['&&', ' and ']);
+    // `$x = 'name';` in the body replaces what was not allowed.
+    const replaced = (value) => lines.slice(Math.min(i, check.from), check.to).some((l) => new RegExp(`(?:^|[\\s;{)])${value.replace(/[$[\]'"]/g, '\\$&')}\\s*=\\s*(?:'[^']*'|"[^"$]*"|\\d+)\\s*;`).test(l));
+    let end = lines.findIndex((l, k) => k > i && /^\s*(?:(?:public|private|protected|static)\s+)*function\b/.test(l));
+    if (end === -1) end = lines.length;
+    for (const term of either.length > 1 ? either : both) {
+      const settled = settledBy(term);
+      if (!settled) continue;
+      const { value, when } = settled;
+      // False for every part of `A || B` once the block has left.
+      if (!when && (either.length > 1 || both.length === 1) && (check.exits || replaced(value))) found.push({ value, from: check.to - 1, to: end });
+      else if (when && both.length) found.push({ value, from: i, to: check.to, ends: true });
+    }
+  });
+  return found;
 }
 
 /** Split a line at `;`, `{` and `}` outside quoted text. */
@@ -160,7 +281,7 @@ function statements(line) {
  * the text back.
  */
 function carried(statement) {
-  let text = statement;
+  let text = statement.replace(/\bmatch\s*\([^{]*$/, '0');
   for (const re of [HARMLESS_FILTER, HARMLESS_CALL]) {
     for (let hit = re.exec(text), n = 0; hit && n < 50; hit = re.exec(text), n++) {
       let depth = 0;

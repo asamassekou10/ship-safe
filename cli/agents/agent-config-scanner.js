@@ -150,6 +150,9 @@ export const AGENT_HOOK_CONFIG_FILES = [
   '.github/copilot/settings.json',
   '.gemini/settings.json',
   '.continue/config.json',
+  '.qwen/settings.json',
+  '.factory/settings.json',
+  '.factory/hooks.json',
 ];
 
 // The three forms the original CLAUDE_HOOK_* rules report. The first two are

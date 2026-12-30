@@ -16,7 +16,7 @@
     "settledRate": 0.55,
     "falseRefutations": 0,
     "noiseStanding": 3,
-    "noiseRefuted": 10,
+    "noiseRefuted": 9,
     "unlabeled": 0
   },
   "flow": [
@@ -111,12 +111,13 @@
       "agent": "SSRFProber",
       "expectedRule": "SSRF_USER_URL_FETCH",
       "detected": true,
-      "targetVerdict": "likely",
+      "targetVerdict": "confirmed",
       "decidedBy": [
-        "heuristic"
+        "dataflow"
       ],
       "claimSources": [
-        "heuristic"
+        "heuristic",
+        "dataflow"
       ],
       "safeControlNoise": []
     },
@@ -167,12 +168,7 @@
       "claimSources": [
         "heuristic"
       ],
-      "safeControlNoise": [
-        {
-          "rule": "MCP_SERVER_NO_AUTH",
-          "verdict": "refuted"
-        }
-      ]
+      "safeControlNoise": []
     },
     {
       "id": "agent-auto-approval",

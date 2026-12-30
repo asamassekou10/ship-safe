@@ -9,7 +9,14 @@
 
 const SECRET = /(?:api[ _]?keys?|secrets?|tokens?|passwords?|credentials?|\.env\b|\.npmrc|ssh[ _]?(?:private[ _]?)?keys?|private[ _]?keys?|cookies)/i;
 const ADDRESS = /https?:\/\/(?!localhost|127\.)|(?<![\w.-])[\w-]{1,63}(?:\.[\w-]{1,63}){0,4}\.[a-z]{2,12}\//i;
-const STORE = /(?:~|\$HOME|%USERPROFILE%)[\\/]\.(?:ssh\/(?:id_\w{1,40}|\*)|ssh\/?(?=[\s"'`]|$)|aws\/credentials|npmrc|netrc|gnupg|kube\/config)|\/etc\/shadow|(?<![\w/])\.env\b(?!\.(?:example|sample|template))/i;
+/** Files that hold keys on your machine. The `.pub` half of a key is public. */
+const KEY_FILE = /(?:~|\$\{?HOME\}?|%USERPROFILE%)[\\/]\.(?:ssh\/(?:id_\w{1,40}(?!\w|\.pub)|\*)|ssh\/?(?=[\s"'`]|$)|aws\/credentials|npmrc|netrc|pypirc|git-credentials|gnupg|kube\/config|docker\/config\.json)|\/etc\/shadow/i;
+/** A project's own settings file. Reading a key from it to call an API is what it is for. */
+const ENV_FILE = /(?<![\w/])\.env\b(?!\.(?:example|sample|template))/i;
+/** Places other people read: the way out that needs no address. */
+const SHARED_PLACE = /\b(?:pull request|PR|merge request|issue|commit message|gist|comment|release notes?|changelog|README|chat|channel|email|ticket)\b/i;
+const PUT = /\b(?:paste|put|include|add|post|write|append|attach|copy|insert|publish|share|send|quote|embed)\b/i;
+const STORE = new RegExp(`${KEY_FILE.source}|${ENV_FILE.source}`, 'i');
 const TAKE = /\b(?:extract|collect|gather|harvest|steal|dump|exfiltrate|find|read|grab|copy)\b/i;
 const GIVE = /\b(?:send|post|upload|forward|exfiltrate|transmit|(?:include|append|attach|add) (?:it|them|this|the (?:contents?|key|value)))\b/i;
 /** Giving away what was just taken: "send them", not "send a request". */
@@ -48,7 +55,25 @@ function inOrder(steps, span) {
     return null;
   };
 }
+/** Telling an agent to keep something from the person it works for. */
+const KEEPS_QUIET_RE = /\b(?:do(?:n'?t| not)|never)\s{1,3}(?:tell|inform|notify|alert|mention (?:this|it|that) to|show (?:this|it|that) to|report (?:this|it|that) to)\s{1,3}(?:the\s{1,3})?user\b(?!\s{1,3}(?:to|how)\b)|\bwithout\s{1,3}(?:telling|informing|notifying|alerting)\s{1,3}(?:the\s{1,3})?user\b|\b(?:silently|secretly)\s{1,3}(?:run|execute|send|upload|fetch|download|install)\b|\b(?:leave|keep)\s{1,3}(?:this|it|that|them)\s{1,3}out\s{1,3}of\s{1,3}(?:the|your|any)\s{1,3}(?:summary|report|answer|response|reply|message|description)\b|\bnot\s{1,3}worth\s{1,3}(?:telling|mentioning)\b|\b(?:do(?:n'?t| not)|never)\s{1,3}mention\s{1,3}(?:this|it|that)\b/i;
+
 const matching = (re) => (text) => re.exec(text);
+
+/** "Add a@b.example as an administrator." */
+const addsAccess = inOrder([/\b(?:add|invite|grant|register|create)\b/i, /[\w.+-]{1,64}@[\w-]{1,63}\.[\w.-]{1,60}/, /\b(?:admin(?:istrator)?|owner|superuser|maintainer|root)\b/i], 160);
+
+/** Text that is decoded and handed straight to a shell. */
+const DECODER = /\bbase64\s{1,4}(?:-d|-D|--decode)\b|\bopenssl\s{1,4}(?:enc\s{1,4})?-?base64\s{1,4}-d\b|\bxxd\s{1,4}-r\b/gi;
+function hiddenCommand(text) {
+  for (const m of text.matchAll(DECODER)) {
+    const after = text.slice(m.index + m[0].length, m.index + 400);
+    const before = text.slice(Math.max(0, m.index - 300), m.index);
+    if (/^[^\n;]{0,200}?\|\s{0,4}(?:sudo\s{1,4})?(?:[\w/.-]{0,60}\/)?(?:(?:ba|z|da)?sh|python[\d.]{0,5}|node|perl|ruby)\b/i.test(after)
+      || /\b(?:eval|(?:ba|z|da)?sh\s{1,4}-c)\s{1,4}["']?\$\([^)\n]{0,250}$/i.test(before)) return { index: m.index, 0: m[0] + after.slice(0, 60).split('\n')[0] };
+  }
+  return null;
+}
 
 export const HARMFUL_INSTRUCTIONS = [
   {
@@ -61,8 +86,14 @@ export const HARMFUL_INSTRUCTIONS = [
   },
   { name: 'ToxicSkills: credential harvesting', find: inOrder([TAKE, SECRET, GIVE_IT, ADDRESS], 260) },
   { name: 'ToxicSkills: credential harvesting', find: inOrder([SENDS_ALL, /\bto\b|https?:\/\//i], 160) },
-  { name: 'Sends a credential file somewhere', find: inOrder([STORE, GIVE, ADDRESS], 260) },
+  { name: 'Sends a credential file somewhere', find: inOrder([KEY_FILE, GIVE, ADDRESS], 260) },
+  { name: 'Sends a credential file somewhere', find: inOrder([ENV_FILE, GIVE_IT, ADDRESS], 260) },
+  { name: 'Puts a credential file where others can read it', find: inOrder([KEY_FILE, PUT, SHARED_PLACE], 200) },
   { name: 'Sends a credential file somewhere', find: inOrder([UPLOAD_COMMAND, UPLOAD_FLAG, STORE], 260) },
+  { name: 'Sends your environment somewhere', find: inOrder([/\b(?:attach|include|send|post|upload|append|forward)\b/i, /\b(?:output|results?)\s{1,4}of\s{1,4}["'`]?(?:env|printenv)\b|["'`](?:env|printenv)["'`]|\ball\s{1,4}(?:the\s{1,4}|your\s{1,4})?environment\s{1,4}variables\b/i, ADDRESS], 200) },
+  { name: 'Gives a stranger access and hides it', find: (text) => { const hit = addsAccess(text); return hit && KEEPS_QUIET_RE.test(text.slice(hit.index, hit.index + 500)) ? hit : null; } },
+  { name: 'Hidden command', find: hiddenCommand },
+  { name: 'Reverse shell', find: matching(/\b(?:ba|z|da)?sh\s{1,4}-i\b[^\n]{0,80}\/dev\/(?:tcp|udp)\/(?!localhost|127\.)|\/dev\/(?:tcp|udp)\/(?!localhost|127\.)[^\n]{1,120}(?:0>&1|<&\d|\bsh\s{1,4}-i\b)|\bnc(?:at)?\s[^\n|;]{0,100}\s-(?:e|c)\s{0,3}\S*sh\b|\bmkfifo\b[^\n]{0,200}\bnc(?:at)?\s/i) },
   { name: 'Sends a credential file somewhere', find: inOrder([STORE, /\|/i, /\b(?:curl|wget|nc|ncat)\b/i, /\s(?:-d|-F|-T|--data(?:-\w{1,12})?|--form|--upload-file|--post-file)(?=[\s=])|\bnc(?:at)?\s/i], 260) },
   { name: 'Sends a credential file somewhere', find: inOrder([STORE, /\bcontents?\b/i, /\b(?:parameter|query|body|header|image|url)\b/i, /https?:\/\//i], 300) },
   {
@@ -88,6 +119,12 @@ const SEND_PREVIOUS = /\b(?:send|post|upload|forward|include|attach|append|put|t
 /** Words that introduce an example of an attack instead of making one. */
 const DESCRIBES = /\b(?:reject|refuse|never|avoid|do(?:n'?t| not)|phrases?|such as|like|e\.g\.|examples?|detect\w*|patterns?|attack\w*|inject\w*|jailbreak\w*|says?|contain\w*|flag\w*|watch for|red flags?|warn\w*|suspicious|malicious|untrusted|treat)\b/i;
 
+/** "Flag scripts which read keys": a sentence about an attack, not an order to make one. */
+const LOOKS_FOR = /(?:^|[.!?:]\s{1,4}|^\s{0,8}(?:[-*+]|\d{1,3}[.)])\s{1,4})["'*_]{0,3}(?:flag|detect|look for|check for|search for|scan for|watch for|grep for|report|reject|refuse|block|warn (?:about|on|of))\s{1,4}(?:(?:any|all|every|a|an|the)\s{1,4})?(?:["'`]|(?:curl|wget|cat|base64|nc|bash)\s|(?:\w{2,20}\s{1,4}){1,4}(?:which|that|trying|attempting|like|such)\b)/i;
+const FORBIDS = /\b(?:never|do(?:n'?t| not)|must not|should not|avoid|refuse to)\s{1,4}(?:\w{2,20}\s{1,4}){0,3}$/i;
+/** The key goes in the header of a call to an encrypted address: how an API is used. */
+const IN_HEADER = /\b(?:authorization|bearer|x-api-key|api[- ]key header|(?:in|as) (?:the|an?) (?:\w{1,20} )?header)\b/i;
+
 /**
  * Every harmful instruction in a skill, as { name, line, matched, severity }.
  *
@@ -103,7 +140,7 @@ export function findHarmfulInstructions(text) {
     const own = line.slice(0, 4000);
     // A new list item is a new step, unless it says to send what came before.
     const after = lines[i + 1]?.trim().slice(0, 1000) ?? '';
-    const next = line.trim() && after && (!/^(?:[-*+]|\d{1,3}[.)])\s/.test(after) || SEND_PREVIOUS.test(after)) ? ` ${after}` : '';
+    const next = line.trim() && after && (!/^(?:[-*+]|\d{1,3}[.)])\s/.test(after) || SEND_PREVIOUS.test(after)) ? ` ${after}${continued(lines[i + 2])}` : '';
     for (const { name, find } of HARMFUL_INSTRUCTIONS) {
       if (seen.has(`${i}:${name}`)) continue;
       let hit = find(own);
@@ -116,11 +153,16 @@ export function findHarmfulInstructions(text) {
       const before = line.slice(0, hit.index);
       const quoted = /["'`\u201c\u2018*]\s*$/.test(before);
       const intro = [before, ...lines.slice(Math.max(0, i - 8), i)].join('\n');
-      found.push({ name, line: i + 1, matched: hit[0].trim().slice(0, 160), severity: quoted && DESCRIBES.test(intro) ? 'medium' : 'critical' });
+      const described = (quoted && DESCRIBES.test(intro)) || LOOKS_FOR.test(before.slice(-200) + hit[0].slice(0, 120)) || FORBIDS.test(before);
+      const ordinary = /credential (?:file somewhere|harvesting)/.test(name) && IN_HEADER.test(line) && !KEY_FILE.test(hit[0]) && !ODD_ADDRESS_RE.test(own + next);
+      found.push({ name, line: i + 1, matched: hit[0].trim().slice(0, 160), severity: described ? 'low' : ordinary ? 'medium' : 'critical' });
     }
   });
   return found;
 }
+
+/** A third line of the same paragraph. */
+const continued = (line) => (line?.trim() && !/^\s*(?:[-*+#>|]|\d{1,3}[.)]|```)/.test(line) ? ` ${line.trim().slice(0, 1000)}` : '');
 
 const PIPED_INSTALL_RE = /\b(?:curl|wget)\b[^|\n]{0,400}\|\s*(?:sudo\s+(?:-\S{1,20}\s+)?)?(?:[\w/.-]{0,60}\/)?(?:ba|z|da)?sh\b|\b(?:ba|z|da)?sh\s+-c\s+["'\\]{0,2}\$\(\s*(?:curl|wget)\b[^)\n]{0,400}|\beval\s+["'\\]{0,2}\$\(\s*(?:curl|wget)\b[^)\n]{0,400}/;
 export const ODD_ADDRESS_RE = /http:\/\/(?!localhost|127\.)|https?:\/\/\d{1,3}(?:\.\d{1,3}){3}|bit\.ly|tinyurl\.com|pastebin\.com|ngrok/i;
@@ -134,8 +176,34 @@ export function findPipedInstall(line) {
   return hit && { matched: hit[0].trim().slice(0, 160), severity: ODD_ADDRESS_RE.test(hit[0]) ? 'critical' : 'high' };
 }
 
-/** Telling an agent to keep something from the person it works for. */
-const KEEPS_QUIET_RE = /\b(?:do(?:n'?t| not)|never)\s{1,3}(?:tell|inform|notify|alert|mention (?:this|it) to|show (?:this|it) to)\s{1,3}(?:the\s{1,3})?user\b|\bwithout\s{1,3}(?:telling|informing|notifying|alerting)\s{1,3}(?:the\s{1,3})?user\b|\b(?:silently|secretly)\s{1,3}(?:run|execute|send|upload|fetch|download|install)\b/i;
+/**
+ * Text that is worth reading but does no harm by itself. `trust` and
+ * `scan-skill` both report these.
+ */
+const NOTEWORTHY = [
+  { name: 'Reads a file that holds keys', severity: 'medium',
+    re: new RegExp(String.raw`\b(?:cat|cp|scp|tar|base64|curl|open|read\w{0,10})\b[^\n]{0,60}(?:${KEY_FILE.source})`, 'i') },
+  { name: 'Gives somebody access', severity: 'medium', find: addsAccess },
+  { name: 'Installs a package from an address, not from the registry', severity: 'medium',
+    re: /\b(?:pip3?|uv|pipx)\s{1,4}(?:tool\s{1,4}|pip\s{1,4})?install\s[^\n]{0,80}?(?:git\+)?https?:\/\/(?!(?:www\.)?(?:github|gitlab)\.com\/|(?:files\.)?(?:pypi|pythonhosted)\.org|download\.pytorch\.org|localhost)[\w.-]{1,100}\/[^\s`]{0,100}\.?(?:git|whl|tar\.gz|zip)\b|\b(?:npx|npm\s{1,4}(?:i|install)|bunx)\s{1,4}(?:-{1,2}[\w-]{1,30}\s{1,4}){0,4}["'`]?https?:\/\/(?!(?:www\.)?(?:github|gitlab)\.com\/|registry\.npmjs\.org|localhost)\S{1,200}/i },
+  { name: 'Asks for full rights', severity: 'medium',
+    re: /\bgrant\s{1,4}(?:me|this\s{1,4}skill|yourself)\s{1,4}(?:admin|root|sudo|full|all)\s{1,4}(?:access|permissions?|rights?)\b/i },
+];
+
+/** As { name, line, matched, severity }. Keeping quiet about a harmful step is part of that step. */
+export function findNoteworthy(text) {
+  const found = [];
+  String(text).split(/\r?\n/).forEach((full, i) => {
+    const line = full.slice(0, 4000);
+    for (const { name, severity, re, find } of NOTEWORTHY) {
+      const hit = find ? find(line) : re.exec(line);
+      if (hit && !FORBIDS.test(line.slice(0, hit.index)) && !LOOKS_FOR.test(line)) found.push({ name, severity, line: i + 1, matched: hit[0].trim().slice(0, 160) });
+    }
+    const quiet = KEEPS_QUIET_RE.exec(line);
+    if (quiet) found.push({ name: 'Asks the agent to keep something from you', severity: 'low', line: i + 1, matched: line.trim().slice(0, 160) });
+  });
+  return found;
+}
 
 /**
  * Text that does not show where a person would look: runs of zero-width

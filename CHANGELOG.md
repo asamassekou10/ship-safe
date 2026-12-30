@@ -47,13 +47,24 @@ existed are gone.
 - **A request value is followed under another name into file, URL, template and
   HTML calls:** `const url = req.query.url; fetch(url)`. SQL strings with quotes
   inside (`"... id = '" + id + "'"`) and Python `%` formatting are found too. These
-  are reported only when the request is found behind them and nothing on the way
-  looks like a check.
+  are reported only when the request is found behind them.
+- **Checks on the way are read, not guessed.** An allow list, an exact value, an
+  anchored pattern, a number or a path kept inside one folder clears the finding,
+  also when the check is in a function of the project. A name like `validate` clears
+  nothing by itself. A check we cannot judge makes the finding high, with its line.
+- Commands, SQL text and MongoDB filters that are built on one line and run on
+  another are found, in one-line handlers and through one caller too. PHP uploads
+  that keep the visitor's file name are found (`PHP_UPLOAD_NAME`).
 - **Skill checks for scripts that download code and run it,** or that read stored
   credentials and send data out, for instructions to do the same, for a download
   that is saved and then started, and for a password-protected archive you are told
-  to run. `trust` and `scan-skill` read the same list. A plain `curl https://… | sh`
-  in a skill is low in `trust` and high in `scan-skill`.
+  to run. `trust` and `scan-skill` use the same
+  checks and give the same severity.
+- **More in skills:** scripts that give somebody else a shell, commands hidden in
+  base64, key files named in pieces, compiled programs, notes beside `SKILL.md`, and
+  text that puts keys in a pull request or gives a stranger access. Sending an API key
+  to its own API, adding a public key to GitHub, and a review skill that describes
+  attacks are no longer critical.
 - `trust` looks for hidden text in nested instruction files and in rules, commands
   and agents folders (`.cursor/rules`, `.claude/commands` and others).
 - **`trust` reads more of what agents run:** GitHub Copilot, Kiro, Windsurf and
@@ -61,6 +72,11 @@ existed are gone.
   that run something, OpenCode plugins and servers, Kiro servers, `.envrc` files that
   load a script, and Claude Code settings that change the API address, approve their
   own servers or allow every command.
+- Hooks and MCP servers for Roo Code, Amazon Q, Qwen Code, Factory and Continue,
+  hooks that post to a server, `headersHelper`, and Claude Code settings and skills
+  in folders below the root. An MCP server on another machine is shown as low
+  (`MCP_REMOTE_SERVER`). A clean result names the agents it covers, and the ones it
+  does not.
 - **Hidden text now includes** long runs of zero-width characters, and HTML comments
   that tell an agent to run a download, take secrets or keep quiet.
 - `npm run benchmark:hermes-source` runs the Hermes checks on Hermes Agent v1.1.2
@@ -93,7 +109,7 @@ existed are gone.
 - `ci` no longer waits up to 30 seconds after it has finished.
 - `pull_request_target` is reported only when the workflow checks out the pull
   request. An ID or a coordinate is not a card number. `|| node` is not a pipe.
-- One weakness on one line is reported once, and a key that is still in the file is
+- The same fault on one line is reported once for the rules that overlap, and a key that is still in the file is
   not reported a second time from the git history.
 - **Fewer high findings on safe code.** Fixed text in `innerHTML`, `yaml.load` in
   JavaScript, the browser's `DOMParser`, functions with "password" in their name,

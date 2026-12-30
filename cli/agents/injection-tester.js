@@ -48,6 +48,56 @@ function bindsItsValues(before, template, source) {
       || /\bsql\s*=\s*(?:postgres|neon|createPool)\s*\(/.test(source));
 }
 
+const SQL_WORDS = String.raw`\b(?:SELECT\s|INSERT\s+INTO\b|UPDATE\s+\S+\s+SET\b|DELETE\s+FROM\b|WHERE\s|(?:ORDER|GROUP)\s+BY\b|LIMIT\s|(?:ALTER|CREATE|DROP)\s+TABLE\b)`;
+
+/** Whether `name` is given SQL text somewhere in the file. */
+function holdsSql(names, source) {
+  return names.some((name) => {
+    const n = name.replaceAll('$', '\\$');
+    const given = new RegExp(`(?<![\\w$.])${n}\\s*(?::[^=\\n]{1,40})?(?:[+.]?=(?![=>])|\\.(?:push|append)\\()`, 'g');
+    const times = [...source.matchAll(given)].slice(0, 20);
+    // One plain string and nothing added to it: there is nothing to follow.
+    if (times.every((m) => /^\s*(?:'[^'\n]*'|"[^"\n]*"|`[^`$]*`)\s*(?:;|\n\s*(?![.+%?])|$)/.test(source.slice(m.index + m[0].length)))) return false;
+    return times.some((m) => (
+      // Inside the first string of the value, not somewhere after it.
+      new RegExp(`^[^\n;"'\`]{0,80}(?:\\(\\s*(?:[rbuf]{0,2}))?("{3}|'{3}|["'\`])(?:(?!\\1)[\\s\\S]){0,400}?${SQL_WORDS}`, 'i').test(source.slice(m.index + m[0].length, m.index + 700))));
+  });
+}
+
+/** A query whose text was put together before the call that runs it. */
+const runsBuiltSql = ({ source, sourceOffset, match }) => {
+  const text = source.slice(sourceOffset + match[0].length, sourceOffset + match[0].length + 600);
+  // Written in place over several lines, or filled in by `.format()`.
+  if (/^\s*(?:`[^`\n]*\n|[rbu]*f(?:"{3}|'{3}))/.test(text)) return new RegExp(SQL_WORDS, 'i').test(text);
+  // On the lines below the call: `raw(` and then `"SELECT ... %s" % name`.
+  if (/^\s*\n\s*[rbuf]*["']/.test(text)) {
+    const own = /^\s*(?:[rbuf]*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*)+/.exec(text)?.[0];
+    return Boolean(own) && new RegExp(SQL_WORDS, 'i').test(own) && (/^\s*(?:%|\+|\.format\()/.test(text.slice(own.length)) || /(?<!\w)[rb]?f["'][^\n]*\{/.test(own));
+  }
+  if (/^\s*["']/.test(text)) return new RegExp(`^\\s*(["'])(?:(?!\\1)[^\\n])*${SQL_WORDS}(?:(?!\\1)[^\\n])*\\1\\.format\\(`, 'i').test(text);
+  const names = /^\s*(?:(?:[\w$]+\.)*(?:text|sql|raw)\(\s*)?([\w$]+)/.exec(text);
+  if (!names) return false;
+  if (/^(?:req|request)$/.test(names[1])) return /query|execute|raw/i.test(match[0]) && /\b(?:db|pool|conn\w*|knex|sequelize|prisma|cursor|cur|database)\b/.test(match[0]);
+  return holdsSql([names[1]], source);
+};
+
+/** `args = ['bash', '-c', text]` some lines above the call that starts it. */
+const SHELL_LIST = String.raw`\[\s*["'](?:\/(?:usr\/)?bin\/)?(?:(?:ba|z|da)?sh["']\s*,\s*["']-\w*c|-\w*c)["']\s*,`;
+const startsShell = ({ source, match }) => new RegExp(`(?<![\\w$.])${match[1].replaceAll('$', '\\$')}\\s*(?::[^=\\n]{1,40})?=\\s*${SHELL_LIST}`).test(source);
+
+/** Whether the options of this call turn on a shell. */
+const shellOption = ({ source, sourceOffset, match }) => {
+  const text = source.slice(sourceOffset, sourceOffset + 1500);
+  let depth = 0;
+  for (let i = match[0].indexOf('('); i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')' && --depth === 0) return /\bshell\s*:\s*(?:true|["'`])/.test(text.slice(0, i));
+  }
+  return false;
+};
+
+const usesShell = ({ source }) => /child_process|\bshelljs\b|\bexeca\b/.test(source);
+
 const PATTERNS = [
   // ── SQL Injection ──────────────────────────────────────────────────────────
   {
@@ -189,6 +239,7 @@ const PATTERNS = [
     // rule that can say why.
     // `eval(object) {` defines a method of that name.
     regex: /(?<![.\w$])(?<!\bdef )eval\s*\((?!\s*[\w$, ]*\)\s*\{)/g,
+    argument: 'first',   // `float(eval(rule))` is still eval
     severity: 'high',
     cwe: 'CWE-94',
     owasp: 'A03:2021',
@@ -307,6 +358,159 @@ const PATTERNS = [
     owasp: 'A01:2021',
     description: 'path.join() with user input without ../​ validation enables traversal.',
     fix: 'After path.join, verify: if (!resolvedPath.startsWith(allowedDir)) throw new Error()',
+  },
+
+  // ── Text that is built first and run later ───────────────────────────────
+  // `const cmd = 'convert ' + req.body.file; exec(cmd)`.
+  {
+    rule: 'CMD_INJECTION_EXEC_CONCAT',
+    title: 'Command Injection via a Built Command',
+    langs: ['js'],
+    regex: /(?<![\w$.]|\bfunction\s)(?:(?:child_process|childProcess|cp|shell|shelljs)\.)?exec(?:Sync|Async|Promise|P)?\s*\((?!\s*(?:["'`)]))/g,
+    isCodeMatch: usesShell,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-78',
+    owasp: 'A03:2021',
+    description: 'A value from the request is part of a shell command, so the caller can add commands of their own.',
+    fix: 'Use execFile(cmd, [arg1, arg2]) so no shell reads the value',
+  },
+  {
+    rule: 'CMD_INJECTION_EXEC_CONCAT',
+    title: 'Command Injection via sh -c',
+    langs: ['js'],
+    regex: /\b(?:spawn|execFile|execa)(?:Sync)?\s*\(\s*["'`](?:\/(?:usr\/)?bin\/)?(?:ba|z|da|k)?sh["'`]\s*,\s*\[\s*["'`]-\w*c["'`]\s*,/g,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-78',
+    owasp: 'A03:2021',
+    description: 'A value from the request is part of a command that sh -c runs, so the caller can add commands of their own.',
+    fix: 'Start the program directly: spawn(cmd, [arg1, arg2])',
+  },
+  {
+    rule: 'CMD_INJECTION_EXEC_CONCAT',
+    title: 'Command Injection via sh -c',
+    langs: ['js'],
+    regex: /\b(?:spawn|execFile|execa)(?:Sync)?\s*\(\s*["'`](?:\/(?:usr\/)?bin\/)?(?:ba|z|da|k)?sh["'`]\s*,\s*(?=([A-Za-z_$][\w$]*)\s*[,)])/g,
+    isCodeMatch: startsShell,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-78',
+    owasp: 'A03:2021',
+    description: 'A value from the request is part of a command that sh -c runs, so the caller can add commands of their own.',
+    fix: 'Start the program directly: spawn(cmd, [arg1, arg2])',
+  },
+  // `run('npx', ['eslint', file], { shell: true })`: the shell reads the list.
+  {
+    rule: 'CMD_INJECTION_SHELL_TRUE',
+    title: 'Command Injection via the shell Option',
+    langs: ['js'],
+    regex: /(?<![\w$.])(?!spawn(?:Sync)?\b)(?:[\w$]+\.)?[A-Za-z_$][\w$]*\s*\(\s*(?:"[^"\n]*"|'[^'\n]*'|[A-Za-z_$][\w$.]*)\s*,\s*(?=\[|[A-Za-z_$][\w$]*\s*,)/g,
+    isCodeMatch: (context) => usesShell(context) && shellOption(context),
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-78',
+    owasp: 'A03:2021',
+    description: 'With the shell option on, a shell reads the arguments, so the caller can add commands of their own.',
+    fix: 'Remove the shell option. The arguments then reach the program as they are.',
+  },
+  {
+    rule: 'CMD_INJECTION_PYTHON_OS',
+    title: 'Command Injection via sh -c',
+    langs: ['python'],
+    regex: /\b(?:subprocess\.\w+|asyncio\.create_subprocess_exec|Popen)\s*\(\s*\*?(?=([A-Za-z_]\w*)\s*[,)])/g,
+    isCodeMatch: startsShell,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-78',
+    owasp: 'A03:2021',
+    description: 'A value from the request is part of a command that sh -c runs, so the caller can add commands of their own.',
+    fix: 'Use subprocess.run([cmd, arg1, arg2]) so no shell reads the value',
+  },
+  {
+    rule: 'CMD_INJECTION_PYTHON_OS',
+    title: 'Command Injection via a Built Command',
+    langs: ['python'],
+    regex: /\b(?:os\.system|os\.popen|(?:subprocess\.)?getoutput|(?:subprocess\.)?getstatusoutput|(?:asyncio\.)?create_subprocess_shell)\s*\(|\bsubprocess\.\w+\s*\(\s*\[\s*["'](?:\/(?:usr\/)?bin\/)?(?:ba|z|da)?sh["']\s*,\s*["']-\w*c["']\s*,/g,
+    // The rule above already covers text put together inside the call.
+    isCodeMatch: ({ line, match }) => !/^(?:os\.system|os\.popen)/.test(match[0]) || !/^[^)]*(?:f['"]|\.format\(|\s*\+\s*)/.test(line.slice(match.index + match[0].length)),
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-78',
+    owasp: 'A03:2021',
+    description: 'A value from the request is part of a shell command, so the caller can add commands of their own.',
+    fix: 'Use subprocess.run([cmd, arg1, arg2]) so no shell reads the value',
+  },
+  {
+    rule: 'SQL_INJECTION_CONCAT',
+    title: 'SQL Injection via a Built Query',
+    langs: ['js'],
+    regex: /(?<![\w$])[\w$]*(?:\([^()\n]*\))?\??\.\s*(?:query|execute|exec|raw|unsafe|\$queryRawUnsafe|\$executeRawUnsafe|prepare|all|get|run|each|any|one|oneOrNone|many|manyOrNone|none)\s*(?:<[^()\n]{0,80}>)?\s*\((?!\s*(?:["')]|`[^`\n]*`))/g,
+    isCodeMatch: runsBuiltSql,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'high',
+    cwe: 'CWE-89',
+    owasp: 'A03:2021',
+    description: 'A value from the request is part of the query text, so the caller can change what the query does.',
+    fix: 'Keep the query text fixed and bind the value: db.query("... WHERE id = $1", [id])',
+  },
+  {
+    rule: 'SQL_INJECTION_CONCAT',
+    title: 'SQL Injection via a Built Query',
+    langs: ['python'],
+    regex: /\.(?:execute|executemany|executescript|raw|fetch|fetchrow|fetchval|fetch_all|fetch_one|exec_driver_sql)\s*\(|\bread_sql(?:_query)?\s*\(/g,
+    isCodeMatch: (at) => !/^\s*\)/.test(at.line.slice(at.match.index + at.match[0].length)) && runsBuiltSql(at),
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'high',
+    cwe: 'CWE-89',
+    owasp: 'A03:2021',
+    description: 'A value from the request is part of the query text, so the caller can change what the query does.',
+    fix: 'Keep the query text fixed and bind the value: cursor.execute("... WHERE id = %s", (id,))',
+  },
+  {
+    rule: 'SQL_INJECTION_CONCAT',
+    title: 'SQL Injection via Django extra()',
+    langs: ['python'],
+    regex: /\.extra\s*\(\s*(?=(?:where|select|tables|order_by)\s*=)/g,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'high',
+    cwe: 'CWE-89',
+    owasp: 'A03:2021',
+    description: 'extra() puts its text into the query as it is, and a value from the request is part of it.',
+    fix: 'Use filter(), or pass the value through the params argument of extra()',
+  },
+  {
+    rule: 'NOSQL_INJECTION_DYNAMIC',
+    title: 'NoSQL Injection: Request Object in a Filter',
+    langs: ['js'],
+    // Sequelize and TypeORM write `{ where: ... }`, and Prisma too.
+    regex: /\.(?:findOne|findOneAndUpdate|findOneAndDelete|deleteOne|deleteMany|updateOne|updateMany|countDocuments)\s*\((?=\s*\{(?!\s*where\b))/g,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'high',
+    cwe: 'CWE-943',
+    owasp: 'A03:2021',
+    description: 'A JSON body can hold { "$ne": null } where text was expected, and MongoDB reads that as an operator. A login check then matches any user.',
+    fix: 'Turn the value into text first: String(req.body.email), or validate the body with a schema',
   },
 
   // ── A request value that reaches the call under another name ──────────────

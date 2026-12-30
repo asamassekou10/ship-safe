@@ -19,6 +19,7 @@
  * already decide on evidence and are not touched here.
  */
 
+import path from 'path';
 import { OPERATOR_CONTROLLED, liveInput } from '../agents/dataflow-investigator.js';
 
 /** Rules where the line itself is the proof: cases 2 and 4 above. */
@@ -116,11 +117,16 @@ function outsideValue(finding) {
 const tracedFromRequest = (finding) => finding.evidence?.verdict === 'confirmed'
   && finding.evidence.claims.some((c) => c.source === 'dataflow' && c.verdict === 'confirmed');
 
+/** What stands between the request and the call that this could not read. */
+const unread = ({ line, through }) => (through
+  ? `Line ${line} passes the value through ${through}(), and Ship Safe cannot see what that does to it.`
+  : `Line ${line} checks the value first, and Ship Safe cannot tell what that check lets through.`);
+
 /** Whether a finding has something behind it beyond the shape of the line. */
 export function hasCriticalEvidence(finding) {
   if (!finding.linePattern || PROVEN_BY_LINE.has(finding.rule)) return true;
   const evidence = finding.evidence || {};
-  if (evidence.verdict === 'refuted') return false;
+  if (evidence.verdict === 'refuted' || finding.uncheckedGuard) return false;
   const traced = (evidence.claims || []).some((c) => (
     ['dataflow', 'chain', 'reproduction'].includes(c.source) && ['confirmed', 'likely'].includes(c.verdict)
     // An environment variable is the operator's own input, not an outsider's.
@@ -144,14 +150,27 @@ export function hasCriticalEvidence(finding) {
  */
 export function requireCriticalEvidence(findings) {
   const kept = [];
+  const built = new Set(findings.filter((f) => /SQL/.test(f.rule) && !f.needsTrace).map((f) => `${path.resolve(f.file)}:${f.line}`));
   for (const finding of findings) {
-    if (finding.needsTrace && !tracedFromRequest(finding)) continue;
+    if (finding.needsTrace && !tracedFromRequest(finding)) {
+      if (!finding.uncheckedGuard) continue;
+      // The request value gets here, past a check this cannot read.
+      finding.severity = 'medium';
+      finding.severityNote = `A request value may reach this line. ${unread(finding.uncheckedGuard)}`;
+      kept.push(finding);
+      continue;
+    }
+    // `const sql = "..." + id` is already reported where the text is built.
+    if (finding.needsTrace && /SQL/.test(finding.rule) && finding.evidence?.claims?.some((c) => (
+      c.citations?.some((at) => at.line !== finding.line && built.has(`${path.resolve(at.file)}:${at.line}`))))) continue;
     if (finding.severity === 'high' && RUNS_INPUT.has(finding.rule) && tracedFromRequest(finding)) {
       finding.severity = 'critical';
       finding.severityNote = 'Raised to critical: a request value was traced to this line.';
     } else if (finding.severity === 'critical' && !hasCriticalEvidence(finding)) {
       finding.severity = 'high';
-      finding.severityNote = 'Lowered from critical: no outside input was traced to this line.';
+      finding.severityNote = finding.uncheckedGuard
+        ? `Lowered from critical. ${unread(finding.uncheckedGuard)}`
+        : 'Lowered from critical: no outside input was traced to this line.';
     }
     // High means someone should look today. A pattern that depends on whose
     // value it is, or a rule that calls itself a guess, needs more than a match.
