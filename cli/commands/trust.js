@@ -57,6 +57,7 @@ const REVIEW_RULES = new Set([
   'WORKSPACE_AGENT_LOOSENED',
   'WORKSPACE_AGENT_COMMAND_FILE',
   'SKILL_HOOK',
+  'WORKSPACE_EDITOR_PROGRAM',
 ]);
 
 export async function trustCommand(targetPath = '.', options = {}) {

@@ -83,7 +83,7 @@ const SINKS = [
   },
   {
     rule: 'PHP_SSRF', title: 'SSRF: Request Value Picks the Server', severity: 'critical', cwe: 'CWE-918', owasp: 'A10:2021',
-    re: /\bcurl_init\s*\(|\bCURLOPT_URL\s*(?:,|=>)|\bHttp::(?:get|post|put|head|delete|patch)\s*\(|(?:\$\w*(?:client|guzzle|http)\w*|new\s+(?:\\?GuzzleHttp\\)?Client\([^()]*\)\)?)->(?:get|post|put|head)\s*\(/i,
+    re: /\bcurl_init\s*\(|\bCURLOPT_URL\s*(?:,|=>)|\bHttp::(?:\w+\([^()]*\)->){0,6}(?:get|post|put|head|delete|patch)\s*\(|(?:\$\w*(?:client|guzzle|http)\w*|new\s+(?:\\?GuzzleHttp\\)?Client\([^()]*\)\)?)->(?:get|post|put|head)\s*\(/i,
     safe: /\burlencode\s*\(|\brawurlencode\s*\(/, firstArgument: true, picksHost: true,
     what: 'picks which server is called', fix: 'Allow only the hosts you expect, and refuse private and link-local addresses.',
   },

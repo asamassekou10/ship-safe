@@ -98,6 +98,17 @@ const shellOption = ({ source, sourceOffset, match }) => {
 
 const usesShell = ({ source }) => /child_process|\bshelljs\b|\bexeca\b/.test(source);
 
+let aliasSource = null;
+let aliases = new Set();
+/** `const run = promisify(exec)`: a shell under a name of the project's own. */
+function runsShell({ source, match }) {
+  if (source !== aliasSource) {
+    aliasSource = source;
+    aliases = /child_process/.test(source) ? new Set([...source.matchAll(/\b(?:const|let|var)\s+([\w$]{1,60})\s*=\s*(?:util\s*\.\s*)?promisify\s*\(\s*(?:[\w$]{1,40}\s*\.\s*)?exec\s*\)/g)].map((m) => m[1])) : new Set();
+  }
+  return aliases.has(match[1]) && !/^exec(?:Sync|Async|Promise|P)?$/.test(match[1]);
+}
+
 const PATTERNS = [
   // ── SQL Injection ──────────────────────────────────────────────────────────
   {
@@ -361,6 +372,21 @@ const PATTERNS = [
   },
 
   // ── Text that is built first and run later ───────────────────────────────
+  {
+    rule: 'CMD_INJECTION_EXEC_CONCAT',
+    title: 'Command Injection via a Built Command',
+    langs: ['js'],
+    regex: /(?<![\w$.]|\bfunction\s)([A-Za-z_$][\w$]{0,59})\s*\((?!\s*(?:["')]))/g,
+    isCodeMatch: runsShell,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-78',
+    owasp: 'A03:2021',
+    description: 'A value from the request is part of a shell command, so the caller can add commands of their own.',
+    fix: 'Use execFile(cmd, [arg1, arg2]) so no shell reads the value',
+  },
   // `const cmd = 'convert ' + req.body.file; exec(cmd)`.
   {
     rule: 'CMD_INJECTION_EXEC_CONCAT',
@@ -874,6 +900,13 @@ const PATTERNS = [
     rule: 'UNSAFE_DESERIALIZE_PICKLE',
     title: 'Unsafe Deserialization: pickle',
     regex: /\bpickle\.loads?\s*\(/g,
+    // What this file itself packed a moment ago is not somebody else's data.
+    isCodeMatch: ({ source, line, match }) => {
+      const name = /^\s*([A-Za-z_]\w*)\s*\)/.exec(line.slice(match.index + match[0].length))?.[1];
+      if (!name) return true;
+      const set = [...source.matchAll(new RegExp(`(?:^|[\\s,(])${name}\\s*(?::[^=\\n]{1,60})?=(?!=)\\s*([^\\n]*)|\\bas\\s+${name}\\b|\\bdef\\s[^\\n]*\\b${name}\\b|\\bfor\\s[^\\n]*\\b${name}\\b`, 'gm'))];
+      return !set.length || !set.every((m) => /^pickle\.dumps\s*\(/.test(m[1] ?? ''));
+    },
     severity: 'critical',
     cwe: 'CWE-502',
     owasp: 'A08:2021',
@@ -890,7 +923,7 @@ const PATTERNS = [
     // name `yaml` then holds a loader object, not the PyYAML module.
     isCodeMatch: ({ source, line, match }) => /^\s*(?:import\s+yaml\b|from\s+yaml\b|import\s+[\w, ]+,\s*yaml\b)/m.test(source)
       && !/``|^\s*["']/.test(line.slice(0, match.index)),
-    severity: 'high',
+    severity: 'critical',   // when a request reaches it, high otherwise
     cwe: 'CWE-502',
     owasp: 'A08:2021',
     description: 'yaml.load() without SafeLoader can execute arbitrary Python code.',
@@ -899,7 +932,7 @@ const PATTERNS = [
   {
     rule: 'UNSAFE_DESERIALIZE_UNSERIALIZE',
     title: 'Unsafe Deserialization: PHP unserialize()',
-    regex: /\bunserialize\s*\(\s*\$/g,
+    regex: /\bunserialize\s*\(\s*(?:(?:base64_decode|urldecode|rawurldecode|stripslashes|gzuncompress|gzinflate|hex2bin|trim)\s*\(\s*){0,3}\$(?![^\n]*allowed_classes['"]\s*=>\s*false)/g,
     severity: 'critical',
     cwe: 'CWE-502',
     owasp: 'A08:2021',

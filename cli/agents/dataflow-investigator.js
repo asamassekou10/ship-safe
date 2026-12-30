@@ -589,8 +589,10 @@ export class DataflowInvestigator {
         ? { verdict: input.ceiling || 'confirmed', rationale: `${name} comes from ${input.what}. The schema on line ${line_} checks that it is text, and lets any text through.`, hops: path_ }
         : { verdict: 'likely', check: line_, rationale: `${name} comes from ${input.what}. Line ${line_} checks it. Ship Safe cannot tell from here what that check lets through.`, hops: path_ };
     }
-    const sanitizer = matchAny(sanitizersFor(lang, this._rule), kept) || allowlisted(assigned, lang);
-    const rhs = sanitizer ? withoutCleaned(kept, lang, this._rule) : kept;
+    // `const esc = (s) => s.replace(/[&<>"']/g, ...)` counts where the value ends up in a page.
+    const own_ = lang.id === 'js' && /XSS|HTML/.test(this._rule ?? '') ? escapersOf(lines) : [];
+    const sanitizer = matchAny([...sanitizersFor(lang, this._rule), ...own_], kept) || allowlisted(assigned, lang);
+    const rhs = sanitizer ? withoutCleaned(kept, lang, this._rule, own_) : kept;
     if (sanitizer && (allowlisted(assigned, lang) || (!this._source(rhs, lang, lines) && remainingInputs(rhs, lang).length === 0))) {
       return {
         verdict: 'refuted',
@@ -1120,9 +1122,9 @@ function allowlisted(expr, lang) {
 }
 
 /** An expression with every cleaned call replaced by a plain value. */
-function withoutCleaned(expr, lang, rule) {
+function withoutCleaned(expr, lang, rule, extra = []) {
   let text = /^PATH/.test(rule) ? withoutFolders(String(expr)) : String(expr);
-  for (const { re, what } of sanitizersFor(lang, rule)) {
+  for (const { re, what } of [...sanitizersFor(lang, rule), ...extra]) {
     if (/allowlist/.test(what)) continue;
     for (let guard = 0; guard < 20; guard++) {
       const hit = re.exec(text);
@@ -1572,6 +1574,12 @@ const ESCAPER_DEFS = [
  * Without this, a project that fixed an XSS with its own helper kept seeing the
  * finding, which teaches people to ignore the tool.
  */
+const ESCAPERS = new WeakMap();
+/** The same for one array of lines, which a walk asks for at every step. */
+function escapersOf(lines) {
+  if (!ESCAPERS.has(lines)) ESCAPERS.set(lines, localEscapers(lines));
+  return ESCAPERS.get(lines);
+}
 function localEscapers(lines) {
   const found = [];
   const seen = new Set();

@@ -61,7 +61,7 @@ export const NEEDS_OUTSIDE_INPUT = new Set([
   'RAG_PICKLE_EMBEDDING_MODEL', 'RAG_USER_UPLOAD_TO_VECTORDB', 'ROBLOX_RUNTIME_ASSET_FETCH', 'SQL_INJECTION_RAW',
   'SQL_INJECTION_TEMPLATE_LITERAL', 'SSRF_CLOUD_METADATA', 'SSRF_PYTHON_REQUESTS', 'SSRF_URL_TEMPLATE',
   'SSRF_USER_URL_AXIOS', 'SSRF_USER_URL_FETCH', 'TEMPLATE_INJECTION_EJS', 'UNSAFE_DESERIALIZE_PICKLE',
-  'UNSAFE_DESERIALIZE_UNSERIALIZE', 'VIBE_EVAL_INPUT', 'VIBE_NO_PARAMETERIZED_QUERY', 'VIBE_PATH_TRAVERSAL',
+  'UNSAFE_DESERIALIZE_UNSERIALIZE', 'UNSAFE_DESERIALIZE_YAML', 'VIBE_EVAL_INPUT', 'VIBE_NO_PARAMETERIZED_QUERY', 'VIBE_PATH_TRAVERSAL',
   'VIBE_PLACEHOLDER_KEY', 'VIBE_SECRET_IN_FRONTEND', 'VIBE_UNPROTECTED_ADMIN', 'WEAK_PASSWORD_HASH',
 ]);
 
@@ -165,8 +165,9 @@ export function requireCriticalEvidence(findings) {
   for (const finding of findings) {
     if (finding.needsTrace && !tracedFromRequest(finding)) {
       if (!finding.uncheckedGuard) continue;
-      // The request value gets here, past a check this cannot read.
-      finding.severity = 'medium';
+      // The request value gets here, past a check this cannot read. A function
+      // between them may well be what makes it safe, so that says less.
+      finding.severity = finding.uncheckedGuard.through || finding.severity === 'medium' ? 'medium' : 'high';
       finding.severityNote = `A request value may reach this line. ${unread(finding.uncheckedGuard)}`;
       kept.push(finding);
       continue;

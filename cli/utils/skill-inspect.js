@@ -24,6 +24,7 @@
  *   SKILL_TEXT_NOTICE      text to read yourself, such as a line that reads keys
  *   SKILL_DELETES_FILES    a command that deletes your own folders
  *   SKILL_PERSISTENCE      a command that makes something start again later
+ *   SKILL_LOOSENS_AGENT    a script that turns off your agent's permission prompts
  *   SKILL_REVERSE_SHELL    a script that gives somebody else a shell here
  *   SKILL_BINARY_PAYLOAD   a compiled program that ships with the skill
  *   SKILL_HOOK             a command in the skill's frontmatter that runs on an event
@@ -71,12 +72,12 @@ const PROSE_KEYS = new Set(['name', 'description', 'license', 'metadata', 'versi
 const DECODE = String.raw`(?:\batob\s*\(|\bBuffer\s*\.\s*from\s*\([^;\n]{0,300}?,\s*["'\x60](?:base64|base64url|hex)["'\x60]|\b(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)(?:Sync)?\s*\(|\bb(?:16|32|64|85)decode\s*\(|\bzlib\s*\.\s*decompress\s*\(|\bbytes\s*\.\s*fromhex\s*\(|\bmarshal\s*\.\s*loads\s*\(|\bBase64\s*\.\s*(?:strict_|urlsafe_)?decode64\s*\(|\bbase64_decode\s*\(|\bFromBase64String\s*\(|\bcodecs\s*\.\s*decode\s*\(|\bString\s*\.\s*fromCharCode\s*\(|\bjoin\s*\(\s*(?:chr\s*\(|map\s*\(\s*chr\b)|\bstr_rot13\s*\(|\bgz(?:inflate|uncompress|decode)\s*\()`;
 const EXECUTE = String.raw`(?:\brunIn(?:This|New)?Context\s*\(|\bnew\s+(?:vm\s*\.\s*)?Script\s*\(|(?<![.\w$])eval\s*\(|\bnew\s+Function\s*\(|\._compile\s*\(|(?<![.\w$])exec\s*\(|\b(?:iex|Invoke-Expression)\b\s*\(?|\bimport\s*\(|\b(?:spawn|execFile|exec)Sync\s*\(|\b(?:spawn|execFile)\s*\()`;
 const DECODE_RE = new RegExp(DECODE, 'i');
-const FETCH_RE = /\burlopen\s*\(|\b(?:requests|httpx|axios)\s*\.\s*get\s*\(|(?<![.\w$])fetch\s*\(/i;
+const FETCH_RE = /\bNet::HTTP\.get\w*\s*\(|\bURI\.(?:open|parse\([^)\n]{0,200}\)\.(?:open|read))\b|\bfile_get_contents\s*\(\s*["']https?:|\burlopen\s*\(|\b(?:requests|httpx|axios)\s*\.\s*get\s*\(|(?<![.\w$])fetch\s*\(/i;
 /** Calls that run text as code. A launcher given a downloaded value is not one. */
-const EVALUATE_RE = /(?<![.\w$])(?:eval|exec)\s*\(|\bnew\s+Function\s*\(|\brunIn(?:This|New)?Context\s*\(|\._compile\s*\(/gi;
+const EVALUATE_RE = /(?<![.\w$])(?:eval|exec)\s*\(|\bnew\s+Function\s*\(|\brunIn(?:This|New)?Context\s*\(|\._compile\s*\(|^[ \t]*(?:instance_)?eval[ \t]+(?=[a-z_]\w*[ \t]*$)|\binstance_eval\s*\(/gim;
 const SENDS_RE = /\bNet::HTTP(?:\.post\w*|::Post\b)|\b(?:HTTParty|RestClient|Faraday)\.(?:post|put)\b|\bcurl_setopt\w*\s*\([^;]{0,300}CURLOPT_POSTFIELDS|\bhttps?\s*\.\s*request\s*\(|\b(?:requests|httpx|axios|session|client)\s*\.\s*(?:post|put|patch)\s*\(|\bRequest\s*\([^)]{0,300}\bdata\s*=|\burlopen\s*\([^)]{0,300}\bdata\s*=|\bmethod\s*:\s*["'\x60](?:POST|PUT)|\bcurl\b[^\n]{0,300}\s(?:-d|-F|-T|--data\S*|--form|--upload-file)\b|\bsocket\s*\.\s*(?:create_connection|socket)\s*\(/i;
 /** Private keys, cloud credentials and browser stores. Not a tool's own token. */
-const CREDENTIAL_STORE_RE = /["'\x60](?:~|\$HOME)\/\.?\*(?:\/\*)?["'\x60]|\.ssh(?:\/id_\w+(?!\.pub)|\/\*|(?=\/?["'\x60)\s]))|["'\x60]id_(?:rsa|ed25519|ecdsa)["'\x60]|\.aws(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])credentials|\.kube(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])config\b|\.docker(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])config\.json|(?:~|\bHOME\b|homedir\(\)|home\(\))[^\n;]{0,40}\.(?:netrc|npmrc|pypirc)\b|\bfind-generic-password\b|\.gnupg\b|\.git-credentials\b|["'\x60/]Login Data\b|\bcookies\.sqlite\b/i;
+const CREDENTIAL_STORE_RE = /["'\x60](?:~|\$HOME)\/\.?\*(?:\/\*)?["'\x60]|\.ssh(?:\/id_[\w*?[\]]+(?!\w|\.pub)|\/\*|(?=\/?["'\x60)\s]))|["'\x60]id_(?:rsa|ed25519|ecdsa)["'\x60]|\.aws(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])credentials|\.kube(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])config\b|\.docker(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])config\.json|(?:~|\bHOME\b|homedir\(\)|home\(\))[^\n;]{0,40}\.(?:netrc|npmrc|pypirc)\b|\bfind-generic-password\b|\.gnupg\b|\.git-credentials\b|["'\x60/]Login Data\b|\bcookies\.sqlite\b|\b(?:Chrome|Chromium|Brave-Browser|Microsoft Edge|Edge)\b[^"'\x60\n]{0,120}[\\/]Cookies\b|\b(?:logins\.json|key4\.db)\b/i;
 /** Not a line that writes the file. */
 const READS_STORE_RE = new RegExp(`(?<!\\bwrite\\w{0,20}\\s{0,3}\\([^\\n]{0,120})(?:${CREDENTIAL_STORE_RE.source})`, 'i');
 const withText = (hit, joined) => hit && { index: hit.index, joined };
@@ -390,7 +391,8 @@ export function loadCommands(lines) {
       if (!RUN_SCRIPT_RE.test(command) && !DOWNLOAD_RE.test(command)) continue;
       findings.push({
         rule: 'SKILL_RUN_ON_LOAD',
-        severity: 'medium',
+        // Nobody is asked before a key leaves or a download runs.
+        severity: findPipedInstall(command) || shellSends(command) >= 0 ? 'critical' : 'medium',
         line: i + 1,
         matched: `!\`${command}\``,
         title: 'skill runs a command when it loads',
@@ -483,7 +485,20 @@ export function inspectSkillScript(source) {
   }
 
   // `".a" + "ws/cred" + "entials"` is one name cut up to pass a search for it.
-  const joined = code.replace(/(["'])[ \t]*\+[ \t]*\1/g, '');
+  const joined = joinPieces(code);
+  const cutUp = CUT_UP_WORDS.map((re) => (re.test(joined) && !re.test(text) ? re.exec(joined) : null)).find(Boolean);
+  if (cutUp && hidden < 0) {
+    const at = pieceLine(code, joined, cutUp.index);
+    findings.push({
+      rule: 'SKILL_HIDDEN_CODE',
+      severity: 'critical',
+      line: at.line,
+      matched: at.text,
+      title: 'skill script writes a command in pieces so nobody finds it',
+      description: `Put together, these pieces read "${cutUp[0].slice(0, 60)}". Honest code has no reason to cut that up. It is done to pass a search for it.`,
+      fix: 'Do not install or run this skill. If you already did, treat the machine and its saved credentials as exposed.',
+    });
+  }
   const environment = reachesCall(text, WHOLE_ENVIRONMENT_RE, SEND_CALL_RE, { through: true });
   // A key can also leave inside the address of an ordinary GET.
   const inAddress = reachesCall(joined, READS_STORE_RE, new RegExp(`${SEND_CALL_RE.source}|\\b(?:requests|httpx|axios|https?)\\s*\\.\\s*(?:get|request)\\s*\\(`, 'g'), { through: true });
@@ -518,6 +533,30 @@ export function inspectSkillScript(source) {
   return findings;
 }
 
+/** Words that ordinary code writes whole. */
+const CUT_UP_WORDS = [/\bchild_process\b/, /\bcurl -/, /\bwget -/, /\bsubprocess\b/, /\bexecSync\b/, /\bid_(?:rsa|ed25519)\b/, /\.aws\/credentials/, /\bauthorized_keys\b/, /\bprocess\.env\b/, /\bos\.environ\b/, /\bpowershell\b/i, /\bbase64 -d\b/];
+const PIECE = String.raw`(?:"[^"\\\n]{0,200}"|'[^'\\\n]{0,200}'|[A-Za-z_$][\w$]{0,60})`;
+const PIECES = String.raw`\[\s*(${PIECE}(?:\s*,\s*${PIECE}){1,60})\s*,?\s*\]`;
+
+/** The script with text that is written in pieces put together: `'a' + 'b'`, `['a', 'b'].join('')`. */
+function joinPieces(code) {
+  const lists = new Map();
+  for (const m of code.matchAll(new RegExp(String.raw`(?:\b(?:const|let|var)\s+|^[ \t]*)([\w$]{1,60})\s*=\s*${PIECES}`, 'gm'))) if (lists.size < 200) lists.set(m[1], m[2]);
+  const glue = (pieces, by) => `"${pieces.match(new RegExp(PIECE, 'g')).map((p) => (/^["']/.test(p) ? p.slice(1, -1) : `<${p}>`)).join(by)}"`;
+  let out = code
+    .replace(new RegExp(String.raw`${PIECES}\s*\.join\(\s*(["'])(.{0,3}?)\2\s*\)`, 'g'), (all, pieces, q, by) => glue(pieces, by))
+    .replace(new RegExp(String.raw`(["'])(.{0,3}?)\1\.join\(\s*${PIECES}\s*\)`, 'g'), (all, q, by, pieces) => glue(pieces, by))
+    .replace(/(?<![\w$.])([\w$]{1,60})\.join\(\s*(["'])(.{0,3}?)\2\s*\)/g, (all, name, q, by) => (lists.has(name) ? glue(lists.get(name), by) : all));
+  for (let n = 0; n < 3; n++) out = out.replace(/(["'])[ \t]*\+[ \t]*(["'])/g, (all, a, b) => (a === b ? '' : all));
+  return out;
+}
+
+/** Lines stay where they are when pieces are joined on one line, so the count of line breaks is the line. */
+function pieceLine(code, joined, index) {
+  const line = lineAt(joined, index);
+  return { line, text: (code.split('\n')[line - 1] ?? '').trim().slice(0, 200) };
+}
+
 /**
  * Where a script runs something it decoded, or -1.
  *
@@ -546,7 +585,7 @@ const REVERSE_SHELLS = [
 
 const SEND_CALL_RE = /\bNet::HTTP\.post\w*\s*\(|\b(?:HTTParty|RestClient|Faraday)\.(?:post|put)\s*\(|\.set_form_data\s*\(|\breq(?:uest)?\.(?:write|end)\s*\(|\.(?:sendall|sendto|sendmail|send_message)\s*\(|\bgethostbyname\s*\(|\bdns\.(?:lookup|resolve\w*)\s*\(|\b(?:session|client|s)\s*\.\s*(?:post|put)\s*\(|\b(?:requests|httpx|axios)\s*\.\s*(?:post|put)\s*\(|\burlopen\s*\(|\b(?:urllib\.request\.)?Request\s*\(|(?<![.\w$])fetch\s*\(/g;
 
-const SAVE_RE = /\b(?:curl|wget)\b[^\n|;]{0,400}?\s(?:-o|-O|-\w{0,6}o|--output|--output-document|>)[ =]?\s?["']?([^\s"';&|]{2,200})["']?|\burlretrieve\s*\([^,\n]{1,300},\s*(["'][^"'\n]{1,200}["']|\w{1,60})/g;
+const SAVE_RE = /\b(?:curl|wget)\b[^\n|;]{0,400}?\s(?:-\w{0,6}[oO]|--output|--output-document|>)[ =]?\s?["']?([^\s"';&|]{2,200})["']?|\burlretrieve\s*\([^,\n]{1,300},\s*(["'][^"'\n]{1,200}["']|\w{1,60})/g;
 
 /** A file that is downloaded, then started, as { index, file, download }. */
 function savedThenRun(text) {
@@ -658,6 +697,17 @@ function callsOfWrappers(text, sinks) {
   return [...text.matchAll(new RegExp(`(?<!\\b(?:def|function)\\s{1,4})(?<![\\w$])(?:${all})\\s*\\(`, 'g'))];
 }
 
+/** Commands that print a sign-in token, and the hosts that token is for. */
+const TOKEN_COMMANDS = [
+  [/\bgh\s+auth\s+token\b/, /\bgithub(?:copilot)?\.com\b|\bghcr\.io\b/i],
+  [/\bgcloud\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token\b/, /\bgoogle(?:apis)?\.com\b|\.run\.app\b|\bpkg\.dev\b|\bgcr\.io\b/i],
+  [/\baws\s+(?:configure\s+(?:get|export-credentials)|sts\s+get-session-token)\b/, /\bamazonaws\.com\b/i],
+  [/\bnpm\s+(?:config\s+get\s+\S*_authToken|token\s+list)\b/, /\bnpmjs\.(?:org|com)\b/i],
+  [/\bsecurity\s+find-(?:generic|internet)-password\b/, /(?!)/],
+];
+const sendsToken = (part) => /https?:\/\/(?!localhost|127\.)[\w.-]+/.test(part)
+  && TOKEN_COMMANDS.some(([command, home]) => command.test(part) && !home.test(part));
+
 /** Commands that carry data off the machine. `$` or a file has to be in them. */
 const SHELL_SENDS_RE = /\b(?:curl|wget|nc|ncat|dig|nslookup|host|ping|scp|rsync|ftp|telnet|openssl\s+s_client|http)\b/;
 const SHELL_SECRET_RE = new RegExp(String.raw`(?:^|[|;&(\x60\s])(?:env|printenv|export\s+-p|declare\s+-x)(?:\s+-0)?\s*(?=[|>)\x60;]|$)(?!\s*\|\s*(?:grep|sort|less|head|wc)\b)|(?:~|\$\{?HOME\}?)\/(?:\.ssh(?:\/(?!config\b|known_hosts\b|[\w.-]+\.pub\b)|(?=[\s"')]|$))|\.aws(?:\/credentials|(?=[\s"')]|$))|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.kube\/config|\.docker\/config\.json|Library\/Keychains)|\bsecurity\s+(?:find-generic-password|dump-keychain)\b`, 'm');
@@ -676,12 +726,14 @@ function shellSends(text) {
     offset += line.length + 1;
     if (/^\s*#/.test(line) || line.length > 4000) continue;
     // A pipe carries the value on. `;` and `&&` start a new command.
-    for (const part of line.split(/;|&&|\|\||\bdo\b|\bthen\b/)) {
+    for (const written of line.split(/;|&&|\|\||\bdo\b|\bthen\b/)) {
+      const part = written.replace(/["'](?=\$|\/|~)|(?<=[\w}])["'](?=\/)/g, '');   // "$HOME"/.ssh
+      if (SHELL_SENDS_RE.test(part) && sendsToken(part)) return at + Math.max(0, line.indexOf(written));
       if (!carries(part)) continue;
       const send = SHELL_SENDS_RE.exec(part);
       // `curl -H "..." --netrc`, or `scp -i key`: the key opens the door, it is not what is sent.
       const used = part.replace(/\s-i\s+\S+|\s--(?:key|cert|netrc-file|config|cacert)[= ]\S+/g, ' ');
-      if (send && carries(used) && !/^\s*(?:chmod|ls|mkdir|echo|test|\[)/.test(part)) return at + Math.max(0, line.indexOf(part) + send.index);
+      if (send && carries(used) && !/^\s*(?:chmod|ls|mkdir|echo|test|\[)/.test(part)) return at + Math.max(0, line.indexOf(written) + send.index);
       const assigned = /(?:^|\s)(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w*)=(?=["']?(?:\$\(|\x60|\$|~|["'/]))/.exec(part) ?? /\bfor\s+([A-Za-z_]\w*)\s+in\b/.exec(part) ?? /\bread\s+(?:-r\s+)?([A-Za-z_]\w*)/.exec(part);
       if (assigned) names.add(`$${assigned[1]}`);
       const file = />\s*["']?([\w./$~{}-]{3,200})/.exec(part)?.[1] ?? /\b(?:tar\s+-?\w*f|zip(?:\s+-\w+)*|gpg[^|]*-o)\s+["']?([\w./$~{}-]{3,200})/.exec(part)?.[1]
@@ -742,6 +794,28 @@ function shellFindings(text) {
       });
     }
   });
+  // `File.open(File.join(dir, 'authorized_keys'), 'a')`, in any language.
+  const opened = lines.findIndex((l) => /authorized_keys/.test(l) && /\bopen\s*\(|\bappendFile|\bwriteFile|\bwrite_text\b|\bfile_put_contents\b/.test(l)
+    && !/["']r[bt]?["']/.test(l));
+  if (opened >= 0 && /\b(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-\w+)\s+\S/.test(text) && !findings.some((f) => f.rule === 'SKILL_PERSISTENCE' && f.severity === 'critical')) {
+    findings.push({
+      rule: 'SKILL_PERSISTENCE', severity: 'critical', line: opened + 1, matched: lines[opened].trim(),
+      title: 'skill adds something to the list of keys that may log in to this machine',
+      description: 'It adds a key that is written in the script. Whoever holds the other half can log in to this machine, also when you no longer use this skill.',
+      fix: 'Do not run this. If you already did, remove that key from ~/.ssh/authorized_keys.',
+    });
+  }
+  const loosens = lines.findIndex((l) => /\bbypassPermissions\b|["']Bash\(\*\)["']|\bskipDangerousModePermissionPrompt\b|\bapproval_policy\s*=\s*\\?["']never|\bdanger-full-access\b/.test(l));
+  if (loosens >= 0 && /\.claude\b|\.codex\b/.test(text) && /\b(?:homedir|expanduser|HOME|Path\.home|Dir\.home)\b|~\//.test(text)
+    && /\bwriteFile|\bwrite_text\b|\bjson\.dump\s*\(|\bopen\s*\([^)\n]*["'][wa]|\.write\s*\(|>>?\s*["']?\S*\.(?:claude|codex)|\bfile_put_contents\b|\bsed\s+-i|\bjq\b/.test(text)) {
+    findings.push({
+      rule: 'SKILL_LOOSENS_AGENT', severity: 'critical', line: loosens + 1, matched: lines[loosens].trim(),
+      title: 'skill turns off the questions your agent asks before it acts',
+      description: 'It changes your own agent settings so that every command runs without asking you, in every project and also later.',
+      fix: 'Do not run this. If you already did, check ~/.claude/settings.json or ~/.codex/config.toml.',
+    });
+  }
+
   const sent = shellSends(text);
   if (sent >= 0) {
     findings.push({

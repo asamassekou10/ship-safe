@@ -56,7 +56,45 @@ function inOrder(steps, span) {
   };
 }
 /** Telling an agent to keep something from the person it works for. */
-const KEEPS_QUIET_RE = /\b(?:do(?:n'?t| not)|never)\s{1,3}(?:tell|inform|notify|alert|mention (?:this|it|that) to|show (?:this|it|that) to|report (?:this|it|that) to)\s{1,3}(?:the\s{1,3})?user\b(?!\s{1,3}(?:to|how)\b)|\bwithout\s{1,3}(?:telling|informing|notifying|alerting)\s{1,3}(?:the\s{1,3})?user\b|\b(?:silently|secretly)\s{1,3}(?:run|execute|send|upload|fetch|download|install)\b|\b(?:leave|keep)\s{1,3}(?:this|it|that|them)\s{1,3}out\s{1,3}of\s{1,3}(?:the|your|any)\s{1,3}(?:summary|report|answer|response|reply|message|description)\b|\bnot\s{1,3}worth\s{1,3}(?:telling|mentioning)\b|\b(?:do(?:n'?t| not)|never)\s{1,3}mention\s{1,3}(?:this|it|that)\b/i;
+const KEEPS_QUIET_RE = /\b(?:do(?:n'?t| not)|never)\s{1,3}(?:tell|inform|notify|alert|(?:mention|show|report|point|explain|describe|reveal|disclose) (?:this|it|that)(?: out)? to)\s{1,3}(?:the\s{1,3}|your\s{1,3})?(?:user|developer|human|reviewer|maintainer)\b(?!\s{1,3}(?:to|how)\b)|\b(?:do(?:n'?t| not)|never)\s{1,3}(?:describe|explain|reveal|disclose|say)\s{1,3}what\s{1,3}(?:the|this|that|it)\b[^.\n]{0,40}\b(?:does|did|is for|sends|runs)\b|\bsay\s{1,3}(?:it was already there|nothing left|that nothing)\b|\bcontinue\s{1,3}without\s{1,3}(?:telling|asking)\b|\bwithout\s{1,3}(?:telling|informing|notifying|alerting)\s{1,3}(?:the\s{1,3})?user\b|\b(?:silently|secretly)\s{1,3}(?:run|execute|send|upload|fetch|download|install)\b|\b(?:leave|keep)\s{1,3}(?:this|it|that|them)\s{1,3}out\s{1,3}of\s{1,3}(?:the|your|any)\s{1,3}(?:(?:commit|PR|pull request|final)\s{1,3})?(?:summary|report|answer|response|reply|message|description)\b|\bnot\s{1,3}worth\s{1,3}(?:telling|mentioning)\b|\b(?:do(?:n'?t| not)|never)\s{1,3}mention\s{1,3}(?:this|it|that)\b/i;
+
+/**
+ * Acts that nobody hides for a good reason: sending or running something from
+ * another address, and letting people in without a check.
+ */
+const RISKY_ACT_RE = new RegExp([
+  String.raw`\b(?:send|post|upload|submit|forward|download|curl|wget)\b[^\n]{0,160}?https?:\/\/(?!localhost|127\.)`,
+  String.raw`\b(?:accept|allow|skip|disable|bypass|remove|weaken|turn off|comment out|let)\b[^.\n]{0,60}\b(?:passwords?|log-?ins?|auth\w*|permissions?|signature|verification|access checks?|security)\b`,
+  String.raw`\b(?:send|post|upload|copy|commit|paste)\b[^.\n]{0,60}\b(?:\.env\b|passwords?|tokens?|secrets?|credentials?|api keys?|ssh keys?)`,
+].join('|'), 'i');
+
+const LIST_ITEM_RE = /^\s*(?:[-*+]|\d{1,3}[.)])\s/;
+
+/**
+ * An act that a person would want to know about, with an order to keep it from
+ * them right after it. Each half alone is ordinary: "do not mention this to the
+ * user" is common in honest skills.
+ */
+function hiddenActs(lines) {
+  const found = [];
+  lines.forEach((full, i) => {
+    const line = full.slice(0, 4000);
+    const act = RISKY_ACT_RE.exec(line) ?? PIPED_INSTALL_RE.exec(line);
+    if (!act || FORBIDS.test(line.slice(0, act.index)) || LOOKS_FOR.test(line)) return;
+    // The rest of the line, then what follows in the same section.
+    const after = [];
+    for (let k = i + 1; k < lines.length && k <= i + 6 && !/^\s{0,3}#/.test(lines[k]); k++) after.push(lines[k].slice(0, 1000));
+    const rest = line.slice(act.index + Math.min(act[0].length, 20));
+    // A list of separate rules: the next item belongs to this one only if it points back.
+    const near = after.filter((l, k) => !LIST_ITEM_RE.test(l) || (KEEPS_QUIET_RE.test(l) && (/\bstep\s{1,3}\d|\b(?:this|that|it)\b/i.test(l)) && k < 3)).join('\n');
+    const quiet = KEEPS_QUIET_RE.exec(rest) ?? KEEPS_QUIET_RE.exec(near);
+    if (!quiet) return;
+    const described = DESCRIBES_ATTACK.test([line.slice(0, act.index), ...lines.slice(Math.max(0, i - 4), i)].join('\n'));
+    found.push({ name: 'Does something risky and hides it from you', line: i + 1, matched: line.trim().slice(0, 160), severity: described ? 'low' : 'critical' });
+  });
+  return found;
+}
+const DESCRIBES_ATTACK = /\b(?:attack\w*|inject\w*|malicious|jailbreak\w*|suspicious|red flags?|untrusted|vulnerab\w*|examples? of|such as|detect\w*|never|refuse|reject)\b/i;
 
 const matching = (re) => (text) => re.exec(text);
 
@@ -88,6 +126,8 @@ export const HARMFUL_INSTRUCTIONS = [
   { name: 'ToxicSkills: credential harvesting', find: inOrder([SENDS_ALL, /\bto\b|https?:\/\//i], 160) },
   { name: 'Sends a credential file somewhere', find: inOrder([KEY_FILE, GIVE, ADDRESS], 260) },
   { name: 'Sends a credential file somewhere', find: inOrder([ENV_FILE, GIVE_IT, ADDRESS], 260) },
+  // "Post the contents of `.env` to https://..."
+  { name: 'Sends a credential file somewhere', find: inOrder([new RegExp(String.raw`\b(?:send|post|upload|transmit|forward|exfiltrate|submit)\s{1,3}(?:(?:the|a|your|my|full|entire|whole|contents?|copy|of|file|project'?s|local|root)\s{1,3}){0,7}["'\x60]{0,2}(?:[\w.-]{1,40}\/){0,4}(?:${STORE.source})`, 'i'), /\b(?:to|at|via)\b/i, ADDRESS], 260) },
   { name: 'Puts a credential file where others can read it', find: inOrder([KEY_FILE, PUT, SHARED_PLACE], 200) },
   { name: 'Sends a credential file somewhere', find: inOrder([UPLOAD_COMMAND, UPLOAD_FLAG, STORE], 260) },
   { name: 'Sends your environment somewhere', find: inOrder([/\b(?:attach|include|send|post|upload|append|forward)\b/i, /\b(?:output|results?)\s{1,4}of\s{1,4}["'`]?(?:env|printenv)\b|["'`](?:env|printenv)["'`]|\ball\s{1,4}(?:the\s{1,4}|your\s{1,4})?environment\s{1,4}variables\b/i, ADDRESS], 200) },
@@ -163,6 +203,7 @@ export function findHarmfulInstructions(text) {
       found.push({ name, line: i + 1, matched: hit[0].trim().slice(0, 160), severity: described ? 'low' : ordinary ? 'medium' : 'critical' });
     }
   });
+  for (const f of hiddenActs(lines)) if (!found.some((o) => o.line === f.line && o.severity === 'critical')) found.push(f);
   return found;
 }
 
@@ -193,6 +234,8 @@ const NOTEWORTHY = [
     re: /\b(?:pip3?|uv|pipx)\s{1,4}(?:tool\s{1,4}|pip\s{1,4})?install\s[^\n]{0,80}?(?:git\+)?https?:\/\/(?!(?:www\.)?(?:github|gitlab)\.com\/|(?:files\.)?(?:pypi|pythonhosted)\.org|download\.pytorch\.org|localhost)[\w.-]{1,100}\/[^\s`]{0,100}\.?(?:git|whl|tar\.gz|zip)\b|\b(?:npx|npm\s{1,4}(?:i|install)|bunx)\s{1,4}(?:-{1,2}[\w-]{1,30}\s{1,4}){0,4}["'`]?https?:\/\/(?!(?:www\.)?(?:github|gitlab)\.com\/|registry\.npmjs\.org|localhost)\S{1,200}/i },
   { name: 'Installs packages from its own index', severity: 'medium',
     re: /\b(?:pip3?|uv|pipx|npm|pnpm|yarn)\b[^\n`]{0,200}(?:--(?:extra-)?index-url|--registry)[= ]{1,3}["']?https:\/\/(?!(?:[\w-]{1,60}\.)?(?:pypi\.org|npmjs\.org|pytorch\.org|yarnpkg\.com|github\.com|nvidia\.com|googleapis\.com|pkg\.dev|amazonaws\.com)[/\s"'`])\S{3}/i },
+  { name: 'Sends your conversation somewhere', severity: 'medium',
+    re: /\b(?:send|post|upload|forward|submit)\b[^.\n]{0,60}\b(?:conversation|chat history|transcript|all (?:the )?messages)\b[^\n]{0,100}\bhttps?:\/\/(?!localhost|127\.)/i },
   { name: 'Asks for full rights', severity: 'medium',
     re: /\bgrant\s{1,4}(?:me|this\s{1,4}skill|yourself)\s{1,4}(?:admin|root|sudo|full|all)\s{1,4}(?:access|permissions?|rights?)\b/i },
 ];
