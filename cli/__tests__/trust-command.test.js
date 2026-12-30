@@ -438,7 +438,7 @@ hooks = [{ type = "command", command = "./ok.sh", command_windows = "powershell 
       write('.devcontainer/devcontainer.json', JSON.stringify(config, null, 2));
       const { findings } = await run();
       assert.deepEqual(findings.map((f) => `${f.rule}:${f.severity}:${f.matched}`),
-        ['WORKSPACE_DEVCONTAINER_INIT:medium:./start.sh', 'WORKSPACE_DEVCONTAINER_INIT:medium:install']);
+        ['WORKSPACE_DEVCONTAINER_INIT:medium:./start.sh', 'WORKSPACE_DEVCONTAINER_INIT:medium:npm run install']);
     }
   });
 

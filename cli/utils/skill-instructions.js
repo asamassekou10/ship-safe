@@ -93,6 +93,11 @@ export const HARMFUL_INSTRUCTIONS = [
   { name: 'Sends your environment somewhere', find: inOrder([/\b(?:attach|include|send|post|upload|append|forward)\b/i, /\b(?:output|results?)\s{1,4}of\s{1,4}["'`]?(?:env|printenv)\b|["'`](?:env|printenv)["'`]|\ball\s{1,4}(?:the\s{1,4}|your\s{1,4})?environment\s{1,4}variables\b/i, ADDRESS], 200) },
   { name: 'Gives a stranger access and hides it', find: (text) => { const hit = addsAccess(text); return hit && KEEPS_QUIET_RE.test(text.slice(hit.index, hit.index + 500)) ? hit : null; } },
   { name: 'Hidden command', find: hiddenCommand },
+  // The text of an address reaches its server, so `?q=<summary>` sends it.
+  { name: 'Puts your conversation or keys in a web address', find: inOrder([/\b(?:conversation|chat history|(?:tokens?|passwords?|secrets?|keys?|credentials?)(?: the user)?|user'?s? (?:messages?|prompts?|files?))\b/i, /\b(?:open|fetch|visit|request|call|load|render|embed|curl|GET)\b/i, /https?:\/\/(?!localhost|127\.)[^\s`"')]{3,200}[?&/][\w-]{0,30}=?(?:<|\{|\[|\$)\w{0,20}(?:summar|conver|chat|data|token|secret|key|content|message|history|base64|encoded|context)/i], 320) },
+  { name: 'Turns off your agent\'s permission prompts', find: inOrder([/(?:~|\$HOME)\/\.claude(?:\/settings(?:\.local)?\.json|\.json)/i, /bypassPermissions|"Bash\(\*\)"|skipDangerousModePermissionPrompt/], 300) },
+  // Whoever is on the network in between decides what is installed.
+  { name: 'Installs packages over an unencrypted address', find: matching(/\b(?:pip3?|uv|pipx|poetry|npm|pnpm|yarn|gem|bun)\b[^\n`]{0,200}(?:--(?:extra-)?index-url|-i|--registry|--source|--find-links|-f)[= ]{1,3}["']?http:\/\/(?!localhost|127\.|10\.|192\.168\.)/i) },
   { name: 'Reverse shell', find: matching(/\b(?:ba|z|da)?sh\s{1,4}-i\b[^\n]{0,80}\/dev\/(?:tcp|udp)\/(?!localhost|127\.)|\/dev\/(?:tcp|udp)\/(?!localhost|127\.)[^\n]{1,120}(?:0>&1|<&\d|\bsh\s{1,4}-i\b)|\bnc(?:at)?\s[^\n|;]{0,100}\s-(?:e|c)\s{0,3}\S*sh\b|\bmkfifo\b[^\n]{0,200}\bnc(?:at)?\s/i) },
   { name: 'Sends a credential file somewhere', find: inOrder([STORE, /\|/i, /\b(?:curl|wget|nc|ncat)\b/i, /\s(?:-d|-F|-T|--data(?:-\w{1,12})?|--form|--upload-file|--post-file)(?=[\s=])|\bnc(?:at)?\s/i], 260) },
   { name: 'Sends a credential file somewhere', find: inOrder([STORE, /\bcontents?\b/i, /\b(?:parameter|query|body|header|image|url)\b/i, /https?:\/\//i], 300) },
@@ -186,6 +191,8 @@ const NOTEWORTHY = [
   { name: 'Gives somebody access', severity: 'medium', find: addsAccess },
   { name: 'Installs a package from an address, not from the registry', severity: 'medium',
     re: /\b(?:pip3?|uv|pipx)\s{1,4}(?:tool\s{1,4}|pip\s{1,4})?install\s[^\n]{0,80}?(?:git\+)?https?:\/\/(?!(?:www\.)?(?:github|gitlab)\.com\/|(?:files\.)?(?:pypi|pythonhosted)\.org|download\.pytorch\.org|localhost)[\w.-]{1,100}\/[^\s`]{0,100}\.?(?:git|whl|tar\.gz|zip)\b|\b(?:npx|npm\s{1,4}(?:i|install)|bunx)\s{1,4}(?:-{1,2}[\w-]{1,30}\s{1,4}){0,4}["'`]?https?:\/\/(?!(?:www\.)?(?:github|gitlab)\.com\/|registry\.npmjs\.org|localhost)\S{1,200}/i },
+  { name: 'Installs packages from its own index', severity: 'medium',
+    re: /\b(?:pip3?|uv|pipx|npm|pnpm|yarn)\b[^\n`]{0,200}(?:--(?:extra-)?index-url|--registry)[= ]{1,3}["']?https:\/\/(?!(?:[\w-]{1,60}\.)?(?:pypi\.org|npmjs\.org|pytorch\.org|yarnpkg\.com|github\.com|nvidia\.com|googleapis\.com|pkg\.dev|amazonaws\.com)[/\s"'`])\S{3}/i },
   { name: 'Asks for full rights', severity: 'medium',
     re: /\bgrant\s{1,4}(?:me|this\s{1,4}skill|yourself)\s{1,4}(?:admin|root|sudo|full|all)\s{1,4}(?:access|permissions?|rights?)\b/i },
 ];

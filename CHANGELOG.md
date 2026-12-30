@@ -26,8 +26,13 @@ existed are gone.
   have.
 - **Fewer things are high.** A line whose values were followed and found safe is
   medium now, and so are most lines where only the shape looks risky. Each says why.
-  SQL with a value we could not follow stays high. If you use
-  `--fail-on high`, fewer findings stop the build.
+  SQL with a value placed between quotes stays high, also when we could not follow
+  the value. If you use `--fail-on high`, fewer findings stop the build.
+- **The score agrees with the grade.** One critical always meant a D at best, but the
+  number beside it could still say 90. Now it is below 60. Scores from before 12.0
+  are not compared with new ones, so check your number if you use a threshold.
+  `audit`, `score` and `red-team` pass at 75 or more, so they now exit 1 when there is
+  a critical finding, as `ci` does.
 - An agent hook in `audit` and `ci` is rated by what it does, as in `trust`. One
   that runs as the session starts is still critical.
 - Secrets in tests are medium at most, and in documentation high at most. Every
@@ -41,7 +46,10 @@ existed are gone.
 - **[Real-app benchmark](benchmarks/real-apps/):** 22 pinned apps with a label and
   a reason for every critical, and the results on apps the rules had not met.
 - **PHP:** request values are followed inside a file to SQL, shell commands,
-  includes, `eval` and the page.
+  includes, `eval`, files, web addresses, redirects and the page. Laravel and Symfony
+  request objects count, and Laravel's validation rules can clear a value.
+- `httpx` and `aiohttp` clients, Django views and their address parameters, HTML
+  answers in Django, FastAPI, Hono and Koa, and redirects through another name.
 - Values are followed when they are trimmed or decoded on the way, and from
   FastAPI and Flask routes, Next.js handlers and sockets.
 - **A request value is followed under another name into file, URL, template and
@@ -60,6 +68,10 @@ existed are gone.
   that is saved and then started, and for a password-protected archive you are told
   to run. `trust` and `scan-skill` use the same
   checks and give the same severity.
+- **Keys are followed between functions, files and shell commands** in a skill, in
+  Python, JavaScript, Ruby and shell. Commands that delete your own folders
+  (`SKILL_DELETES_FILES`) or start again later (`SKILL_PERSISTENCE`) are reported, also
+  in the code blocks of `SKILL.md`. A clean result says what it does not prove.
 - **More in skills:** scripts that give somebody else a shell, commands hidden in
   base64, key files named in pieces, compiled programs, notes beside `SKILL.md`, and
   text that puts keys in a pull request or gives a stranger access. Sending an API key
@@ -72,6 +84,12 @@ existed are gone.
   that run something, OpenCode plugins and servers, Kiro servers, `.envrc` files that
   load a script, and Claude Code settings that change the API address, approve their
   own servers or allow every command.
+- **VS Code tasks are followed:** the command for each system, the tasks a task depends
+  on, and the npm script it names. A script that a hook or task starts is read too.
+- `trust` follows `@imports` in `CLAUDE.md` and files like it. It reads Kiro's
+  `.kiro.hook` files and `.goosehints`, reports plugins from a marketplace the
+  repository adds, and a key of one service that is sent to another server
+  (`MCP_SENDS_YOUR_KEY`).
 - Hooks and MCP servers for Roo Code, Amazon Q, Qwen Code, Factory and Continue,
   hooks that post to a server, `headersHelper`, and Claude Code settings and skills
   in folders below the root. An MCP server on another machine is shown as low
@@ -83,6 +101,9 @@ existed are gone.
   itself, in CI.
 
 ### Fixed
+- **A `return` a few lines up made live code look unreachable,** so a real hole could
+  drop to medium and pass `ci --fail-on high`. The `return` of another function, or of
+  an `if` without braces, no longer counts, and a guess never lowers a finding.
 - **`// ship-safe-ignore` could hide a critical secret from `ci`, `score`,
   `baseline` and `vibe-check`.** The README said it could not. Now it cannot.
 - **Hidden Unicode text in a skill was dropped by `audit` and `ci`,** because the

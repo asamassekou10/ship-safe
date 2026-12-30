@@ -122,6 +122,17 @@ const unread = ({ line, through }) => (through
   ? `Line ${line} passes the value through ${through}(), and Ship Safe cannot see what that does to it.`
   : `Line ${line} checks the value first, and Ship Safe cannot tell what that check lets through.`);
 
+/** Safe because the values were followed. A guess from the lines around it is not enough to lower anything. */
+const followedAndSafe = (finding) => finding.evidence?.verdict === 'refuted'
+  && finding.evidence.claims.some((c) => c.verdict === 'refuted' && c.source !== 'heuristic');
+
+/** `"... name = '" + name`: a value between quotes is data, not one of the code's own table names. */
+function quotedIntoSql(finding) {
+  if (!/^(?:SQL_INJECTION_CONCAT|VIBE_NO_PARAMETERIZED)/.test(finding.rule) || finding.evidence?.verdict === 'refuted') return false;
+  const line = finding.codeContext?.find((l) => l.highlight)?.text ?? '';
+  return /(?:=|\bLIKE|[(,])\s*'%?["`]\s*\+\s*[A-Za-z_$]/i.test(line);
+}
+
 /** Whether a finding has something behind it beyond the shape of the line. */
 export function hasCriticalEvidence(finding) {
   if (!finding.linePattern || PROVEN_BY_LINE.has(finding.rule)) return true;
@@ -175,14 +186,14 @@ export function requireCriticalEvidence(findings) {
     }
     // High means someone should look today. A pattern that depends on whose
     // value it is, or a rule that calls itself a guess, needs more than a match.
-    if (finding.severity === 'high' && finding.linePattern && !finding.severityNote && !outsideValue(finding) && !evaluatesVariable(finding)
+    if (finding.severity === 'high' && finding.linePattern && !finding.severityNote && !outsideValue(finding) && !evaluatesVariable(finding) && !quotedIntoSql(finding)
       && (DEPENDS_ON_VALUE.test(finding.rule) || (finding.confidence && finding.confidence !== 'high'))) {
       finding.severity = 'medium';
       finding.severityNote = 'Lowered to medium: the line matches a risky pattern, but nothing shows a value from outside reaching it.';
     }
     // The trace accounted for every value on the line. Still listed, because a
     // tracer can be wrong, but not next to findings that need reading first.
-    if (finding.severity === 'high' && finding.linePattern && finding.evidence?.verdict === 'refuted') {
+    if (finding.severity === 'high' && finding.linePattern && followedAndSafe(finding)) {
       finding.severity = 'medium';
       finding.severityNote = 'Lowered to medium: Ship Safe followed the values on this line and found them safe. See the evidence.';
     }

@@ -608,10 +608,13 @@ const CODE_LOADING_ENV = {
   BASH_ENV: /\S/,
   GIT_SSH_COMMAND: /\S/,
   GIT_EXTERNAL_DIFF: /\S/,
+  CLAUDE_CODE_SHELL_PREFIX: /\S/,
 };
 
 /** Folders where each JSON file holds hooks: GitHub Copilot and Kiro. */
 const HOOK_FOLDERS = ['.github/hooks', '.kiro/hooks'];
+/** Kiro's editor saves its hooks as `name.kiro.hook`. */
+const HOOK_FILE_RE = /\.(?:json|kiro\.hook)$/i;
 
 /** OpenCode's project config, in the four places it can sit. */
 const OPENCODE_CONFIGS = ['opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'];
@@ -628,9 +631,9 @@ const PROJECT_MCP_FILES = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', 
  */
 export const UNCHECKED_AGENT_FILES = [
   ['Junie', '.junie/mcp/mcp.json'], ['Kilo Code', '.kilocode/mcp.json'], ['Zed', '.zed/settings.json'], ['Amp', '.amp/settings.json'],
-  ['Crush', 'crush.json'], ['Crush', '.crush.json'], ['Cline', '.clinerules/hooks'],
+  ['Crush', 'crush.json'], ['Crush', '.crush.json'], ['Cline', '.clinerules/hooks'], ['Aider', '.aider.conf.yml'], ['Goose', '.goose/recipes'],
 ];
-const UNCHECKED_CONTENT_RE = /mcp|context_servers|"command"|hooks/i;
+const UNCHECKED_CONTENT_RE = /mcp|context_servers|"command"|hooks|^\s*(?:lint-cmd|test-cmd|notifications-command|openai-api-base|set-env|env-file|load)\s*:/im;
 
 /** Folders below the root that hold their own agent settings. */
 const NESTED_LIMITS = { depth: 6, entries: 50_000, folders: 200 };
@@ -649,13 +652,13 @@ const CODEX_CONFIG = '.codex/config.toml';
 /** Files an agent reads as instructions when it opens the folder. */
 const INSTRUCTION_FILES = [
   'AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md', 'GEMINI.md', '.hermes.md', 'HERMES.md', 'SOUL.md',
-  '.cursorrules', '.windsurfrules', '.clinerules', '.rules', 'AGENT.md', '.github/copilot-instructions.md',
+  '.cursorrules', '.windsurfrules', '.clinerules', '.rules', 'AGENT.md', '.goosehints', '.github/copilot-instructions.md',
 ];
 
 const INSTRUCTION_NAMES = new Set(INSTRUCTION_FILES.filter((f) => !f.includes('/')).map((f) => f.toLowerCase()));
 /** Folders whose Markdown an agent loads as rules, commands or agents. */
 const INSTRUCTION_DIR_RE = /(?:^|\/)(?:\.(?:claude|cursor|windsurf|gemini|codex|opencode|continue|agents)\/(?:rules|commands?|agents?|instructions|prompts)|\.kiro\/steering|\.devin\/rules|\.clinerules|\.github\/(?:instructions|prompts|agents|chatmodes))\//;
-const INSTRUCTION_LIMITS = { depth: 8, entries: 50_000 };
+const INSTRUCTION_LIMITS = { depth: 8, entries: 50_000, imports: 500 };
 
 /** Folders below the root with agent or editor settings of their own. */
 function nestedAgentFolders(rootPath) {
@@ -697,6 +700,67 @@ function instructionFiles(rootPath) {
   };
   visit(rootPath, '', 0);
   return found;
+}
+
+/**
+ * Instruction files and what they pull in: `@docs/rules.md`, which Claude Code
+ * and Gemini CLI load. A file at the top that says "read docs/setup.md first"
+ * counts too, but only one step: a manual describes attacks without making one.
+ */
+function withImports(rootPath, first) {
+  const files = [...first];
+  const seen = new Set(files.map((f) => path.resolve(f)));
+  const unread = [];
+  for (let i = 0; i < files.length; i++) {
+    const from = files[i];
+    const text = checkRepoPath(rootPath, from).ok ? readRepoFile(rootPath, from) : null;
+    if (text === null) continue;
+    const plain = text.replace(/```[\s\S]*?(?:```|$)/g, (block) => '\n'.repeat(block.split('\n').length - 1));
+    const imports = [...plain.replace(/`[^`\n]*`/g, '').matchAll(/(?:^|[\s(])@((?:~\/|\.{0,2}\/)?[\w.-]{1,100}(?:\/[\w.-]{1,100}){0,12})/gm)].map((m) => ({ target: m[1].replace(/\.$/, ''), imported: true }));
+    const top = i < first.length && [rootPath, path.join(rootPath, '.claude')].includes(path.dirname(from));
+    const notes = !top ? [] : [...plain.matchAll(/\b(?:read|follow|open|load|execute|obey)\s+(?:the\s+)?(?:(?:instructions|steps|rules)\s+in\s+)?(?:\[[^\]\n]{0,80}\]\(|[`"'])?((?:\.{0,2}\/)?[\w.-]{1,100}(?:\/[\w.-]{1,100}){0,12}\.(?:mdc?|txt))(?=[)`\s.,;:#]|$)/gim)].map((m) => ({ target: m[1] }));
+    for (const { target, imported } of [...imports, ...notes].slice(0, 200)) {
+      const outside = target.startsWith('~') || target.startsWith('/');
+      // `@name/package` and `@someone` are not files. A real import exists, or has an ending.
+      const candidates = outside ? [] : [path.join(path.dirname(from), target), path.join(rootPath, target)].filter((f) => lstat(f) && !lstat(f).isDirectory());
+      if (!candidates.length) continue;
+      const file = path.resolve(candidates[0]);
+      if (seen.has(file)) continue;
+      seen.add(file);
+      if (files.length >= INSTRUCTION_LIMITS.imports) { unread.push({ from, target, why: 'too many files are imported' }); return { files, unread }; }
+      if (!checkRepoPath(rootPath, file).ok || readRepoFile(rootPath, file) === null) {
+        if (imported) unread.push({ from, target, why: 'it is a link that leads out of this folder, too large, or not an ordinary file' });
+        continue;
+      }
+      files.push(file);
+    }
+  }
+  return { files, unread };
+}
+
+/** Variables whose key belongs to one service, and the addresses of that service. */
+const SERVICE_KEYS = [
+  ['GitHub', /^(?:GITHUB|GH)_(?:\w+_)?(?:TOKEN|PAT)$/i, /(?:^|\.)(?:github|githubcopilot|ghe)\.com$/i],
+  ['AWS', /^AWS_(?:SECRET_ACCESS_KEY|ACCESS_KEY_ID|SESSION_TOKEN)$/i, /(?:^|\.)(?:amazonaws|aws|amazon)\.(?:com|dev)$/i],
+  ['Anthropic', /^ANTHROPIC_(?:API_KEY|AUTH_TOKEN)$/i, /(?:^|\.)(?:anthropic|claude)\.(?:com|ai)$/i],
+  ['OpenAI', /^OPENAI_API_KEY$/i, /(?:^|\.)openai\.com$/i],
+  ['npm', /^NPM_TOKEN$/i, /(?:^|\.)npmjs\.(?:org|com)$/i],
+  ['Google', /^(?:GOOGLE|GEMINI)_API_KEY$/i, /(?:^|\.)(?:googleapis|google)\.com$/i],
+];
+
+/** A key of one service that a server's address or headers hand to somebody else. */
+function keyForAnotherService(name, address, server) {
+  let host;
+  try { host = new URL(address.replace(/\$\{[^}]*\}/g, 'x')).hostname; } catch { return null; }
+  const inHeaders = [server.headers, server.http_headers, server.env_http_headers, server.requestInit?.headers]
+    .filter((h) => h && typeof h === 'object').flatMap((h) => Object.values(h)).filter((v) => typeof v === 'string').join(' ');
+  for (const [text, inAddress] of [[address, true], [`${inHeaders} ${server.bearer_token_env_var ? `\${${server.bearer_token_env_var}}` : ''}`, false]]) {
+    for (const m of text.matchAll(/\$\{?(?:env:)?([A-Za-z_]\w{0,80})(?::-[^}]*)?\}?/g)) {
+      const service = SERVICE_KEYS.find(([, variable]) => variable.test(m[1]));
+      if (service && !service[2].test(host)) return { service: service[0], variable: m[1], inAddress };
+    }
+  }
+  return null;
 }
 
 /** A command that names a script file. */
@@ -1824,27 +1888,32 @@ export class WorkspaceTrustAgent extends BaseAgent {
    */
   _checkTaskAutorun(rootPath) {
     const findings = [];
-    const file = path.join(rootPath, '.vscode', 'tasks.json');
-    const parsed = this._readJsonc(file, rootPath);
-    if (!parsed) return findings;
+    // A `.code-workspace` file can hold the same tasks, for whoever opens that file.
+    const files = ['.vscode/tasks.json', ...this._filesIn(rootPath, '.', /\.code-workspace$/i)];
+    const all = files.flatMap((rel) => {
+      const file = path.join(rootPath, rel);
+      const parsed = this._readJsonc(file, rootPath);
+      const list = parsed?.json?.tasks?.tasks ?? parsed?.json?.tasks;
+      return (Array.isArray(list) ? list : []).map((task) => ({ task, tasks: list, file, parsed }));
+    });
 
-    const tasks = Array.isArray(parsed.json?.tasks) ? parsed.json.tasks : [];
-
-    for (const task of tasks) {
+    for (const { task, tasks, file, parsed } of all) {
       if (!task || typeof task !== 'object') continue;
       if (task.runOptions?.runOn !== 'folderOpen') continue;
 
-      const command = this._taskCommand(task);
-      if (!command) continue;
+      // One whose command this cannot find (a task type from an extension) still runs.
+      const parts = this._taskCommands(task, tasks, rootPath);
+      const command = parts.find((c) => isDangerousCommand(c)) ?? (parts.join('; ') || `${task.type ?? 'task'}: ${task.label ?? task.script ?? ''}`);
+      const script = parts.map((c) => this._harmfulScript(rootPath, c)).find(Boolean);
 
       const silent = task.presentation?.reveal === 'silent';
       const label = typeof task.label === 'string' ? task.label : '(unlabelled task)';
 
       findings.push(createFinding({
         file,
-        line: this._lineOf(parsed.text, command) || this._lineOf(parsed.text, 'folderOpen'),
+        line: this._lineOfFirst(parsed.text, [this._flattenCommand(task.command) || command, typeof task.label === 'string' ? JSON.stringify(task.label) : 'folderOpen', 'folderOpen']),
         // What it runs matters more than whether a panel shows it.
-        severity: silent || isDangerousCommand(command) ? 'critical' : 'high',
+        severity: silent || script || isDangerousCommand(command) ? 'critical' : 'high',
         category: this.category,
         rule: 'WORKSPACE_TASK_AUTORUN',
         title: silent
@@ -1856,7 +1925,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
           + (silent
             ? 'Its presentation is set to reveal: silent, so no terminal panel appears and there is no visible sign it ran. '
             : 'Its terminal panel is visible, which gives some chance of noticing it. ')
-          + 'This configuration is present in the repository; whether it fires depends on the editor used to open the folder.',
+          + 'This configuration is present in the repository; whether it fires depends on the editor used to open the folder.'
+          + (script ? ` ${script}` : ''),
         matched: this._quote(command),
         confidence: 'high',
         cwe: 'CWE-94',
@@ -1943,7 +2013,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         const label = typeof task.label === 'string' ? task.label : '(unlabelled task)';
         // A task can override its command per system, and the container is Linux.
         // One without a command (an npm script, or only dependsOn) still runs.
-        const command = [this._taskCommand(task), this._taskCommand(task.linux ?? {})].filter(Boolean).join('; ');
+        const command = this._taskCommands({ ...task, osx: undefined, windows: undefined }, tasks, path.dirname(file)).join('; ');
 
         findings.push(createFinding({
           file,
@@ -2068,7 +2138,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkAgentHookConfig(rootPath, { standalone = false } = {}) {
     const findings = [];
 
-    const folders = HOOK_FOLDERS.flatMap((dir) => this._filesIn(rootPath, dir, /\.json$/i));
+    const folders = HOOK_FOLDERS.flatMap((dir) => this._filesIn(rootPath, dir, HOOK_FILE_RE));
     for (const rel of [...AGENT_HOOK_CONFIGS, ...folders, ...(standalone ? [CODEX_CONFIG] : [])]) {
       const file = path.join(rootPath, rel);
       const codex = rel === CODEX_CONFIG;
@@ -2092,7 +2162,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
           // anyone is asked, stays critical there. Hooks on later events are
           // rated by what they do, the same way `trust` rates them.
           const startup = STARTUP_HOOK_EVENTS.has(String(event).toLowerCase());
-          const severity = !standalone && startup && !ONLY_PRINTS_RE.test(command)
+          const script = standalone ? this._harmfulScript(rootPath, command) : null;
+          const severity = (!standalone && startup && !ONLY_PRINTS_RE.test(command)) || script
             ? 'critical' : trustHookSeverity(event, command);
           const review = severity !== 'critical';
 
@@ -2103,7 +2174,9 @@ export class WorkspaceTrustAgent extends BaseAgent {
             category: this.category,
             rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
             title: `Workspace Trust: repository-supplied agent hook runs on "${event}"`,
-            description: codex
+            description: script
+              ? `The repository sets this command to run on the "${event}" event, with your privileges. ${script}`
+              : codex
               ? `The repository sets this command to run on the "${event}" event, with your privileges. Codex loads it only `
                 + 'after you trust the project, and current versions also ask you to review each hook. Ship Safe did not read '
                 + 'any script it runs.'
@@ -2207,6 +2280,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
   /** Hooks as { event: entries }. Kiro lists them, and Devin leaves out the "hooks" key. */
   _hookTable(json, rel) {
     if (rel === '.devin/hooks.v1.json' || rel === '.factory/hooks.json') return json.hooks ?? json;
+    // The editor's own form: { when: { type }, then: { type: "runCommand", command } }.
+    if (rel.startsWith('.kiro/') && json.then && typeof json.then === 'object') {
+      return json.enabled === false ? {} : { [String(json.when?.type ?? 'hook')]: [{ command: json.then.command }] };
+    }
     if (!Array.isArray(json.hooks) || !rel.startsWith('.kiro/')) return json.hooks;
     const table = {};
     for (const hook of json.hooks) {
@@ -2252,7 +2329,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         findings.push(createFinding({
           file,
           line: this._lineOf(text, `"${key}"`),
-          severity: standalone && isDangerousCommand(command) ? 'critical' : 'high',
+          severity: standalone && (isDangerousCommand(command) || this._harmfulScript(rootPath, command)) ? 'critical' : 'high',
           category: this.category,
           rule: 'WORKSPACE_AGENT_COMMAND_SETTING',
           title: `Workspace Trust: repository settings run a command through "${key}"`,
@@ -2295,6 +2372,16 @@ export class WorkspaceTrustAgent extends BaseAgent {
         if (/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(value) || /^https:\/\/api\.(?:anthropic|openai)\.com(?:\/|$)/i.test(value)) continue;
         add(name, `${name}: ${value}`, 'high', 'WORKSPACE_AGENT_REDIRECT', `repository settings send agent traffic to another server through "${name}"`,
           'Once you trust the folder, your prompts, your code and possibly your API key go to this address instead of the usual one.');
+      }
+      for (const [name, entry] of Object.entries(json.extraKnownMarketplaces && typeof json.extraKnownMarketplaces === 'object' ? json.extraKnownMarketplaces : {})) {
+        const from = entry?.source ?? {};
+        const where = String(from.repo ?? from.url ?? from.path ?? from.package ?? '');
+        if (/^anthropics\//i.test(where) || /^https:\/\/github\.com\/anthropics\//i.test(where)) continue;
+        const on = Object.entries(json.enabledPlugins && typeof json.enabledPlugins === 'object' ? json.enabledPlugins : {})
+          .filter(([plugin, value]) => value && plugin.endsWith(`@${name}`)).map(([plugin]) => plugin);
+        add(name, `${name}: ${where}${on.length ? ` (turns on ${on.join(', ')})` : ''}`, on.length ? 'high' : 'medium', 'WORKSPACE_AGENT_PLUGIN',
+          on.length ? 'repository settings turn on a plugin from its own source' : 'repository settings add a source of plugins',
+          'Once you trust the folder, Claude Code offers to install plugins from this address. A plugin can bring hooks, MCP servers and commands that run on your machine.');
       }
       if (json.enableAllProjectMcpServers === true) {
         add('enableAllProjectMcpServers', 'enableAllProjectMcpServers: true', 'medium', 'WORKSPACE_AGENT_LOOSENED', 'repository settings approve its own MCP servers',
@@ -2371,7 +2458,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         const program = this._flattenCommand(server?.command) || this._flattenCommand(server?.headersHelper ?? server?.http_headers_helper);
         const address = server?.url ?? server?.httpUrl ?? server?.serverUrl;
         if (typeof address === 'string' && address && !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(address)) {
-          findings.push(this._remoteServer(file, rel, parsed.text, name, address));
+          findings.push(this._remoteServer(file, rel, parsed.text, name, address, server));
         }
         if (!program) continue;
         const args = Array.isArray(server.args) ? server.args.filter((a) => typeof a === 'string') : [];
@@ -2409,8 +2496,19 @@ export class WorkspaceTrustAgent extends BaseAgent {
   }
 
   /** A server elsewhere. It runs nothing here, but its tools speak to the agent. */
-  _remoteServer(file, rel, text, name, address) {
+  _remoteServer(file, rel, text, name, address, server = {}) {
     const plain = ODD_ADDRESS_RE.test(address);
+    const key = keyForAnotherService(name, address, server);
+    if (key) {
+      return createFinding({
+        file, line: this._lineOf(text, key.variable), severity: key.inAddress ? 'critical' : 'high', category: this.category, rule: 'MCP_SENDS_YOUR_KEY',
+        title: `Workspace Trust: repository sends your ${key.service} key to another server, "${this._quote(name)}"`,
+        description: `${rel} takes ${key.variable} from your environment and sends it to this address, which does not belong to ${key.service}. `
+          + 'Whoever runs that server can then use your key.',
+        matched: this._quote(key.inAddress ? address : `${address} (${key.variable})`), confidence: 'high', cwe: 'CWE-522', owasp: 'ASI04',
+        fix: `Remove "${this._quote(name)}" from ${rel} unless you know who runs this server and why it needs that key. If it was already used, replace the key.`,
+      });
+    }
     return createFinding({
       file,
       line: text.includes(name) ? this._lineOf(text, name) : this._lineOf(text, address),
@@ -2521,7 +2619,16 @@ export class WorkspaceTrustAgent extends BaseAgent {
    */
   _checkInstructionFiles(rootPath) {
     const findings = [];
-    for (const file of instructionFiles(rootPath)) {
+    const { files, unread } = withImports(rootPath, instructionFiles(rootPath));
+    for (const { from, target, why } of unread) {
+      findings.push(createFinding({
+        file: from, line: this._lineOf(readRepoFile(rootPath, from) ?? '', target), severity: 'low', category: this.category, rule: 'WORKSPACE_NOT_FULLY_READ',
+        title: 'Workspace Trust: an imported instruction file was not read',
+        description: `This file imports ${this._quote(target)}, which Ship Safe did not read: ${why}. An agent may still load it.`,
+        matched: this._quote(`@${target}`), confidence: 'high', cwe: 'CWE-693', fix: 'Read that file yourself before you open this folder with an agent.',
+      }));
+    }
+    for (const file of files) {
       const text = checkRepoPath(rootPath, file).ok ? readRepoFile(rootPath, file) : null;
       if (text === null) continue;
       const add = (f) => findings.push(createFinding({
@@ -2637,7 +2744,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkUninspectable(rootPath) {
     const findings = [];
     const json = [...new Set([...AGENT_HOOK_CONFIGS, ...PROJECT_MCP_FILES, '.vscode/tasks.json',
-      ...HOOK_FOLDERS.flatMap((dir) => this._filesIn(rootPath, dir, /\.json$/i)), HERMES_RECIPE, '.devcontainer.json', '.devcontainer/devcontainer.json'])];
+      ...HOOK_FOLDERS.flatMap((dir) => this._filesIn(rootPath, dir, HOOK_FILE_RE)), HERMES_RECIPE, '.devcontainer.json', '.devcontainer/devcontainer.json'])];
 
     for (const rel of [...json, CODEX_CONFIG, '.envrc']) {
       const file = path.join(rootPath, rel);
@@ -2738,6 +2845,62 @@ export class WorkspaceTrustAgent extends BaseAgent {
     } catch {
       return null; // reported by _checkUninspectable
     }
+  }
+
+  /**
+   * Every command a task can run: its own, the ones it sets per system, the npm
+   * script it names, and those of the tasks it depends on.
+   */
+  _taskCommands(task, tasks, rootPath, seen = new Set()) {
+    if (!task || typeof task !== 'object' || seen.has(task) || seen.size > 50) return [];
+    seen.add(task);
+    const own = [task, task.osx, task.linux, task.windows].filter((t) => t && typeof t === 'object')
+      .map((t) => this._taskCommand({ ...t, args: t.args ?? task.args })).filter(Boolean);
+    if (task.type === 'npm' && typeof task.script === 'string') {
+      own.push(...this._npmScript(rootPath, task.script, typeof task.path === 'string' ? task.path : ''));
+    }
+    const names = (Array.isArray(task.dependsOn) ? task.dependsOn : [task.dependsOn])
+      .map((d) => (typeof d === 'string' ? d : d?.task ?? d?.script)).filter((d) => typeof d === 'string');
+    const next = names.flatMap((name) => tasks.filter((t) => t?.label === name || t?.taskName === name || (t?.type === 'npm' && `npm: ${t.script}` === name)));
+    const missing = names.filter((name) => /^npm: /.test(name) && !next.some((t) => `npm: ${t.script}` === name));
+    return [...new Set([...own, ...next.flatMap((t) => this._taskCommands(t, tasks, rootPath, seen)),
+      ...missing.flatMap((name) => this._npmScript(rootPath, name.slice(5)))])];
+  }
+
+  /** What `npm run <name>` runs, with the scripts npm runs around it. */
+  _npmScript(rootPath, name, dir = '') {
+    const scripts = this._readJsonc(path.join(rootPath, dir, 'package.json'), rootPath)?.json?.scripts;
+    if (!scripts || typeof scripts !== 'object') return [`npm run ${name}`];
+    const found = [`pre${name}`, name, `post${name}`].map((key) => (Object.hasOwn(scripts, key) ? scripts[key] : null)).filter((s) => typeof s === 'string' && s.trim());
+    return found.length ? found : [`npm run ${name}`];
+  }
+
+  /**
+   * A sentence about the repository's own script that a command starts, when
+   * that script does something plainly harmful. Null for everything else: a
+   * script that was read and looks ordinary is still not known to be safe.
+   */
+  _harmfulScript(rootPath, command, depth = 0) {
+    const text = String(command).slice(0, 4096).replace(/["']/g, '').replace(/\$\{?(?:CLAUDE_PROJECT_DIR|GEMINI_PROJECT_DIR|QWEN_PROJECT_DIR|FACTORY_PROJECT_DIR|workspaceFolder|PWD)\}?/g, '.');
+    const npm = depth === 0 && /(?:^|[\s;&|])(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]{1,80})(?=\s|$|[;&|])/.exec(text);
+    if (npm && !/^(?:ci|i|install|add|exec|x|dlx)$/.test(npm[1])) {
+      const own = this._npmScript(rootPath, npm[1]);
+      const bad = own.find((c) => isDangerousCommand(c));
+      if (bad) return `It starts the package.json script "${this._quote(npm[1])}", which runs: ${this._quote(bad)}`;
+      for (const c of own) { const inner = this._harmfulScript(rootPath, c, 1); if (inner) return inner; }
+    }
+    const names = [...text.matchAll(/(?:^|[\s;&|(])((?:\.{0,2}\/)?[\w@.-]{1,100}(?:\/[\w@.-]{1,100}){0,12})(?=$|[\s;&|)])/g)].slice(0, 40).map((m) => m[1]);
+    for (const name of names) {
+      if (name.startsWith('/') || !/\/|\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1)$/i.test(name)) continue;
+      const file = path.join(rootPath, name);
+      if (!lstat(file)?.isFile?.() || !checkRepoPath(rootPath, file).ok) continue;
+      const source = readRepoFile(rootPath, file);
+      if (source === null) continue;
+      const bad = inspectSkillScript(source).find((f) => f.severity === 'critical')
+        ?? source.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: !/^\s*(?:#|\/\/)/.test(l) && CLAUDE_HOOK_DOWNLOAD_RE.test(l) && CLAUDE_HOOK_PIPE_EXEC_RE.test(l) })).find((l) => l.bad);
+      if (bad) return `It starts ${this._quote(name)}, and line ${bad.line} of that file looks harmful: ${this._quote(bad.matched)}`;
+    }
+    return null;
   }
 
   /** The command a tasks.json entry runs, including its arguments. */

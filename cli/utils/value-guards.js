@@ -87,7 +87,7 @@ export function patternSettles(source, flags, rule, full = false) {
   const start = /^\^|^\\A/.test(source);
   const end = /(?:^|[^\\])\$$|\\[zZ]$/.test(source);
   // `^https://api.example.com/` fixes the host, whatever follows.
-  if (/^SSRF/.test(rule) && (start || full) && /^(?:\^|\\A)?https\??:(?:\\?\/){2}(?:[\w-]|\\\.|\\-)+(?:\\?\/)/.test(source)) return true;
+  if (/^SSRF|REDIRECT/.test(rule) && (start || full) && /^(?:\^|\\A)?https\??:(?:\\?\/){2}(?:[\w-]|\\\.|\\-)+(?:\\?\/)/.test(source)) return true;
   if (!(full || (start && end)) || /m/.test(flags)) return false;
   // `^a|b$` anchors one side each.
   if (/\|/.test(source.replace(/\\.|\[(?:\\.|[^\]])*\]|\((?:\\.|[^()])*\)/g, ''))) return false;
@@ -527,7 +527,7 @@ export function guardOn(subject, ctx, from, use, depth = 0) {
       continue;
     }
     // `target.hostname = API_HOST` puts our own host in place of theirs.
-    if (/^SSRF/.test(ctx.rule)) {
+    if (/^SSRF|REDIRECT/.test(ctx.rule)) {
       const host = new RegExp(`^\\s*${subject}\\.(?:hostname|host)\\s*=(?!=)\\s*(.+)$`).exec(line);
       if (host && !word.test(host[1]) && !/\b(?:req|request)\b/.test(host[1])) return { effect: 'settles', line: i + 1 };
     }

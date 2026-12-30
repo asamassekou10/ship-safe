@@ -6,8 +6,10 @@
  *
  * PHP hands request data to a script through a few named arrays, so the start
  * of the path is always written down. From there this follows assignments, in
- * order, until the value is escaped, cast, or used. It does not follow values
- * between files or through functions, and it reports nothing it did not trace.
+ * order, until the value is escaped, cast, or used, also into functions in the
+ * same file. It does not follow values between files, and it reports nothing it
+ * did not trace. Laravel and Symfony hand out the same data through an object,
+ * so `$request->input('q')` is read as `$_REQUEST['q']`.
  */
 
 import path from 'path';
@@ -20,6 +22,36 @@ const ASSIGN = /^\s*(\$\w+)(?:\[[^\]]*\])?\s*(\.?)=(?!=)\s*(.*)$/;
 /** Calls that return a number, a hash or yes/no, whatever they are given. */
 const HARMLESS_CALL = /\b(?:intval|floatval|boolval|is_\w+|ctype_\w+|md5|sha1|hash|password_hash|count|strlen|isset|empty|in_array|array_key_exists)\s*\(/i;
 const HARMLESS_FILTER = /\b(?:filter_var|filter_input)\s*\([^()]*FILTER_VALIDATE_(?:INT|FLOAT|BOOL(?:EAN)?)\b|\barray_map\s*\(\s*["'](?:intval|floatval)["']/i;
+
+/** Request data by the names Laravel and Symfony give it. Methods that return a number or yes/no are not here. */
+const REQUEST_OBJECT = String.raw`(?:\$request|\$this->request|(?<![\w$>:])request\(\s*\)|(?<![\w$>])(?:Request|Input|\\?Illuminate\\Support\\Facades\\Request)::)`;
+const READS = String.raw`(?:input|get|query|post|all|string|str|header|cookie|json|route|only|except|getContent|url|fullUrl|path|collect)`;
+const FRAMEWORK_KEY = new RegExp(String.raw`${REQUEST_OBJECT}(?:->)?(?:(?:query|request|cookies|headers|attributes)->)?${READS}\(\s*['"]([\w.-]+)['"]\s*(?:,\s*(?:[^()]|\([^()]*\))*)?\)|(?<![\w$>:])request\(\s*['"]([\w.-]+)['"]\s*(?:,\s*[^()]*)?\)|\$request\[\s*['"]([\w.-]+)['"]\s*\]|\$request->(?!query\b|request\b|headers\b|cookies\b|files\b|attributes\b|server\b)([a-z_]\w*)\b(?!\s*\(|->)`, 'g');
+const FRAMEWORK_ALL = new RegExp(String.raw`${REQUEST_OBJECT}(?:->)?(?:(?:query|request)->)?(?:input|query|post|all|getContent|json|fullUrl|url|path)\(\s*\)`, 'g');
+const UPLOAD_NAME = /->getClientOriginalName\(\s*\)/;
+/** Validation rules that leave nothing to break out with. */
+const SETTLING_RULE = /(?:^|\|)\s*(?:in:|integer\b|int\b|numeric\b|boolean\b|uuid\b|ulid\b|alpha_num\b|alpha_dash\b|alpha\b|digits(?:_between)?:|date\b)|\bRule::(?:in|enum)\s*\(/;
+
+/** The lines with framework reads written as `$_REQUEST['key']`, or null when there are none. */
+function withoutFramework(lines) {
+  if (!lines.some((l) => /\$request\b|(?<![\w$>:])request\(|(?<![\w$>])(?:Request|Input)::/.test(l))
+    || !lines.some((l) => /\bIlluminate\\|\bSymfony\\|\bRequest\s+\$request\b|(?<![\w$>:])request\(|\bRoute::/.test(l))) return null;
+  let settled = new Set();
+  return lines.map((line, i) => {
+    if (FUNCTION.test(line)) settled = new Set();
+    let out = line.replace(FRAMEWORK_KEY, (all, a, b, c, d) => (settled.has(a ?? b ?? c ?? d) ? '0' : `$_REQUEST['${a ?? b ?? c ?? d}']`))
+      .replace(FRAMEWORK_ALL, '$_REQUEST');
+    if (UPLOAD_NAME.test(out)) out = out.replace(/(?:\$_REQUEST(?:\[[^\]]*\])?|\$request->file\([^()]*\)|\$\w+)->getClientOriginalName\(\s*\)/g, "$_FILES['f']['name']");
+    // `$request->validate(['sort' => 'in:name,date'])` stops the request when it does not match.
+    if (/->validate(?:WithBag)?\s*\(|\bValidator::make\s*\(/.test(line)) {
+      const block = lines.slice(i, i + 30).join('\n').split(/\)\s*;/)[0];
+      for (const [, key, rule] of block.matchAll(/['"]([\w.]+)['"]\s*=>\s*(\[[^\]]*\]|'[^']*'|"[^"]*")/g)) {
+        if (SETTLING_RULE.test(rule.replace(/^['"]|['"]$/g, '')) || /['"](?:in:|integer|numeric|boolean|uuid|alpha)/.test(rule)) settled.add(key);
+      }
+    }
+    return out;
+  });
+}
 
 const SINKS = [
   {
@@ -35,6 +67,31 @@ const SINKS = [
     re: /\b(?:mysqli_query|mysqli_multi_query|mysqli_prepare|pg_query)\s*\(\s*\$\w+\s*,|\b(?:mysql_query|sqlite_query|pg_query)\s*\((?=\s*\$\w+\s*\))|->(?:query|multi_query|real_query|prepare|exec|execute_query|querySingle|get_results|get_row|get_var)\s*\((?=\s*\$)/,
     safe: /(?!)/, firstArgument: true,
     what: 'is written into an SQL query', fix: 'Use a prepared statement and bind the value.',
+  },
+  {
+    rule: 'PHP_SQL_INJECTION', title: 'SQL Injection: Request Value in Query', severity: 'critical', cwe: 'CWE-89', owasp: 'A03:2021',
+    // Laravel's raw calls take SQL text first, and values to bind after it.
+    re: /(?:->|::)(?:(?:where|orWhere|having|orHaving|orderBy|groupBy|select|from)Raw)\s*\(|\bDB::(?:raw|select|selectOne|scalar|statement|unprepared|insert|update|delete)\s*\(/,
+    safe: /(?!)/, firstArgument: true,
+    what: 'is written into an SQL query', fix: 'Put ? in the text and pass the value in the second argument: whereRaw("name = ?", [$name]).',
+  },
+  {
+    rule: 'PHP_PATH_TRAVERSAL', title: 'Path Traversal: Request Value Picks a File', severity: 'critical', cwe: 'CWE-22', owasp: 'A01:2021',
+    re: /(?<![\w>:$])(?:file_get_contents|readfile|fopen|file|unlink|file_put_contents|copy|rename)\s*\((?!\s*['"](?:https?:|php:))|\bresponse\(\s*\)->(?:download|file)\s*\(/,
+    safe: /\bbasename\s*\(/, firstArgument: true,
+    what: 'picks which file is used', fix: 'Pass the name through basename(), or check realpath() against the folder you allow.',
+  },
+  {
+    rule: 'PHP_SSRF', title: 'SSRF: Request Value Picks the Server', severity: 'critical', cwe: 'CWE-918', owasp: 'A10:2021',
+    re: /\bcurl_init\s*\(|\bCURLOPT_URL\s*(?:,|=>)|\bHttp::(?:get|post|put|head|delete|patch)\s*\(|(?:\$\w*(?:client|guzzle|http)\w*|new\s+(?:\\?GuzzleHttp\\)?Client\([^()]*\)\)?)->(?:get|post|put|head)\s*\(/i,
+    safe: /\burlencode\s*\(|\brawurlencode\s*\(/, firstArgument: true, picksHost: true,
+    what: 'picks which server is called', fix: 'Allow only the hosts you expect, and refuse private and link-local addresses.',
+  },
+  {
+    rule: 'PHP_OPEN_REDIRECT', title: 'Open Redirect: Request Value Picks the Address', severity: 'medium', cwe: 'CWE-601', owasp: 'A01:2021',
+    re: /\bheader\s*\(\s*(?=['"]Location:)|(?<![\w$>:])redirect\s*\((?!\s*\))|\bredirect\(\s*\)->(?:to|away)\s*\(|\bRedirect::(?:to|away)\s*\(/i,
+    safe: /(?!)/, firstArgument: true, picksHost: true,
+    what: 'picks where the browser goes next', fix: 'Redirect only to paths on this site, or to a fixed list of addresses.',
   },
   {
     rule: 'PHP_UPLOAD_NAME', title: 'File Upload: Saved Under the Name the Sender Chose', severity: 'high', cwe: 'CWE-434', owasp: 'A04:2021',
@@ -62,11 +119,17 @@ const SINKS = [
   },
   {
     rule: 'PHP_REFLECTED_XSS', title: 'XSS: Request Value Printed Without Escaping', severity: 'high', cwe: 'CWE-79', owasp: 'A03:2021',
-    re: /(?<![\w>:$])(?:echo|print)\b|<\?=/,
-    safe: /\b(?:htmlspecialchars|htmlentities|strip_tags|urlencode|rawurlencode|json_encode)\s*\(/,
+    re: /(?<![\w>:$])(?:echo|print)\b|<\?=|\{!!|(?<![\w>:$])(?:return|response\s*\()\s*(?=['"][^'"]*<[a-z!])/i,
+    safe: /\b(?:e|htmlspecialchars|htmlentities|strip_tags|urlencode|rawurlencode|json_encode)\s*\(/,
     what: 'is printed into the page', fix: 'Escape it with htmlspecialchars($value, ENT_QUOTES).',
   },
 ];
+
+/** The text up to the parenthesis that ends the call it starts in. */
+function untilClosed(text) {
+  const end = closing(`(${text}`, 0);
+  return end === -1 ? text : text.slice(0, end - 1);
+}
 
 /** A quoted string and whatever is concatenated to it. */
 const SQL_STRING = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')(?:\s*\.\s*[^;,]*)?/;
@@ -85,8 +148,11 @@ export class PhpFlowAgent extends BaseAgent {
 
   _scan(file) {
     const source = this.readFile(file);
-    if (!source || !REQUEST.test(source)) return [];
-    const lines = source.split(/\r?\n/);
+    if (!source) return [];
+    const written = source.split(/\r?\n/);
+    const lines = withoutFramework(written) ?? written;
+    this._written = written;
+    if (!lines.some((l) => REQUEST.test(l))) return [];
     // The first pass learns which functions are handed a request value.
     const handed = new Map();
     const functions = new Map();
@@ -160,16 +226,19 @@ export class PhpFlowAgent extends BaseAgent {
         const rest = line.slice(line.search(sink.re));
         // For SQL that means inside the string, or joined to it. A value in
         // the argument list after it is bound, which is the safe way.
-        const after = sink.firstArgument ? rest.slice(sink.re.exec(rest)[0].length).split(',')[0] || sink.re.exec(rest)[0]
+        const opened = sink.firstArgument ? sink.re.exec(rest)[0] : '';
+        const after = sink.firstArgument ? splitAt(untilClosed(rest.slice(opened.length)), [','])[0] || opened
           : sink.rule === 'PHP_UPLOAD_NAME' ? rest.slice(sink.re.exec(rest)[0].length)
             : sink.rule === 'PHP_SQL_INJECTION' ? (SQL_STRING.exec(rest)?.[0] ?? rest) : rest;
+        // `"https://api.example.com/" . $id`: the server is already chosen.
+        if (sink.picksHost && /^\s*(['"])(?:Location:\s*)?(?:https?:\/\/[^/'"$.{]+\.[^/'"${]+[/?#:]|\/(?!\/)[^'"]?)/i.test(after)) continue;
         if (!REQUEST.test(after) && ![...tainted.keys()].some((name) => names(after, name))) continue;
         const finding = createFinding({
           file, line: i + 1, severity: sink.severity, category: this.category, rule: sink.rule, title: sink.title,
           description: `A request value read on line ${origin.line} ${sink.what} on line ${i + 1}, with no escaping in between.`,
-          matched: statement.trim().slice(0, 160), confidence: 'high', cwe: sink.cwe, owasp: sink.owasp, fix: sink.fix,
+          matched: (lines[i] === this._written[i] ? statement : this._written[i]).trim().slice(0, 160), confidence: 'high', cwe: sink.cwe, owasp: sink.owasp, fix: sink.fix,
         });
-        finding.codeContext = lines.slice(Math.max(0, i - 3), i + 4).map((text, k) => {
+        finding.codeContext = this._written.slice(Math.max(0, i - 3), i + 4).map((text, k) => {
           const n = Math.max(0, i - 3) + k + 1;
           return { line: n, text, highlight: n === i + 1 };
         });

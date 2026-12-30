@@ -592,7 +592,7 @@ const PATTERNS = [
     rule: 'XSS_REFLECTED',
     title: 'Reflected XSS in a Response',
     langs: ['js'],
-    regex: /\bres(?:ponse)?(?:\.status\([^()]*\))?\.(?:send|end|write)\s*\((?=\s*(?:[`"'][^\n]{0,300}?<[a-z!]|\w*(?:html|page|markup)\w*\s*\)))/gi,
+    regex: /\b(?:(?:res(?:ponse)?|reply)(?:\.(?:status|code|type|header)\([^()]*\)){0,4}\.(?:send|end|write)|c(?:tx)?\.html)\s*\((?=\s*(?:[`"'][^\n]{0,300}?<[a-z!]|\w*(?:html|page|markup)\w*\s*\)))/gi,
     argument: 'first',
     needsTrace: true,
     skipComments: true,
@@ -617,6 +617,40 @@ const PATTERNS = [
     owasp: 'A03:2021',
     description: 'A value from the request is put into HTML without escaping, so a link can run script in the page.',
     fix: 'Escape the value with markupsafe.escape, or use render_template',
+  },
+
+  {
+    rule: 'XSS_REFLECTED',
+    title: 'Reflected XSS in a Response',
+    langs: ['js'],
+    // Koa, and a web `Response` that says it is HTML.
+    regex: /\bctx\.(?:response\.)?body\s*=\s*[`"'][^\n]{0,300}?<[a-z!][^\n]{0,600}|\bnew\s+(?:Next)?Response\s*\((?=\s*[`"'][^\n]{0,300}?<[a-z!])/gi,
+    isCodeMatch: ({ match, source }) => /^ctx/.test(match[0]) || /text\/html/.test(source.slice(match.index ?? 0)) || /text\/html/.test(source),
+    argument: 'match',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'high',
+    cwe: 'CWE-79',
+    owasp: 'A03:2021',
+    description: 'A value from the request is put into HTML without escaping, so a link can run script in the page.',
+    fix: 'Escape the value, or use a template engine that escapes by default',
+  },
+  {
+    rule: 'XSS_REFLECTED',
+    title: 'Reflected XSS in a Response',
+    langs: ['python'],
+    // Django and FastAPI name the web page. `mark_safe` switches escaping off.
+    regex: /\b(?:HttpResponse|HTMLResponse|mark_safe|Markup)\s*\((?!\s*\))/g,
+    // Only text that holds a tag, or is declared safe to be one.
+    isCodeMatch: ({ line, match }) => /mark_safe|Markup/.test(match[0]) || /["'][^"'\n]*<[a-z!]/i.test(line.slice(match.index)),
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'high',
+    cwe: 'CWE-79',
+    owasp: 'A03:2021',
+    description: 'A value from the request is put into HTML without escaping, so a link can run script in the page.',
+    fix: 'Use a template, or format_html() in Django, which escape the value',
   },
 
   // ── Template Injection ─────────────────────────────────────────────────────
@@ -663,6 +697,23 @@ const PATTERNS = [
     owasp: 'A01:2021',
     description: 'Redirecting to user-supplied URL enables phishing via open redirect.',
     fix: 'Validate redirect URL is relative or matches an allowlist of trusted domains',
+  },
+
+  {
+    rule: 'OPEN_REDIRECT',
+    title: 'Open Redirect',
+    langs: ['js', 'python'],
+    // The same value under another name.
+    regex: /\b(?:res(?:ponse)?|reply|c|ctx|NextResponse|Response)\.redirect\s*\(|(?<![\w.])(?:redirect|HttpResponseRedirect|RedirectResponse)\s*\((?!\s*\))/g,
+    isCodeMatch: ({ line, match }) => !/\bdef\s+$|\bfunction\s+$/.test(line.slice(0, match.index)),
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'medium',
+    cwe: 'CWE-601',
+    owasp: 'A01:2021',
+    description: 'A value from the request picks where the browser goes next, so a link to this site can lead to another one.',
+    fix: 'Redirect only to paths on this site, or to a fixed list of addresses',
   },
 
   // ── Log Injection ──────────────────────────────────────────────────────────

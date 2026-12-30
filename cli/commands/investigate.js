@@ -43,7 +43,7 @@ const VERDICT_STYLE = {
   confirmed: { color: chalk.red,    label: 'CONFIRMED', blurb: 'traced end to end' },
   likely:    { color: chalk.yellow, label: 'LIKELY',    blurb: 'plausible, no mitigation found' },
   unknown:   { color: chalk.gray,   label: 'UNRESOLVED', blurb: 'nothing established either way' },
-  refuted:   { color: chalk.green,  label: 'REFUTED',   blurb: 'a mitigating control was found' },
+  refuted:   { color: chalk.green,  label: 'REFUTED',   blurb: 'the value was followed and is safe here, or the line cannot run' },
 };
 
 const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };

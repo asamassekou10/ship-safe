@@ -517,7 +517,9 @@ function printSkillFindings(findings, skillName) {
   const summary = getSummary(findings);
 
   if (findings.length === 0) {
-    console.log(chalk.green.bold(`  ✔ ${skillName}: No security issues found.`));
+    console.log(chalk.green.bold(`  ✔ ${skillName}: No known harmful pattern found.`));
+    console.log(chalk.gray('    This is not proof that the skill is safe. Ship Safe looks for ways skills are known to'));
+    console.log(chalk.gray('    take keys, hide code, delete files or stay behind. Read SKILL.md and its scripts yourself.'));
     console.log();
     return;
   }

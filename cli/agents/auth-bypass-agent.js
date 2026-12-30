@@ -57,13 +57,31 @@ const PATTERNS = [
   {
     rule: 'JWT_VERIFY_DISABLED',
     title: 'JWT Verification Disabled',
+    langs: ['python'],
+    regex: /\bjwt\.decode\s*\(/g,
+    skipComments: true,
+    // Reading a key id first is ordinary when the same file checks the token.
+    isCodeMatch: ({ source, sourceOffset }) => {
+      const off = /verify_signature["']?\s*[:=]\s*False|\bverify\s*=\s*False/;
+      const own = (text) => text.slice(0, 400).split(/\n\s*\n/)[0];
+      return off.test(own(source.slice(sourceOffset)))
+        && !source.split(/\bjwt\.decode\s*\(/).slice(1).some((call) => !off.test(own(call)) && /algorithms\s*=/.test(own(call)));
+    },
+    severity: 'high',
+    cwe: 'CWE-345',
+    owasp: 'A07:2021',
+    description: 'This reads the token without checking its signature, and nothing else in the file checks it. Anyone can write such a token.',
+    fix: 'Pass the key and algorithms=["..."] to jwt.decode(), and leave verify_signature on',
+  },
+  {
+    rule: 'JWT_VERIFY_DISABLED',
+    title: 'JWT Verification Disabled',
     regex: /\bjwt\.decode\s*\(/g,
     // In JavaScript decode() never checks the signature. PyJWT's decode() does,
     // unless it is told not to.
-    isCodeMatch: ({ source, sourceOffset }) => {
-      const call = source.slice(sourceOffset, sourceOffset + 400);
+    isCodeMatch: ({ source }) => {
       const python = /\b(?:import\s+jwt|from\s+jwt|from\s+jose|def\s+\w+\()/.test(source);
-      return !python || /verify_signature["']?\s*[:=]\s*False|\bverify\s*=\s*False/.test(call);
+      return !python;
     },
     severity: 'high',
     cwe: 'CWE-345',

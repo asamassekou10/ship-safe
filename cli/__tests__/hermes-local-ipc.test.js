@@ -133,7 +133,7 @@ uvicorn.run(app, host="0.0.0.0", port=9119)
         maxBuffer: 8 * 1024 * 1024,
         env: { ...process.env, NO_COLOR: '1' },
       });
-      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.status, 1, result.stderr); // the finding is critical
       const report = JSON.parse(result.stdout);
 
       if (format === '--json') {

@@ -26,7 +26,7 @@ All agents run in parallel. Each skips projects it does not apply to.
 | **APIFuzzer** | API | Routes without auth, mass assignment, GraphQL introspection, debug endpoints |
 | **ManagedAgentScanner** | AI/LLM | Claude Managed Agent misconfigs: always_allow policies, unrestricted networking (ASI-03–ASI-07) |
 | **HermesSecurityAgent** | AI/LLM | Hermes Agent skills, plugins, adapters, cron jobs and config, checked against the real Hermes source ([coverage](hermes-coverage-matrix.md)) |
-| **PhpFlowAgent** | Code Vulns | PHP request values that reach SQL, a shell command, an include or the page, followed inside one file |
+| **PhpFlowAgent** | Code Vulns | PHP request values, also from Laravel and Symfony, that reach SQL, a shell command, a file, a web address, an include or the page, followed inside one file |
 | **AgentAttestationAgent** | Supply Chain | Missing integrity hashes, skipped checks, unsigned manifests (ASI-10, SLSA L0) |
 | **AgenticSupplyChainAgent** | Supply Chain | Over-privileged AI CI actions, OAuth scope creep, unsigned AI webhook receivers (ASI-02, ASI-06) |
 | **RobloxSecurityAgent** | Supply Chain | Malicious Roblox/Luau Toolbox assets (runtime asset injection, `rbxassetid://` loaders, `HttpEnabled`, payloads hidden in instance attributes) |

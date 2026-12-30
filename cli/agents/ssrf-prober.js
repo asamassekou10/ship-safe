@@ -81,6 +81,23 @@ const PATTERNS = [
     fix: 'Allow only the hosts you expect, and refuse private and link-local addresses',
   },
   {
+    rule: 'SSRF_PYTHON_REQUESTS',
+    langs: ['python'],
+    title: 'SSRF: User Input in an HTTP Request',
+    // `async with httpx.AsyncClient() as client: await client.get(url)`
+    regex: /(?<![\w.])([A-Za-z_]\w*)\.(?:get|post|put|delete|head|patch)\s*\(/g,
+    isCodeMatch: ({ source, match }) => new RegExp(`(?:\\b(?:httpx\\.)?(?:Async)?Client|\\b(?:aiohttp\\.)?ClientSession|\\brequests\\.Session)\\([^\\n]*\\)\\s+as\\s+${match[1]}\\b|\\b${match[1]}\\s*=\\s*(?:httpx\\.(?:Async)?Client|(?:aiohttp\\.)?ClientSession|requests\\.[Ss]ession)\\(`).test(source)
+      && /^\s*(?:from|import)\s+(?:httpx|aiohttp|requests)\b|^\s*import\s[^\n]*\b(?:httpx|aiohttp|requests)\b/m.test(source),
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-918',
+    owasp: 'A10:2021',
+    description: 'A value from the request picks which server is called, so it can reach internal services.',
+    fix: 'Allow only the hosts you expect, and refuse private and link-local addresses',
+  },
+  {
     rule: 'SSRF_WEBHOOK_URL',
     title: 'SSRF: Unvalidated Webhook URL',
     regex: /webhook[_-]?url\s*[:=]\s*(?:req\s*\.|request\s*\.|ctx\s*\.)/gi,

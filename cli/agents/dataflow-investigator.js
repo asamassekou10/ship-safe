@@ -137,8 +137,9 @@ export const LANGUAGES = {
       /(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/,
       /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>/,
       /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\s*\*?\s*\(([^)]*)\)/,
-      /this\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>/,
-      /this\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\s*\(([^)]*)\)/,
+      /(?:this|exports)\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>/,
+      /(?:(?:const|let|var)\s+|(?:this|exports)\.)([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>/,
+      /(?:this|exports)\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\s*\w*\s*\(([^)]*)\)/,
       /^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{/,
     ],
   },
@@ -459,14 +460,14 @@ export class DataflowInvestigator {
     // hold the object a MongoDB filter would read as an operator. `$where` runs
     // text as code, so there text is enough.
     if (/^NOSQL_INJECTION_DYNAMIC/.test(this._rule)) text = text.replace(/\b(?:req|request|ctx)\.(?:params|headers|cookies)\b/g, '0');
-    const onServer = /^(?:SSRF|PATH_TRAVERSAL)/.test(this._rule);
+    const onServer = /^(?:SSRF|PATH_TRAVERSAL|OPEN_REDIRECT)/.test(this._rule);
     return lang.sources.find((s) => s.re.test(text)
       && !(onServer && (s.browser || (s.serverOnly && !readsRequestUrl(text, lines))))) ?? null;
   }
 
   /** For a request address, only the part that picks the host. */
   _carried(expr, lang) {
-    if (/^SSRF/.test(this._rule)) return addressHead(expr, lang);
+    if (/^SSRF|REDIRECT/.test(this._rule)) return addressHead(expr, lang);
     return /^PATH/.test(this._rule) ? withoutFolders(expr) : expr;
   }
 
@@ -815,9 +816,41 @@ export class DataflowInvestigator {
       }
     }
 
+    const view = this._viewParameter(name, fromLine, lines, hops, file, lang);
+    if (view) return view;
+
     // Not defined in this file. If it is a parameter of the enclosing function,
     // the value was handed in from somewhere, and that somewhere is knowable.
     return this._walkIntoCallers(name, fromLine, lines, hops, depth, file, lang);
+  }
+
+  /**
+   * A Django view gets the rest of its parameters from the address. Which ones
+   * are numbers is written in urls.py, not beside the function.
+   */
+  _viewParameter(name, fromLine, lines, hops, file, lang) {
+    if (lang.id !== 'py' || !lines.some((l) => /^\s*(?:from|import)\s+django\b/.test(l))) return null;
+    const fn = enclosingFunctions(lines, fromLine, file, lang).find((s) => s.name && s.params.includes(name));
+    if (!fn || !fn.params.includes('request') || fn.params.indexOf('request') > 1 || name === 'request' || name === 'self') return null;
+    const method = fn.params[0] === 'self';
+    if (method && !/^(?:get|post|put|patch|delete)$/.test(fn.name)) return null;
+    // `subprocess.run(...)` is not a call of a view named `run`.
+    const called = this._callSites(fn.name, file).some((s) => new RegExp(`(?<![\\w.])${fn.name}\\s*\\(`).test(this._read(s.file, this._fileCache)?.[s.line - 1] ?? ''));
+    if (!method && called) return null;
+    const routes = (this._fileList || []).filter((f) => path.basename(f) === 'urls.py')
+      .flatMap((f) => this._read(f, this._fileCache) ?? []);
+    const own = routes.filter((l) => new RegExp(`<(?:\\w+:)?${name}>`).test(l) && (method || new RegExp(`\\b${fn.name}\\b`).test(l)));
+    const settled = (l) => new RegExp(`<(?:int|uuid|slug):${name}>|\\(\\?P<${name}>(?:\\\\d|\\[[\\w-]+\\]|\\\\w)[+*]?(?:\\{[\\d,]+\\})?\\)`).test(l);
+    if (own.length && own.every(settled)) {
+      return { verdict: 'refuted', rationale: `${name} comes from the address, and the route in urls.py only lets a number, an id or a plain word through.`, hops };
+    }
+    const line = lines.findIndex((l) => new RegExp(`^\\s*(?:async\\s+)?def\\s+${fn.name}\\s*\\(`).test(l)) + 1;
+    return {
+      // Without the route, nothing shows that this function is a view.
+      verdict: own.length ? 'confirmed' : 'likely',
+      rationale: `${name} is part of the address a Django view is called with, and reaches the sink without validation.`,
+      hops: [...hops, { line, excerpt: (lines[line - 1] || '').trim().slice(0, 120), text: `${name} arrives from the address here`, file }],
+    };
   }
 
   // ── Across the function boundary ─────────────────────────────────────────
@@ -1035,7 +1068,7 @@ function withoutFolders(text) {
 
 /** `files.get(path)` answers with what is in `files`, whatever `path` says. */
 function withoutLookups(text) {
-  const re = /(?<![\w$.])(?!(?:req|request|event|ctx|c|params|query|body|form|args|headers|cookies|data|payload|json)\.)([A-Za-z_$][\w$]*)\.get\(/g;
+  const re = /(?<![\w$.])(?!(?:req|request|event|ctx|c|params|query|body|form|args|headers|cookies|data|payload|json|requests|httpx|axios|got|https?|needle|superagent|session|client|undici)\.)([A-Za-z_$][\w$]*)\.get\(/g;
   for (let hit = re.exec(text); hit; hit = re.exec(text)) {
     const end = matchingParen(text, hit.index + hit[0].length - 1);
     if (end === -1) break;
@@ -1905,6 +1938,10 @@ function contains(lines, defIndex, lineNum, lang, targetIndent) {
     }
     return true;
   }
+
+  // `(name) => db.query(name)`: the body is one expression, here or on the next line.
+  if (/=>\s*(?!\s*\{)\S/.test(lines[defIndex]) && lineNum - 1 === defIndex) return true;
+  if (/=>\s*$/.test(lines[defIndex]) && lineNum - 2 === defIndex) return true;
 
   let depth = 0;
   for (let j = defIndex; j < lineNum - 1; j++) {
