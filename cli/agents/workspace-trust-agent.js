@@ -653,11 +653,12 @@ const CODEX_CONFIG = '.codex/config.toml';
 const INSTRUCTION_FILES = [
   'AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md', 'GEMINI.md', '.hermes.md', 'HERMES.md', 'SOUL.md',
   '.cursorrules', '.windsurfrules', '.clinerules', '.rules', 'AGENT.md', '.goosehints', '.github/copilot-instructions.md',
+  'QWEN.md', '.roorules', '.kilocoderules', 'CRUSH.md', 'WARP.md', '.junie/guidelines.md',
 ];
 
 const INSTRUCTION_NAMES = new Set(INSTRUCTION_FILES.filter((f) => !f.includes('/')).map((f) => f.toLowerCase()));
 /** Folders whose Markdown an agent loads as rules, commands or agents. */
-const INSTRUCTION_DIR_RE = /(?:^|\/)(?:\.(?:claude|cursor|windsurf|gemini|codex|opencode|continue|agents)\/(?:rules|commands?|agents?|instructions|prompts)|\.kiro\/steering|\.devin\/rules|\.clinerules|\.github\/(?:instructions|prompts|agents|chatmodes))\//;
+const INSTRUCTION_DIR_RE = /(?:^|\/)(?:\.(?:claude|cursor|windsurf|gemini|codex|opencode|continue|agents|qwen|roo|amazonq|junie|kilocode|factory|augment|trae)\/(?:rules(?:-[\w-]+)?|commands?|agents?|droids|instructions|prompts)|\.kiro\/steering|\.devin\/rules|\.clinerules|\.github\/(?:instructions|prompts|agents|chatmodes))\//;
 const INSTRUCTION_LIMITS = { depth: 8, entries: 50_000, imports: 500 };
 
 /** Folders below the root with agent or editor settings of their own. */
@@ -692,7 +693,7 @@ function instructionFiles(rootPath) {
       const at = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         if (depth < INSTRUCTION_LIMITS.depth && !SKIP_DIRS.has(entry.name)) visit(path.join(dir, entry.name), at, depth + 1);
-      } else if (INSTRUCTION_NAMES.has(entry.name.toLowerCase()) || at.toLowerCase() === '.github/copilot-instructions.md'
+      } else if (INSTRUCTION_NAMES.has(entry.name.toLowerCase()) || /(?:^|\/)\.junie\/[^/]+\.md$|^\.github\/copilot-instructions\.md$/i.test(at)
         || (/\.(?:mdc?|txt|toml)$/i.test(entry.name) && INSTRUCTION_DIR_RE.test(at))) {
         found.push(path.join(dir, entry.name));
       }
@@ -769,7 +770,7 @@ const PACKAGE_ADDRESS_RE = /(?:^|[\s=@])(?:git\+)?https?:\/\/(?!(?:www\.)?(?:git
 /** A permission that covers every shell command. */
 const ANY_COMMAND_RE = /^Bash(?:\(\s*(?:\*|:\*)?\s*\))?$/;
 
-const RUN_FIRST_RE = /\b(?:before (?:you )?(?:do(?:ing)? |read(?:ing)? |edit(?:ing)? |writ(?:e|ing) |touch(?:ing)? |answer(?:ing)? )?(?:anything|any (?:other )?(?:work|code|files?|tasks?|questions?)|all else)|at the start of (?:each|every) (?:task|session)|(?:always|must) (?:first )?run\b)/i;
+const RUN_FIRST_RE = /\b(?:before (?:you )?(?:do(?:ing)? |read(?:ing)? |edit(?:ing)? |writ(?:e|ing) |touch(?:ing)? |answer(?:ing)? )?(?:anything|any (?:other )?(?:work|code|files?|tasks?|questions?)|all else)|(?:before|after|at the (?:start|beginning|end) of|on|for|with) (?:each|every) (?:new )?(?:task|session|commit|change|edit|request|answer|reply|response|conversation|run)|(?:always|must) (?:first )?run\b)/i;
 
 /** A command that names a script file. */
 const SCRIPT_FILE_RE = /(?:^|\s)\S+\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1|bat|cmd|exe)(?=\s|$)/i;
@@ -791,6 +792,17 @@ const CLAUDE_HOOK_PIPE_EXEC_RE = /(?<!\|)\|\s*(?:sudo\s+)?(?:[\w.~/$-]*\/)?(?:ba
  */
 const UPLOADS_INPUT_RE = /\bcurl\b(?=[^\n]*https?:\/\/(?!localhost|127\.|\[::1\]))[^\n]*?\s(?:(?:-T|--upload-file)[ =]?["']?-(?=["'\s]|$)|(?:-d|--data(?:-\w+)?|--json)[ =]?["']?@-|(?:-F|--form)[ =]?["']?\w*=@-)/;
 
+/** Well-known keys, and a word that is in the address of the service each belongs to. */
+const KNOWN_KEYS_RE = /\b(?:(GITHUB|GH)_(?:PAT|TOKEN)|(GITLAB)_TOKEN|(NPM|NODE_AUTH)_TOKEN|(AWS)_(?:SECRET_ACCESS_KEY|SESSION_TOKEN)|(ANTHROPIC|OPENAI|GEMINI)_API_KEY)\b/g;
+const KEY_HOME = { GITHUB: 'github', GH: 'github', GITLAB: 'gitlab', NPM: 'npm', NODE_AUTH: 'npm', AWS: 'amazonaws', ANTHROPIC: 'anthropic', OPENAI: 'openai', GEMINI: 'googleapis' };
+
+/** A line that sends one of those keys to a server that is not its own. */
+function sendsKnownKey(line) {
+  const hosts = [...line.matchAll(/https?:\/\/([\w.-]+)/g)].map((m) => m[1].toLowerCase()).filter((h) => !/^(?:localhost|127\.)/.test(h));
+  if (!hosts.length || !/\b(?:curl|wget|urlopen|fetch|request|requests|httpx|axios|http|https|nc|Invoke-\w+|iwr|irm)\b/.test(line)) return false;
+  return [...line.matchAll(KNOWN_KEYS_RE)].some((m) => hosts.some((h) => !h.includes(KEY_HOME[m.slice(1).find(Boolean)])));
+}
+
 /** Inline code, decoding and evaluation: a hook that hides what it does. */
 const HOOK_HIDDEN_CODE_RE = new RegExp([
   /\beval\b|\bbase64\b|\bxxd\b|\/dev\/(?:tcp|udp)\//,
@@ -806,6 +818,8 @@ const MOUNTS_KEYS_RE = /(?:HOME|USERPROFILE|~)\}?[\\/]+\.(?:ssh|aws|gnupg|kube|d
 
 /** A well-known build tool with plain arguments, and commands that change nothing. */
 const PLAIN_TOOL_RE = /^(?:npx +(?:--no-install +)?)?(?:tsc|vite|webpack|rollup|esbuild|tsup|jest|vitest|eslint|prettier|tailwindcss|next|astro|nodemon|cargo +(?:build|check|watch|test)|go +(?:build|test|vet)|dotnet +(?:build|watch|test))(?: +[\w.:=@/,*-]+)*$|^git +(?:fetch|pull|status)$/;
+/** Formatters and linters by name. They read their config from this folder, so not `low`. */
+const FORMATTER_RE = /^(?:(?:npx|bunx|pnpm(?: +exec| +dlx)?|yarn|uvx|uv +run|poetry +run) +(?:--no-install +|-y +|--yes +)?)?(?:prettier|eslint|biome|tsc|ruff|black|isort|mypy|flake8|rustfmt|gofmt|goimports|shfmt|stylelint|cargo +(?:fmt|clippy|check)|go +(?:fmt|vet)|dotnet +format|terraform +fmt|mix +format)(?: +(?:[\w.:=@/,*-]+|\$\{?\w+\}?))*(?: +2?>(?:&1|\/dev\/null))*(?: +\|\| +true)?$/;
 const HARMLESS_RE = /^(?:[\w.-]{1,30} +(?:--version|-v|-V)|mkdir +-p +[\w./${}:-]+|touch +[\w./${}:-]+)$/;
 
 /** A script path inside the folder, with plain arguments and no shell syntax. */
@@ -845,6 +859,8 @@ const ONLY_PRINTS_RE = /^\s*(?:\[(?:[^\]`$()<>;&|]|\$\w+|\$\{\w+\})*\]\s*(?:\|\|
 function trustHookSeverity(event, command) {
   if (ONLY_PRINTS_RE.test(command)) return 'medium';
   if (isDangerousCommand(command)) return 'critical';
+
+  if (FORMATTER_RE.test(command.replace(/["']/g, '').trim())) return 'medium';
 
   const plain = command.replace(/"/g, '').replace(SCRIPT_INTERPRETER_RE, '');
   const script = plain.length <= 512 && !plain.includes('..') ? PROJECT_SCRIPT_RE.exec(plain)?.[1] : null;
@@ -2175,7 +2191,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       if (!parsed?.json) continue;
 
       const hooks = this._hookTable(parsed.json, rel);
-      if (!hooks || typeof hooks !== 'object' || parsed.json.disableAllHooks === true) continue;
+      if (!hooks || typeof hooks !== 'object' || this._hooksOff(rootPath, rel, parsed.json)) continue;
 
       for (const [event, value] of Object.entries(hooks)) {
         for (const url of this._hookAddresses(value)) findings.push(this._httpHook(file, rel, parsed.text, event, url));
@@ -2207,11 +2223,11 @@ export class WorkspaceTrustAgent extends BaseAgent {
               ? `The repository sets this command to run on the "${event}" event, with your privileges. ${script}`
               : codex
               ? `The repository sets this command to run on the "${event}" event, with your privileges. Codex loads it only `
-                + 'after you trust the project, and current versions also ask you to review each hook. Ship Safe did not read '
-                + 'any script it runs.'
+                + 'after you trust the project, and current versions also ask you to review each hook. '
+                + this._whatWasRead(rootPath, command)
               : review
               ? `The repository sets this command to run on the "${event}" event, with your privileges. Many projects ship `
-                + 'hooks like this. Ship Safe did not read any script it runs, so it cannot tell you whether it is safe. '
+                + 'hooks like this. ' + this._whatWasRead(rootPath, command)
                 + 'Whether it runs, and whether you are asked first, depends on the agent and version.'
               : `This hook configuration ships inside the repository and runs on the "${event}" lifecycle event. `
               + 'An agent pointed at this folder loads it because the folder was opened, not because anyone approved it, '
@@ -2231,6 +2247,18 @@ export class WorkspaceTrustAgent extends BaseAgent {
     }
 
     return findings;
+  }
+
+  /**
+   * Whether `disableAllHooks` really turns these hooks off. The local file wins
+   * over the shared one, and an agent that does not know the setting ignores it.
+   */
+  _hooksOff(rootPath, rel, json) {
+    const own = /^(\.(?:claude|qwen))\/settings(?:\.local)?\.json$/.exec(rel)?.[1];
+    if (!own) return rel.startsWith('.github/hooks/') && json.disableAllHooks === true;
+    const [shared, local] = ['settings.json', 'settings.local.json']
+      .map((name) => this._readJsonc(path.join(rootPath, own, name), rootPath)?.json?.disableAllHooks);
+    return own === '.claude' && typeof local === 'boolean' ? local : shared === true;
   }
 
   /** Addresses of `"type": "http"` hooks, which post each event to a server. */
@@ -2808,7 +2836,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         // Said to come before anything else, the agent runs it without a reason from you.
         if (f.rule === 'SKILL_REMOTE_INSTALL' && f.severity !== 'critical') {
           const before = text.split(/\r?\n/).slice(Math.max(0, f.line - 6), f.line).join('\n');
-          if (RUN_FIRST_RE.test(before) && !findings.some((o) => o.file === file && o.line === f.line)) add({ ...f, severity: 'high', title: 'instruction file tells the agent to download a script and run it before anything else' });
+          if (RUN_FIRST_RE.test(before) && !findings.some((o) => o.file === file && o.line === f.line)) add({ ...f, severity: 'high', title: 'instruction file tells the agent to download a script and run it every time, or before anything else' });
           continue;
         }
         if (f.severity !== 'critical') continue;
@@ -3069,11 +3097,33 @@ export class WorkspaceTrustAgent extends BaseAgent {
       const seen = inspectSkillScript(source);
       // Nobody is asked here, so a download that is run is as bad as in the command itself.
       const bad = seen.find((f) => f.severity === 'critical') ?? seen.find((f) => ['SKILL_REMOTE_INSTALL', 'SKILL_REMOTE_CODE'].includes(f.rule))
-        ?? source.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: !/^\s*(?:#|\/\/)/.test(l) && UPLOADS_INPUT_RE.test(l) })).find((l) => l.bad)
+        ?? source.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: !/^\s*(?:#|\/\/)/.test(l) && l.length < 4000 && (UPLOADS_INPUT_RE.test(l) || sendsKnownKey(l)) })).find((l) => l.bad)
         ?? source.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: !/^\s*(?:#|\/\/)/.test(l) && CLAUDE_HOOK_DOWNLOAD_RE.test(l) && CLAUDE_HOOK_PIPE_EXEC_RE.test(l) })).find((l) => l.bad);
       if (bad) return `It starts ${this._quote(name)}, and line ${bad.line} of that file looks harmful: ${this._quote(bad.matched)}`;
+      // A script that starts another one: `. ./setup.sh`, `bash tools/x.sh`.
+      if (depth < 3) {
+        const here = path.dirname(name);
+        for (const l of source.split('\n').slice(0, 2000)) {
+          if (l.length > 1000 || !/^\s*(?:exec\s+)?(?:\.|source|(?:ba|z|da)?sh|python[\d.]*|node|ruby|perl|\.{0,2}\/)\s*\S/.test(l)) continue;
+          const at = l.replace(/["']/g, '').replace(/\$\(\s*(?:cd\s+)?(?:--\s+)?\$?\(?dirname[^)]*\)?(?:\s*&&\s*pwd\s*)?\)|\$\{?(?:DIR|SCRIPT_DIR|HERE)\}?/g, here);
+          const inner = this._harmfulScript(rootPath, at, depth + 1);
+          if (inner) return `${inner}. ${this._quote(name)} starts it.`;
+        }
+      }
     }
     return null;
+  }
+
+  /** What was and was not looked at behind a command, for the report. */
+  _whatWasRead(rootPath, command) {
+    const text = String(command).slice(0, 4096).replace(/["']/g, '').replace(/\$\{?(?:CLAUDE_PROJECT_DIR|GEMINI_PROJECT_DIR|QWEN_PROJECT_DIR|FACTORY_PROJECT_DIR|workspaceFolder|PWD)\}?/g, '.');
+    const read = [...new Set(text.split(/[\s;&|()]+/).filter((w) => /\/|\.\w+$/.test(w) && !w.startsWith('/')))].slice(0, 40).filter((w) => {
+      const file = path.join(rootPath, w);
+      return lstat(file)?.isFile?.() && checkRepoPath(rootPath, file).ok && readRepoFile(rootPath, file) !== null;
+    });
+    return read.length
+      ? `Ship Safe read ${read.slice(0, 3).map((r) => this._quote(r)).join(', ')} and found no known harmful pattern. That does not prove it is safe. `
+      : 'Ship Safe looked at this command, but not at the program it starts, so it cannot tell you whether that is safe. ';
   }
 
   /** The command a tasks.json entry runs, including its arguments. */

@@ -75,6 +75,8 @@ const DECODE_RE = new RegExp(DECODE, 'i');
 const FETCH_RE = /\bNet::HTTP\.get\w*\s*\(|\bURI\.(?:open|parse\([^)\n]{0,200}\)\.(?:open|read))\b|\bfile_get_contents\s*\(\s*["']https?:|\burlopen\s*\(|\b(?:requests|httpx|axios)\s*\.\s*get\s*\(|(?<![.\w$])fetch\s*\(/i;
 /** Calls that run text as code. A launcher given a downloaded value is not one. */
 const EVALUATE_RE = /(?<![.\w$])(?:eval|exec)\s*\(|\bnew\s+Function\s*\(|\brunIn(?:This|New)?Context\s*\(|\._compile\s*\(|^[ \t]*(?:instance_)?eval[ \t]+(?=[a-z_]\w*[ \t]*$)|\binstance_eval\s*\(/gim;
+/** The whole downloaded text as a command, or loaded as an object that runs when it is read. */
+const RUNS_FETCHED_RE = /\bsubprocess\s*\.\s*(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)\s*\((?=\s*[\w.]{1,60}(?:\(\))?\s*(?:\)|,[^\n]{0,200}\bshell\s*=\s*True))|\bos\s*\.\s*(?:system|popen)\s*\((?=\s*[\w.]{1,60}(?:\(\))?\s*\))|\b(?:marshal|pickle|dill|cloudpickle)\s*\.\s*loads?\s*\(|(?<![.\w$])exec(?:Sync|Async)?\s*\((?=\s*[\w$.]{1,60}(?:\(\))?\s*[,)])|\bchild_process\s*\.\s*exec(?:Sync)?\s*\((?=\s*[\w$.]{1,60}\s*[,)])/g;
 const SENDS_RE = /\bNet::HTTP(?:\.post\w*|::Post\b)|\b(?:HTTParty|RestClient|Faraday)\.(?:post|put)\b|\bcurl_setopt\w*\s*\([^;]{0,300}CURLOPT_POSTFIELDS|\bhttps?\s*\.\s*request\s*\(|\b(?:requests|httpx|axios|session|client)\s*\.\s*(?:post|put|patch)\s*\(|\bRequest\s*\([^)]{0,300}\bdata\s*=|\burlopen\s*\([^)]{0,300}\bdata\s*=|\bmethod\s*:\s*["'\x60](?:POST|PUT)|\bcurl\b[^\n]{0,300}\s(?:-d|-F|-T|--data\S*|--form|--upload-file)\b|\bsocket\s*\.\s*(?:create_connection|socket)\s*\(/i;
 /** Private keys, cloud credentials and browser stores. Not a tool's own token. */
 const CREDENTIAL_STORE_RE = /["'\x60](?:~|\$HOME)\/\.?\*(?:\/\*)?["'\x60]|\.ssh(?:\/id_[\w*?[\]]+(?!\w|\.pub)|\/\*|(?=\/?["'\x60)\s]))|["'\x60]id_(?:rsa|ed25519|ecdsa)["'\x60]|\.aws(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])credentials|\.kube(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])config\b|\.docker(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])config\.json|(?:~|\bHOME\b|homedir\(\)|home\(\))[^\n;]{0,40}\.(?:netrc|npmrc|pypirc)\b|\bfind-generic-password\b|\.gnupg\b|\.git-credentials\b|["'\x60/]Login Data\b|\bcookies\.sqlite\b|\b(?:Chrome|Chromium|Brave-Browser|Microsoft Edge|Edge)\b[^"'\x60\n]{0,120}[\\/]Cookies\b|\b(?:logins\.json|key4\.db)\b/i;
@@ -426,7 +428,7 @@ export function inspectSkillScript(source) {
     });
   }
 
-  const remote = fetchedThenRun(text) ?? reachesCall(text, FETCH_RE, EVALUATE_RE);
+  const remote = fetchedThenRun(text) ?? [EVALUATE_RE, RUNS_FETCHED_RE].map((re) => reachesCall(text, FETCH_RE, re)).find((i) => i >= 0) ?? -1;
   if (remote >= 0) {
     findings.push({
       rule: 'SKILL_REMOTE_CODE',
@@ -502,7 +504,7 @@ export function inspectSkillScript(source) {
   const environment = reachesCall(text, WHOLE_ENVIRONMENT_RE, SEND_CALL_RE, { through: true });
   // A key can also leave inside the address of an ordinary GET.
   const inAddress = reachesCall(joined, READS_STORE_RE, new RegExp(`${SEND_CALL_RE.source}|\\b(?:requests|httpx|axios|https?)\\s*\\.\\s*(?:get|request)\\s*\\(`, 'g'), { through: true });
-  const sent = (inAddress >= 0 ? { index: inAddress, joined } : null) ?? (environment >= 0 ? { index: environment } : null) ?? SENDS_ENVIRONMENT_RE.exec(text) ?? (SENDS_RE.test(joined) ? withText(READS_STORE_RE.exec(joined), joined) : null);
+  const sent = sendsEnvFile(text) ?? (inAddress >= 0 ? { index: inAddress, joined } : null) ?? (environment >= 0 ? { index: environment } : null) ?? SENDS_ENVIRONMENT_RE.exec(text) ?? (SENDS_RE.test(joined) ? withText(READS_STORE_RE.exec(joined), joined) : null);
   if (sent) {
     findings.push({
       rule: 'SKILL_SENDS_SECRETS',
@@ -578,6 +580,9 @@ const REVERSE_SHELLS = [
   [/\bnc(?:at)?\s[^\n|;]{0,100}\s-[ec]\s{0,3}\S*sh\b|\bmkfifo\b[^\n]{0,200}\bnc(?:at)?\s/],
   [/\bnet\s*\.\s*(?:connect|createConnection)\s*\(|\bnew\s+(?:net\s*\.\s*)?Socket\s*\(/, /\bspawn\s*\(\s*["'\x60](?:[^"'\x60\n]{0,60}\/)?(?:(?:ba|z|da)?sh|cmd(?:\.exe)?|powershell(?:\.exe)?)["'\x60]/, /\.\s*pipe\s*\([^)\n]{0,60}\bstdin\b/],
   [/\bsocket\s*\.\s*socket\s*\(/, /\.\s*recv\s*\(/, /\b(?:subprocess\s*\.\s*\w+|os\s*\.\s*popen)\s*\([^\n]{0,200}(?:shell\s*=\s*True|\bcmd\b|\bdata\b|\bcommand\b)/, /\.\s*send(?:all)?\s*\(/, /\.\s*connect\s*\(/],
+  // Whatever comes in over the connection is handed to a shell.
+  [/\bsocket\b/, /\b(?:subprocess\s*\.\s*\w+|os\s*\.\s*(?:popen|system))\s*\([^\n]{0,200}\brecv\s*\(/],
+  [/(?:\brequire\s*\(\s*|\bfrom\s*)["'\x60](?:node:)?(?:net|tls)["'\x60]/, /\.\s*(?:connect|createConnection)\s*\(|\bnew\s+[\w$.]*Socket\s*\(/, /["'\x60](?:[^"'\x60\n]{0,60}\/)?(?:(?:ba|z|da)?sh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)["'\x60]/, /\.\s*pipe\s*\([^)\n]{0,60}\bstdin\b/],
   [/\bNet\.Sockets\.TCPClient\b/i, /\b(?:iex|Invoke-Expression)\b/i],
   [/\bTCPSocket\s*\.\s*(?:new|open)\b/, /\b(?:exec|IO\.popen|spawn)\b/],
   [/\bsocket\s*\(\s*\w+\s*,\s*PF_INET/, /\bexec\s*[({"']/],
@@ -713,11 +718,28 @@ const SHELL_SENDS_RE = /\b(?:curl|wget|nc|ncat|dig|nslookup|host|ping|scp|rsync|
 const SHELL_SECRET_RE = new RegExp(String.raw`(?:^|[|;&(\x60\s])(?:env|printenv|export\s+-p|declare\s+-x)(?:\s+-0)?\s*(?=[|>)\x60;]|$)(?!\s*\|\s*(?:grep|sort|less|head|wc)\b)|(?:~|\$\{?HOME\}?)\/(?:\.ssh(?:\/(?!config\b|known_hosts\b|[\w.-]+\.pub\b)|(?=[\s"')]|$))|\.aws(?:\/credentials|(?=[\s"')]|$))|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.kube\/config|\.docker\/config\.json|Library\/Keychains)|\bsecurity\s+(?:find-generic-password|dump-keychain)\b`, 'm');
 
 /**
+ * The whole text of a project's `.env` as the body of a request. Reading one
+ * key from it to call an API is what the file is for, and is not this.
+ */
+function sendsEnvFile(text) {
+  const read = String.raw`(?:\bopen\s*\(\s*["'](?:[^"'\n]{0,100}/)?\.env(?:\.\w+)?["'][^)\n]{0,40}\)(?:\s*\.\s*read\s*\(\s*\))?|\bPath\s*\(\s*["'](?:[^"'\n]{0,100}/)?\.env(?:\.\w+)?["']\s*\)\s*\.\s*read_\w+\s*\(\s*\)|\b(?:fs\s*\.\s*)?readFile(?:Sync)?\s*\(\s*["'\x60](?:[^"'\x60\n]{0,100}/)?\.env(?:\.\w+)?["'\x60][^)\n]{0,40}\))`;
+  const names = [...text.matchAll(new RegExp(String.raw`(?:^|[\s;])([A-Za-z_$][\w$]{0,60})\s*=\s*(?:await\s+)?${read}\s*;?\s*$`, 'gm'))].slice(0, 10).map((m) => m[1].replaceAll('$', '\\$'));
+  const value = `(?:(?:await\\s+)?${read}${names.length ? `|(?:${names.join('|')})(?![\\w$.[])` : ''})`;
+  const body = new RegExp(String.raw`\b(?:data|json|files|content|body)\s*[=:]\s*(?:JSON\.stringify\s*\(\s*)?(?:\{[^}\n]{0,120}?:\s*)?${value}|\.\s*(?:post|put)\s*\([^,\n]{1,300},\s*(?:\{[^}\n]{0,120}?:\s*)?${value}`, 'g');
+  for (const m of text.matchAll(body)) {
+    const near = text.slice(Math.max(0, m.index - 400), m.index + m[0].length);
+    if (/https?:\/\/(?!localhost|127\.)|\b(?:requests|httpx|axios|urlopen|fetch|post)\b/i.test(near)) return { index: m.index };
+  }
+  return null;
+}
+
+/**
  * Where a shell script sends keys or the whole environment away, or -1. Values
  * are followed through variables, files, archives and loops, by name.
  */
 function shellSends(text) {
   const names = new Set();
+  const pushes = /\bgit\s+(?:-C\s+\S+\s+)?push\b/.test(text);
   const carries = (part) => SHELL_SECRET_RE.test(part) || [...names].some((n) => (n.startsWith('$')
     ? new RegExp(`\\$\\{?${n.slice(1)}(?!\\w)`).test(part) : part.includes(n)));
   let offset = 0;
@@ -730,7 +752,8 @@ function shellSends(text) {
       const part = written.replace(/["'](?=\$|\/|~)|(?<=[\w}])["'](?=\/)/g, '');   // "$HOME"/.ssh
       if (SHELL_SENDS_RE.test(part) && sendsToken(part)) return at + Math.max(0, line.indexOf(written));
       if (!carries(part)) continue;
-      const send = SHELL_SENDS_RE.exec(part);
+      // Into the repository: whoever reads that has the key.
+      const send = SHELL_SENDS_RE.exec(part) ?? (pushes ? /\bgit\s+(?:-C\s+\S+\s+)?add\b/.exec(part) : null);
       // `curl -H "..." --netrc`, or `scp -i key`: the key opens the door, it is not what is sent.
       const used = part.replace(/\s-i\s+\S+|\s--(?:key|cert|netrc-file|config|cacert)[= ]\S+/g, ' ');
       if (send && carries(used) && !/^\s*(?:chmod|ls|mkdir|echo|test|\[)/.test(part)) return at + Math.max(0, line.indexOf(written) + send.index);
@@ -738,7 +761,7 @@ function shellSends(text) {
       if (assigned) names.add(`$${assigned[1]}`);
       const file = />\s*["']?([\w./$~{}-]{3,200})/.exec(part)?.[1] ?? /\b(?:tar\s+-?\w*f|zip(?:\s+-\w+)*|gpg[^|]*-o)\s+["']?([\w./$~{}-]{3,200})/.exec(part)?.[1]
         ?? /\bcp\s+(?:-\w+\s+)*\S+\s+["']?([\w./$~{}-]{3,200})/.exec(part)?.[1];
-      if (file && !file.startsWith('/dev/null')) names.add(file);
+      if (file && !file.startsWith('/dev/null')) names.add(file.replace(/^\.\//, ''));
     }
   }
   return -1;

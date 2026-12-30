@@ -58,7 +58,7 @@ few left on maintained apps, a percentage says little, so read the counts.
   apps say something about that, and we missed several of their holes until we
   read them: values that are trimmed or decoded on the way, `shell=True` on its
   own line, quotes inside SQL strings, and PHP altogether.
-- Much about findings below critical. The 20 maintained apps get 298 high
+- Much about findings below critical. The 20 maintained apps get 306 high
   findings, down from 1,987 before three cold reviews made us narrow the rules. We
   read 40 of them, picked by a hash of each finding so that nobody chooses
   ([list with reasons](high-sample.json), [script](sample.mjs)): 5 deserved a look,

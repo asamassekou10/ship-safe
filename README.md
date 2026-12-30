@@ -80,7 +80,7 @@ On four libraries with no known holes it reports 36 findings in total and no cri
 | [flask](https://github.com/pallets/flask) | 17 | 0 | B |
 | [chalk](https://github.com/chalk/chalk) | 4 | 0 | A |
 
-**High findings are noisier.** The 20 maintained apps get 298 of them, about 15 each. We read 40 picked by a hash, and 5 deserved a look ([list with reasons](benchmarks/real-apps/high-sample.json)). So start with the criticals. Large apps often get a D or an F. The grade counts everything we would look at, so read it as a to-do list and not as a verdict on the project.
+**High findings are noisier.** The 20 maintained apps get 306 of them, about 15 each. We read 40 picked by a hash, and 5 deserved a look ([list with reasons](benchmarks/real-apps/high-sample.json)). So start with the criticals. Large apps often get a D or an F. The grade counts everything we would look at, so read it as a to-do list and not as a verdict on the project.
 
 ### See the reasoning
 

@@ -1,6 +1,6 @@
 {
   "version": "12.0",
-  "of": 298,
+  "of": 306,
   "labelledBy": "Written by the project after reading the code. look = worth a careful reviewer's time, noise = nothing to act on. Not yet checked by anyone outside it.",
   "sample": [
     {
@@ -16,6 +16,13 @@
       "at": "AGENTS.md:560",
       "label": "noise",
       "why": "A placeholder in a list of example commands."
+    },
+    {
+      "app": "excalidraw",
+      "rule": "Google AI (Gemini) API Key",
+      "at": ".env.production:17",
+      "label": "noise",
+      "why": "A Firebase web key. It is in every copy of the page by design, and rules on the server protect the data."
     },
     {
       "app": "hermes",
@@ -275,13 +282,6 @@
       "at": "persistence/sqlite/conversation/_store/tool_preview.py:130",
       "label": "noise",
       "why": "The text put in is column names and fixed words written in the code."
-    },
-    {
-      "app": "hermes",
-      "rule": "CLICKFIX_PASTE_RUN",
-      "at": "scripts/update-test/HANDOFF.md:12",
-      "label": "noise",
-      "why": "A test note for maintainers. The script is from their own repository, at a fixed commit."
     }
   ]
 }

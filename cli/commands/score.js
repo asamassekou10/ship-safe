@@ -14,7 +14,7 @@
  * observable but do not lower repository posture by default.
  *
  * GRADES:
- *   A  90–100  Ship it!
+ *   A  90–100  Nothing serious found
  *   B  75–89   Minor issues to review
  *   C  60–74   Fix before shipping
  *   D  40–59   Significant security risks

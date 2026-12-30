@@ -39,7 +39,7 @@
       "id": "excalidraw",
       "role": "tuned-on",
       "findings": 55,
-      "high": 7,
+      "high": 9,
       "criticals": []
     },
     {
@@ -71,8 +71,8 @@
     {
       "id": "Flowise",
       "role": "round-1",
-      "findings": 530,
-      "high": 35,
+      "findings": 535,
+      "high": 38,
       "criticals": []
     },
     {
@@ -134,14 +134,14 @@
     {
       "id": "wiki",
       "role": "round-3",
-      "findings": 162,
-      "high": 18,
+      "findings": 165,
+      "high": 21,
       "criticals": []
     },
     {
       "id": "documenso",
       "role": "round-3",
-      "findings": 307,
+      "findings": 308,
       "high": 11,
       "criticals": []
     },

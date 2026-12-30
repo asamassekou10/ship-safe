@@ -166,34 +166,12 @@ export async function auditCommand(targetPath = '.', options = {}) {
       }
     }
 
-    // Downgrade .env findings if the file is gitignored (properly managed)
-    const gitignoreContent = (() => {
-      try { return fs.readFileSync(path.join(absolutePath, '.gitignore'), 'utf-8'); } catch { return ''; }
-    })();
-    const envIsGitignored = gitignoreContent.split('\n')
-      .map(l => l.trim())
-      .some(l => /^\.env(\s|$)/.test(l) || l === '*.env' || l === '.env*' || l === '.env.local' || l === '.env.production');
-
-    if (envIsGitignored) {
-      for (const f of secretFindings) {
-        if (f.file.match(/\.env(\..*)?$/) && !f.file.includes('node_modules')) {
-          f.severity = 'low';
-          f.confidence = 'low';
-          f.fix = 'Already gitignored — ensure secrets manager is used for production deploys';
-        }
-      }
-    }
-
-    // Downgrade secrets in test files (intentional test fixtures)
-    const TEST_PATH = /(?:__tests__|\.test\.|\.spec\.|\/test\/|\/tests\/|\/fixtures?\/)/i;
+    // The same rules as every other command: see secretSeverity().
     for (const f of secretFindings) {
-      const inProject = `/${path.relative(absolutePath, f.file).replaceAll('\\', '/')}`;
-      if (TEST_PATH.test(inProject)) {
-        f.confidence = 'low';
-        if (f.severity === 'critical') f.severity = 'medium';
-      } else {
-        f.severity = secretSeverity(f.file, f.severity, absolutePath);
-      }
+      const before = f.severity;
+      f.severity = secretSeverity(f.file, before, absolutePath);
+      if (f.severity === 'low' || f.severity === 'medium') f.confidence = f.severity === before ? f.confidence : 'low';
+      if (f.severity === 'low' && before !== 'low') f.fix = 'Git leaves this file out of the repository. Use a secrets manager for production deploys.';
     }
 
     // Merge with cached findings for unchanged files
@@ -495,7 +473,7 @@ export async function auditCommand(targetPath = '.', options = {}) {
   } else if (options.sarif) {
     await outputSARIF(emittedFindings, absolutePath);
   } else {
-    printReport(scoreResult, filteredFindings, depVulns, recon, remediationPlan, absolutePath, filesScanned);
+    printReport(scoreResult, filteredFindings, depVulns, recon, remediationPlan, absolutePath, filesScanned, options);
   }
 
   // ── HTML Report (always generate unless machine output) ───────────────────
@@ -771,7 +749,7 @@ function buildRemediationPlan(findings, depVulns, rootPath) {
 // CONSOLE OUTPUT
 // =============================================================================
 
-function printReport(scoreResult, findings, depVulns, recon, plan, rootPath, filesScanned) {
+function printReport(scoreResult, findings, depVulns, recon, plan, rootPath, filesScanned, options = {}) {
   const GRADE_COLOR = { A: chalk.green.bold, B: chalk.cyan.bold, C: chalk.yellow.bold, D: chalk.red, F: chalk.red.bold };
   const SEV_ICON = { critical: '🔴', high: '🟠', medium: '🟡', low: '🔵' };
   const SEV_LABEL = { critical: 'CRITICAL — fix immediately', high: 'HIGH — fix before deploy', medium: 'MEDIUM — fix soon', low: 'LOW — review when possible' };
@@ -807,8 +785,9 @@ function printReport(scoreResult, findings, depVulns, recon, plan, rootPath, fil
 
   for (const [key, cat] of Object.entries(scoreResult.categories)) {
     const count = Object.values(cat.counts).reduce((a, b) => a + b, 0);
-    const icon = count === 0 ? chalk.green('✔') : chalk.red('✘');
-    const status = count === 0 ? chalk.green('clean') : chalk.red(`${count} issue(s)`);
+    const skipped = count === 0 && options.deps === false && /depend/i.test(cat.label ?? '');
+    const icon = skipped ? chalk.gray('–') : count === 0 ? chalk.green('✔') : chalk.red('✘');
+    const status = skipped ? chalk.gray('not checked') : count === 0 ? chalk.green('clean') : chalk.red(`${count} issue(s)`);
     const deduction = cat.deduction > 0 ? chalk.red(`-${Math.round(cat.deduction * 10) / 10} pts`) : chalk.gray('+0');
     console.log(`  ${icon}  ${chalk.white(cat.label.padEnd(22))} ${status.padEnd(25)} ${deduction}`);
   }

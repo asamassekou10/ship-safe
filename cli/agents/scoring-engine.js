@@ -72,7 +72,7 @@ const FALLBACK_CATEGORY_MAP = {
 };
 
 const GRADES = [
-  { min: 90, letter: 'A', label: 'Ship it!',                    color: 'green' },
+  { min: 90, letter: 'A', label: 'Nothing serious found',       color: 'green' },
   { min: 75, letter: 'B', label: 'Minor issues to review',       color: 'cyan' },
   { min: 60, letter: 'C', label: 'Fix before shipping',          color: 'yellow' },
   { min: 40, letter: 'D', label: 'Significant security risks',   color: 'red' },

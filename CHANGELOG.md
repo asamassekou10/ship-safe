@@ -36,7 +36,10 @@ existed are gone.
 - An agent hook in `audit` and `ci` is rated by what it does, as in `trust`. One
   that runs as the session starts is still critical.
 - Secrets in tests are medium at most, and in documentation high at most. Every
-  command now gives the same key the same severity.
+  command now gives the same key the same severity. A key in an `.env` file is low only
+  when git really leaves that file out. `audit` used to look for a line in `.gitignore`,
+  so a key in a committed `.env.production` could be low, and `ci` could skip the file.
+- An A no longer says "Ship it!". It says "Nothing serious found".
 - **`.txt` files count.** They were treated as documentation, so a key in
   `credentials.txt` or a problem in `requirements.txt` never failed `ci`.
 - An ignore comment no longer hides a critical that was lowered to high.
@@ -74,6 +77,15 @@ existed are gone.
 - **Scripts that something else starts are read:** by an MCP server, a dev container,
   a git hook the repository ships, npm's install scripts, or a program that
   `.vscode/settings.json` names. An upload of whatever a hook is told is critical.
+- **`trust` reads the instruction files of more agents:** Qwen Code, Roo Code, Amazon Q,
+  Junie, Kilo Code, Factory, Augment, Trae, Crush and Warp. It reads a script that a hook's script
+  starts, finds a known key sent to another service, and says which scripts it read.
+  `disableAllHooks` in one Claude Code file no longer hides hooks that another turns on.
+- **Methods of a JavaScript or TypeScript class are followed,** and so are NestJS
+  parameters (`@Query()`, `@Param()`, `@Body()`). A FastAPI parameter that is a UUID, an enum
+  or a `Literal` is not free text.
+- **More harmful skills are found:** ones that run each answer of a server as a command,
+  unpickle a download, post your `.env`, or push a private key with git.
 - `trust` finds an act together with an order to hide it from you, also in the prompt
   of a hook. It reports Codex settings that turn off the sandbox and the questions.
 - **Keys are followed between functions, files and shell commands** in a skill, in

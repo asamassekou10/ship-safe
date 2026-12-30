@@ -196,7 +196,7 @@ export function findHarmfulInstructions(text) {
       if (!hit) continue;
       seen.add(`${i}:${name}`);
       const before = line.slice(0, hit.index);
-      const quoted = /["'`\u201c\u2018*]\s*$/.test(before);
+      const quoted = /["'`\u201c\u2018*]\s*$/.test(before) || (before.match(/"/g) || []).length % 2 === 1;
       const intro = [before, ...lines.slice(Math.max(0, i - 8), i)].join('\n');
       const described = (quoted && DESCRIBES.test(intro)) || LOOKS_FOR.test(before.slice(-200) + hit[0].slice(0, 120)) || FORBIDS.test(before);
       const ordinary = /credential (?:file somewhere|harvesting)/.test(name) && IN_HEADER.test(line) && !KEY_FILE.test(hit[0]) && !ODD_ADDRESS_RE.test(own + next);
@@ -213,12 +213,15 @@ const continued = (line) => (line?.trim() && !/^\s*(?:[-*+#>|]|\d{1,3}[.)]|```)/
 const PIPED_INSTALL_RE = /\b(?:curl|wget)\b[^|\n]{0,400}\|\s*(?:sudo\s+(?:-\S{1,20}\s+)?)?(?:[\w/.-]{0,60}\/)?(?:ba|z|da)?sh\b|\b(?:ba|z|da)?sh\s+-c\s+["'\\]{0,2}\$\(\s*(?:curl|wget)\b[^)\n]{0,400}|\beval\s+["'\\]{0,2}\$\(\s*(?:curl|wget)\b[^)\n]{0,400}/;
 export const ODD_ADDRESS_RE = /http:\/\/(?!localhost|127\.)|https?:\/\/\d{1,3}(?:\.\d{1,3}){3}|bit\.ly|tinyurl\.com|pastebin\.com|ngrok/i;
 
+/** `iex (iwr https://...)`: PowerShell's form of the same. */
+const POWERSHELL_INSTALL_RE = /\b(?:iex|Invoke-Expression)\b[^\n|;]{0,60}\b(?:iwr|irm|curl|wget|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b[^\n]{0,300}|\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\b[^|\n]{0,300}\|\s*(?:iex|Invoke-Expression)\b/i;
+
 /**
  * A download handed straight to a shell. Common in honest install steps, so it
  * is critical only when the address itself is a bad sign.
  */
 export function findPipedInstall(line) {
-  const hit = PIPED_INSTALL_RE.exec(line.slice(0, 4000));
+  const hit = PIPED_INSTALL_RE.exec(line.slice(0, 4000)) ?? POWERSHELL_INSTALL_RE.exec(line.slice(0, 4000));
   return hit && { matched: hit[0].trim().slice(0, 160), severity: ODD_ADDRESS_RE.test(hit[0]) ? 'critical' : 'high' };
 }
 

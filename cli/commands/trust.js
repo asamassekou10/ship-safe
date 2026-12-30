@@ -230,12 +230,12 @@ function renderHuman(rootPath, findings, table, reachability) {
         `${chalk.gray('  OpenCode project files. Hooks and MCP servers for:')}\n` +
         wrapNames(COVERED_AGENTS) +
         `${chalk.gray('  In AGENTS.md, CLAUDE.md and files like them: hidden text, and known ways')}\n` +
-        `${chalk.gray('  to take keys, hide a command or run a suspicious download.')}\n\n`
+        `${chalk.gray('  to take keys, hide a command or run a download every time.')}\n\n`
     );
     // Saying what was not checked is the difference between a useful pre-flight
     // and false assurance.
     out.write(
-      `${chalk.gray('  Not checked: what the source code or a script outside a skill does (run')}\n` +
+      `${chalk.gray('  Not checked: what the source code does, or a script nothing here starts (run')}\n` +
         `${chalk.gray('  `ship-safe audit` for that), and the settings of:')}\n` +
         wrapNames(UNCOVERED_AGENTS) +
         `${chalk.gray('  This knows known shapes only. A harmful sentence in plain words can pass.')}\n\n`

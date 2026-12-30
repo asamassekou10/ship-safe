@@ -142,6 +142,8 @@ export const LANGUAGES = {
       /(?:(?:const|let|var)\s+|(?:this|exports)\.)([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>/,
       /(?:this|exports)\.([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\s*\w*\s*\(([^)]*)\)/,
       /^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{/,
+      // In a class: `private async find(term: string): Promise<User[]> {`
+      /^\s*(?:\}\s*)?(?:@\w+\s+)*(?:(?:public|private|protected|static|override|readonly|async)\s+)*\*?#?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?::\s*[\w$.<>[\]|&,\s{}:;'"]{1,200}?)?\s*\{/,
     ],
   },
 
@@ -541,7 +543,8 @@ export class DataflowInvestigator {
         if (!text[at].includes(name)) continue;
         // The parameters can stand on the lines below.
         const open = /(?:\bdef|\bfunction\s*\*?|=\s*(?:async\s*)?)\s*[\w$]*\s*\([^)]*$/.test(text[at]) ? text.slice(at, at + 25).join(' ') : text[at];
-        const match = language.functionDefs.reduce((hit, re) => hit || open.match(re), null);
+        const plain = withoutDecorators(open, language);
+        const match = language.functionDefs.reduce((hit, re) => hit || plain.match(re), null);
         if (match?.[1] === name && !CONTROL_FLOW.has(name)) return { lines: text, at, params: splitParams(match[2], language), lang: language.id, file: where };
       }
       return null;
@@ -814,8 +817,8 @@ export class DataflowInvestigator {
 
   /** `name` has no assignment above: a parameter, or something not visible. */
   _beyondFile(name, fromLine, lines, hops, depth, file, lang) {
-    if (lang.id === 'py' && typedAsNumber(lines, fromLine, name)) {
-      return { verdict: 'refuted', rationale: `${name} is declared as a number, and the framework rejects anything else.`, hops };
+    if (lang.id === 'py' && typedAsFixed(lines, fromLine, name, (type) => this._isEnum(type, lines))) {
+      return { verdict: 'refuted', rationale: `${name} is declared as a number, an id or a fixed list, and the framework rejects anything else.`, hops };
     }
     const route = routeParameter(lines, fromLine, name, lang);
     if (route) {
@@ -850,6 +853,17 @@ export class DataflowInvestigator {
     // Not defined in this file. If it is a parameter of the enclosing function,
     // the value was handed in from somewhere, and that somewhere is knowable.
     return this._walkIntoCallers(name, fromLine, lines, hops, depth, file, lang);
+  }
+
+  /** Whether a class is an enum, in this file or in a file it can be imported from. */
+  _isEnum(type, lines) {
+    const own = new RegExp(`^class\\s+${type}\\s*\\(.*\\b(?:Str|Int)?Enum\\b`);
+    if (lines.some((l) => own.test(l))) return true;
+    const from = lines.map((l) => /^\s*from\s+(\S+)\s+import\b/.exec(l)?.[1] && new RegExp(`\\b${type}\\b`).test(l) ? /^\s*from\s+(\S+)/.exec(l)[1] : null).find(Boolean);
+    const base = from?.split('.').pop();
+    if (!base) return false;
+    return (this._fileList || []).some((f) => (path.basename(f) === `${base}.py` || (path.basename(f) === '__init__.py' && path.basename(path.dirname(f)) === base))
+      && (this._read(f, this._fileCache) || []).some((l) => own.test(l)));
   }
 
   /**
@@ -1213,7 +1227,7 @@ function splitSteps(line) {
     }
     if (c === '(' || c === '[') stack.push(c);
     else if (c === '{') {
-      const block = /(?:\)|=>|\b(?:else|try|finally|do))\s*$/.test(line.slice(0, i)) || !line.slice(0, i).trim();
+      const block = /(?:\)|=>|\b(?:else|try|finally|do)|\bclass\b[^{}();]*)\s*$/.test(line.slice(0, i)) || !line.slice(0, i).trim();
       stack.push(block ? 'block' : '{');
       if (block) cut(i + 1);
     } else if (c === ')' || c === ']') stack.pop();
@@ -1468,13 +1482,23 @@ function readsRequestUrl(text, lines) {
   return built.length === 0 || built.some((l) => /\b(?:req|request)\b/.test(l));
 }
 
-/** Whether a Python route declares `name: int`. FastAPI turns away other values. */
-function typedAsNumber(lines, fromLine, name) {
-  const typed = new RegExp(`(?:^|[(,\\s])${name}\\s*:\\s*(?:int|float|bool)\\b`);
-  for (let i = fromLine - 1; i >= 0 && i > fromLine - 60; i--) {
-    if (!/^\s*(?:async\s+)?def\s/.test(lines[i])) continue;
-    const signature = lines.slice(i, i + 15).join('\n').split(/\)\s*(?:->[^:]*)?:/)[0];
-    return typed.test(signature) && lines.slice(Math.max(0, i - 6), i).some((l) => ROUTE_DECORATOR.test(l));
+/** Types with no room for text of the caller's own. The framework turns other values away. */
+const FIXED_TYPE = /^(?:int|float|bool|(?:uuid\.)?UUID[1-8]?|(?:datetime\.)?(?:date|datetime|time|timedelta)|(?:decimal\.)?Decimal|(?:typing\.)?Literal\[(?![^\]]*\bstr\b)[^\]]*\]|None|(?:Positive|NonNegative|Negative|NonPositive|Strict)(?:Int|Float))$/;
+
+/** Whether a Python route declares `name: int`, `UUID`, a `Literal` or one of the project's enums. */
+function typedAsFixed(lines, fromLine, name, isEnum = () => false) {
+  const typed = new RegExp(`^\\s*${name}\\s*:\\s*([\\s\\S]+)$`);
+  let inner = indentOf(lines[fromLine - 1] || '') || 1;
+  for (let i = fromLine - 1; i >= 0 && i > fromLine - 200; i--) {
+    if (!/^\s*(?:async\s+)?def\s/.test(lines[i]) || indentOf(lines[i]) >= inner) continue;
+    inner = indentOf(lines[i]);
+    const head = lines.slice(i, i + 20).join('\n').match(/\(([\s\S]*?)\)\s*(?:->[^:\n]+)?:\s*(?:\n|$|#)/)?.[1] ?? '';
+    const param = splitTopLevel(head).map((p) => typed.exec(p)?.[1]).find(Boolean);
+    if (!param) { if (inner === 0) return false; continue; }
+    if (!lines.slice(Math.max(0, i - 6), i).some((l) => ROUTE_DECORATOR.test(l))) return false;
+    let type = param.trim().replace(/^Annotated\[\s*([\w.]+(?:\[[^\]]*\])?)\s*,[\s\S]*$/, '$1').replace(/\s*=(?!=)[\s\S]*$/, '').trim();
+    type = type.replace(/^(?:typing\.)?(?:Optional|List|list|Set|set)\[([\s\S]*)\]$/, '$1');
+    return type.split(/\s*\|\s*/).every((t) => FIXED_TYPE.test(t.trim()) || (/^[\w.]*[A-Z]\w*$/.test(t.trim()) && isEnum(t.trim().split('.').pop())));
   }
   return false;
 }
@@ -1532,6 +1556,8 @@ function routeParameter(lines, fromLine, name, lang) {
     }
     return null;
   }
+  const nest = nestParameter(lines, fromLine, name);
+  if (nest) return nest;
   for (const scope of openers(lines, fromLine)) {
     const line = lines[scope];
     const handler = line.match(/export\s+(?:async\s+)?(?:function\s+|const\s+)(?:GET|POST|PUT|PATCH|DELETE)\b[^(]*\(([^)]*)\)/);
@@ -1539,6 +1565,25 @@ function routeParameter(lines, fromLine, name, lang) {
     const sockets = line.matchAll(/\b(?:socket|ws|io|client|conn|connection|s)\.on\s*\(\s*['"`][\w:.-]+['"`]\s*,\s*(?:async\s*)?\(?([^)=]*)\)?\s*=>/g);
     if ([...sockets].some((m) => word.test(m[1])) && lines.some((l) => /socket\.io|\bio\.on\s*\(|WebSocketServer/.test(l))) {
       return { line: scope + 1, what: 'a message sent by a connected client' };
+    }
+  }
+  return null;
+}
+
+/**
+ * `@Query('term') term: string` in a NestJS controller: the framework fills the
+ * parameter from the request. A pipe that only lets a number or an id through
+ * settles it. A type alone is not checked when the app runs.
+ */
+function nestParameter(lines, fromLine, name) {
+  const named = name.replaceAll('$', '\\$');
+  const param = new RegExp(String.raw`@(Query|Param|Body|Headers|UploadedFiles?|HostParam|RawBody)\s*\(((?:[^()]|\([^()]*\))*)\)\s*(?:(?:readonly|public|private)\s+)?${named}\s*[?:,)]`);
+  for (const at of openers(lines, fromLine)) {
+    // The signature ends here and can start some lines above.
+    for (let k = at; k >= 0 && k > at - 12; k--) {
+      const hit = param.exec(lines[k] || '');
+      if (hit) return /\bParse(?:Int|Float|Bool|UUID|Enum|Date)Pipe\b/.test(hit[2]) ? null : { line: k + 1, what: `filled from the request by @${hit[1]}()` };
+      if (k < at && /[;}]\s*$/.test(lines[k] || '')) break;
     }
   }
   return null;
@@ -1940,7 +1985,11 @@ export function enclosingFunctions(lines, lineNum, file = null, lang = LANGUAGES
     const line = lines[i];
     if (!line) continue;
 
-    const match = lang.functionDefs.reduce((hit, re) => hit || line.match(re), null);
+    const plain = withoutDecorators(line, lang);
+    // The parameters of a method can stand on the lines below.
+    const whole = lang.id === 'js' && /^\s*(?:(?:public|private|protected|static|override|async)\s+)*[\w$]+\s*\($/.test(plain.trimEnd())
+      ? withoutDecorators(lines.slice(i, i + 20).join(' '), lang) : plain;
+    const match = lang.functionDefs.reduce((hit, re) => hit || whole.match(re), null);
     if (!match) continue;
 
     // `if (threshold) {` has the shape of a method shorthand. Reading it as a
@@ -1984,9 +2033,12 @@ function contains(lines, defIndex, lineNum, lang, targetIndent) {
   if (/=>\s*$/.test(lines[defIndex]) && lineNum - 2 === defIndex) return true;
 
   let depth = 0;
+  // `convert(` with its parameters on the lines below: the body opens later.
+  let opened = !/\(\s*$/.test(lines[defIndex]);
   for (let j = defIndex; j < lineNum - 1; j++) {
     depth += bracketDelta(lines[j] || '');
-    if (j > defIndex && depth <= 0) return false;
+    if (depth > 0) opened = true;
+    if (j > defIndex && depth <= 0 && opened) return false;
   }
   return depth > 0;
 }
@@ -2010,6 +2062,12 @@ function bracketDelta(line) {
  * slot: the position still counts, so later parameters keep their index, but
  * nothing is claimed about what the value inside it is.
  */
+/** `find(@Query('term') term: string)` without the decorators, whose brackets hide where the parameters end. */
+function withoutDecorators(line, lang) {
+  if (lang.id !== 'js' || !line.includes('@') || line.length > 5000) return line;
+  return line.replace(/(^|[\s(,])@[A-Za-z_$][\w$.]*(?:\((?:[^()'"\x60]|'[^'\n]*'|"[^"\n]*"|\x60[^\x60]*\x60|\([^()]*\))*\))?/g, '$1');
+}
+
 function splitParams(text, lang = LANGUAGES.js) {
   const params = splitTopLevel(text);
 
@@ -2022,7 +2080,8 @@ function splitParams(text, lang = LANGUAGES.js) {
     : params;
 
   const names = positional.map((param) => {
-    const cleaned = param.replace(/=[\s\S]*$/, '').replace(/:[\s\S]*$/, '').trim();
+    const cleaned = param.replace(/=[\s\S]*$/, '').replace(/:[\s\S]*$/, '').replace(/\?\s*$/, '')
+      .replace(/^\s*(?:(?:public|private|protected|readonly)\s+)+/, '').trim();
     return /^[A-Za-z_$][\w$]*$/.test(cleaned) ? cleaned : '';
   });
   // `function list({ status, column: by })` takes one object apart.
@@ -2113,6 +2172,9 @@ function buildCallIndex(files, rootPath, cache) {
         // parameter to itself.
         const before = line.slice(0, match.index).trimEnd();
         if (/\b(?:function|class|def)$/.test(before)) continue;
+        // So is a method: `private async find(term: string): Promise<User> {`
+        if (/^\s*(?:@\w+\s+|(?:public|private|protected|static|override|async)\s+)*$/.test(line.slice(0, match.index))
+          && /^\([^()]*(?:\([^()]*\)[^()]*)*\)\s*(?::[^;=]{1,200})?\{/.test(/[(,]\s*$/.test(line) ? [line.slice(match.index + match[0].length - 1), ...lines.slice(i + 1, i + 16)].join(' ') : line.slice(match.index + match[0].length - 1))) continue;
 
         // `list({` goes on below. A callback does too, and is not read further.
         const start = match.index + match[0].length;

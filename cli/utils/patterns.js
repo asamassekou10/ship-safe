@@ -1009,7 +1009,8 @@ export function loadGitignorePatterns(rootPath) {
  */
 function isSecuritySensitive(pattern) {
   const cleaned = pattern.replace(/^\//, '').replace(/\/$/, '');
-  if (SECURITY_SENSITIVE_PATTERNS.has(cleaned)) return true;
+  // `.env.*`, `.env*`: a file added by force is in the repository all the same.
+  if (SECURITY_SENSITIVE_PATTERNS.has(cleaned) || /(?:^|\/)(?:\*?\.env\b|\.env)[\w.*-]*$/.test(cleaned)) return true;
   // Check wildcard patterns like *.pem, *.key
   for (const sensitive of SECURITY_SENSITIVE_PATTERNS) {
     if (sensitive.startsWith('*') && cleaned.endsWith(sensitive.slice(1))) return true;
