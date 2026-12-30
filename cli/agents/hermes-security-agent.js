@@ -66,7 +66,7 @@ export const HERMES_IPC_SURFACES = Object.freeze({
     transport: 'ACP JSON-RPC over stdio',
     authentication: 'host-user access control',
     bindScope: 'inherited stdin/stdout',
-    handler: 'HermesACPAgent.prompt',
+    handler: 'HermesACPAgent.prompt (GatewayACPAgent.prompt from 1.x)',
     tool: 'session agent tool registry',
     permission: 'client-mediated approval callback; not containment',
     effect: 'agent tools in the Hermes process and configured terminal backend',
@@ -447,7 +447,7 @@ function checkLocalIpcGatewayExposure(content, filePath, agent) {
     let sinkMatch = code.match(/\bhandle_ws\s*\(/i);
     if (sinkMatch) {
       surface = 'tui';
-    } else if (/\bHermesACPAgent\b/.test(content) && /\b(?:receive_json|receive_text|receive_bytes)\s*\(/i.test(code)) {
+    } else if (/\b(?:Hermes|Gateway)ACPAgent\b/.test(content) && /\b(?:receive_json|receive_text|receive_bytes)\s*\(/i.test(code)) {
       sinkMatch = code.match(/\b[A-Za-z_]\w*\.prompt\s*\(/i);
       if (sinkMatch) surface = 'acp';
     }

@@ -47,6 +47,20 @@ the staleness of the record is visible rather than assumed. That list covers
 only what is *documented*; absence from it is absence of a record, not evidence
 of absence.
 
+## What was checked on a newer release
+
+`npm run benchmark:hermes-source` runs our checks on Hermes Agent v1.1.2
+([`d8778557`](https://github.com/NousResearch/hermes-agent/commit/d8778557d325ba4ad5c7da02ec9717c7e7b72e66))
+and fails if any of this stops being true:
+
+- every `SKILL.md`, plugin manifest and platform adapter in the repository is read
+- every Hermes name a rule matches still exists in its code
+- every finding on Hermes's own source has been reviewed by hand
+
+This is not a new baseline. Hermes 1.x moved the Docker, Modal and other remote
+terminal backends out of the core repository and renamed its ACP agent, so the
+terminal and ACP rows below describe v0.21.0 until they are reviewed again.
+
 ## Status definitions
 
 - **Covered** means a detector is calibrated to this pinned surface and has a
@@ -172,9 +186,8 @@ authority finding.
 Cron remains **Partial** rather than Covered. Static analysis cannot resolve
 dynamically selected call targets, scheduler-provider code outside the
 repository, custom persistence implementations, or project-specific authority
-wrappers it does not recognize. The older `HERMES_CRON_SKILL_INJECTION` rule is
-explicitly scoped to JavaScript and TypeScript callback schedulers; JavaScript-
-shaped strings in Python are not lifecycle evidence.
+wrappers it does not recognize. JavaScript-shaped
+strings in Python are not lifecycle evidence.
 
 ### Credential reachability
 

@@ -8,6 +8,12 @@
   "auditedAt": "2026-09-04",
   "securityPolicyPath": "SECURITY.md",
   "pinRationale": "Reproducibility of coverage claims, not a safety endorsement. This snapshot is pinned so a claim made today can be re-checked against the same bytes tomorrow. It is not a statement that the pinned release is safe to run -- see knownVulnerabilities.",
+  "alsoCheckedAgainst": {
+    "release": "v1.1.2",
+    "commit": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+    "checkedAt": "2026-12-29",
+    "scope": "File selection, the names our rules match, and findings on Hermes's own source. See benchmarks/hermes-source. The per-surface review below is still the one done on the pinned release."
+  },
   "knownVulnerabilities": [
     {
       "id": "CVE-2026-71963",

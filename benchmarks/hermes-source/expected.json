@@ -1,0 +1,34 @@
+{
+  "description": "What Ship Safe must read, and may report, on Hermes Agent's own source. A finding that is not listed here fails the run until a person has looked at it.",
+  "repo": "NousResearch/hermes-agent",
+  "release": "v1.1.2",
+  "commit": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+  "mustRead": {
+    "skills": "(^|/)SKILL\\.md$",
+    "plugin manifests": "^plugins/.*plugin\\.ya?ml$",
+    "platform adapters": "^(gateway|plugins)/platforms/.*\\.py$"
+  },
+  "names": [
+    "handle_ws",
+    "save_jobs",
+    "create_job",
+    "update_job",
+    "check_gateway_lifecycle",
+    "_run_job_script",
+    "set_secret_scope",
+    "reset_secret_scope",
+    "set_session_vars",
+    "clear_session_vars",
+    "record_session_cwd",
+    "register_hook",
+    "provides_hooks",
+    "GatewayACPAgent"
+  ],
+  "reviewedFindings": [
+    {
+      "rule": "WORKSPACE_HERMES_MODULE_SHADOW",
+      "file": "hermes_bootstrap.py",
+      "review": "Correct: the file is Hermes's own, and the finding says so. Older Hermes versions would run it from a Kanban workspace (CVE-2026-154437)."
+    }
+  ]
+}
