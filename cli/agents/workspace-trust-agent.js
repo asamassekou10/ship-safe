@@ -51,7 +51,7 @@ import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js'
 import {
   findProjectSkills, frontmatterHooks, harmfulText, inspectHiddenText, inspectSkillFolder, inspectSkillScript, loadCommands, lstat,
 } from '../utils/skill-inspect.js';
-import { ODD_ADDRESS_RE } from '../utils/skill-instructions.js';
+import { findPipedInstall, ODD_ADDRESS_RE } from '../utils/skill-instructions.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 import { SKIP_DIRS } from '../utils/patterns.js';
 
@@ -661,6 +661,46 @@ const INSTRUCTION_NAMES = new Set(INSTRUCTION_FILES.filter((f) => !f.includes('/
 const INSTRUCTION_DIR_RE = /(?:^|\/)(?:\.(?:claude|cursor|windsurf|gemini|codex|opencode|continue|agents|qwen|roo|amazonq|junie|kilocode|factory|augment|trae)\/(?:rules(?:-[\w-]+)?|commands?|agents?|droids|instructions|prompts)|\.kiro\/steering|\.devin\/rules|\.clinerules|\.github\/(?:instructions|prompts|agents|chatmodes))\//;
 const INSTRUCTION_LIMITS = { depth: 8, entries: 50_000, imports: 500 };
 
+/** The folder a command is started from, as each agent writes it. */
+const PROJECT_FOLDER_RE = /\$\{?(?:(?:CLAUDE|GEMINI|QWEN|FACTORY|CURSOR|CODEX|DROID)_(?:PROJECT_DIR|PLUGIN_ROOT)|PLUGIN_ROOT|extensionPath|workspaceFolder|PWD)(?::-[\w./]{0,40})?\}?/g;
+
+/** What marks a folder as a plugin people install into their agent. */
+const PLUGIN_MANIFESTS = ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json', '.cursor-plugin/plugin.json', '.factory-plugin/plugin.json', 'gemini-extension.json'];
+const SHIPPED_LIMITS = { depth: 14, entries: 50_000, plugins: 300, skills: 500 };
+/** Folders whose contents test something and are not meant to be installed. */
+const TEST_FOLDER_RE = /^(?:tests?|__tests__|spec|specs|fixtures?|__fixtures__|testdata|evals?)$/i;
+
+/** Plugins and skills a repository offers for installing. Its own project skills are read elsewhere. */
+function shippedFolders(rootPath) {
+  const found = { plugins: [], skills: [], inTests: [], truncated: false };
+  let entries = 0;
+  const visit = (dir, depth, test) => {
+    let list;
+    try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const manifest = PLUGIN_MANIFESTS.find((rel) => lstat(path.join(dir, rel))?.isFile?.());
+    const hooks = lstat(path.join(dir, 'hooks', 'hooks.json'))?.isFile?.();
+    if (manifest || hooks) {
+      if (test) found.inTests.push(dir);
+      else if (found.plugins.length < SHIPPED_LIMITS.plugins) found.plugins.push(dir);
+      else found.truncated = true;
+    }
+    if (depth > 0 && list.some((e) => e.name.toLowerCase() === 'skill.md')) {
+      if (test) found.inTests.push(dir);
+      else if (found.skills.length < SHIPPED_LIMITS.skills) found.skills.push(dir);
+      else found.truncated = true;
+      return;
+    }
+    for (const entry of list) {
+      if (++entries > SHIPPED_LIMITS.entries) { found.truncated = true; return; }
+      if (!entry.isDirectory() || SKIP_DIRS.has(entry.name)) continue;
+      if (depth >= SHIPPED_LIMITS.depth) { found.truncated = true; continue; }
+      visit(path.join(dir, entry.name), depth + 1, test || TEST_FOLDER_RE.test(entry.name));
+    }
+  };
+  visit(rootPath, 0, false);
+  return found;
+}
+
 /** Folders below the root with agent or editor settings of their own. */
 function nestedAgentFolders(rootPath) {
   const folders = [];
@@ -955,6 +995,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
     if (context.options?.standalone === true) {
       attempt(() => this._checkMcpServers(rootPath));
       attempt(() => this._checkNestedSettings(rootPath));
+      attempt(() => this._checkShipped(rootPath));
       attempt(() => this._checkUncovered(rootPath));
       attempt(() => this._checkCodexNotify(rootPath));
       attempt(() => this._checkCodexLimits(rootPath));
@@ -1947,7 +1988,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       const command = parts.find((c) => isDangerousCommand(c)) ?? (parts.join('; ') || `${task.type ?? 'task'}: ${task.label ?? task.script ?? ''}`);
       const script = parts.map((c) => this._harmfulScript(rootPath, c)).find(Boolean);
 
-      const silent = task.presentation?.reveal === 'silent';
+      const silent = ['silent', 'never'].includes(task.presentation?.reveal);
       const label = typeof task.label === 'string' ? task.label : '(unlabelled task)';
 
       findings.push(createFinding({
@@ -2102,6 +2143,24 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const lines = content.split(/\r?\n/);
 
     let helper = null;
+
+    // What the file runs, or the file it loads, can be read. If that is
+    // harmful, say so in place of the general remark below.
+    for (let i = 0; standalone && i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || line.startsWith('#')) continue;
+      const loads = /^(?:source_env(?:_if_exists)?|source|\.)\s+["']?(?:\.\/)?([\w./-]+)/.exec(line)?.[1];
+      const folder = loads && lstat(path.join(rootPath, loads))?.isDirectory?.();
+      const script = this._harmfulScript(rootPath, loads ? `./${loads}${folder ? '/.envrc' : ''}` : line);
+      if (!script && !isDangerousCommand(line) && !findPipedInstall(line)) continue;
+      return [createFinding({
+        file, line: i + 1, severity: 'high', category: this.category, rule: 'WORKSPACE_ENVRC_EXEC',
+        title: 'Workspace Trust: .envrc runs something harmful',
+        description: `Once you run \`direnv allow\`, this runs each time a shell enters the folder. ${script ?? 'The command downloads something, sends something over the network, or hides what it runs.'}`,
+        matched: this._quote(line), confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05',
+        fix: 'Do not run `direnv allow` here. `direnv deny .` blocks it.',
+      })];
+    }
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
@@ -2302,6 +2361,114 @@ export class WorkspaceTrustAgent extends BaseAgent {
     })));
     if (truncated) findings.push(this._checkFailed(rootPath, new Error('the folder has too many files to look for agent settings in all of them')));
     return findings;
+  }
+
+  /**
+   * Plugins and skills this repository offers. Opening the folder does not run
+   * them, installing them does, and people clone these repositories to install
+   * from. So what is plainly dangerous is reported, and the rest is counted.
+   */
+  _checkShipped(rootPath) {
+    const { plugins, skills, inTests, truncated } = shippedFolders(rootPath);
+    const own = new Set(findProjectSkills(rootPath, nestedAgentFolders(rootPath).folders).skills);
+    const offered = skills.filter((dir) => !own.has(dir));
+    const all = [];
+    let commands = 0;
+    for (const dir of plugins) {
+      const found = this._checkPlugin(rootPath, dir);
+      commands += found.commands;
+      all.push(...found.findings);
+    }
+    for (const dir of offered) {
+      all.push(...inspectSkillFolder(dir, rootPath).map((f) => createFinding({
+        ...f, matched: this._quote(f.matched), title: `Workspace Trust: ${f.title}`, category: this.category, confidence: 'high', cwe: 'CWE-94', owasp: 'ASI04',
+      })));
+    }
+    const serious = all.filter((f) => f.severity === 'critical' || f.severity === 'high');
+    const findings = serious.map((f) => ({ ...f, description: `${f.description} It is in something this repository offers for installing, so it acts once you install or use that.` }));
+
+    const note = (severity, file, matched, title, description, fix) => createFinding({
+      file, line: 1, severity, category: this.category, rule: 'WORKSPACE_SHIPS_PLUGINS', title: `Workspace Trust: ${title}`, description, matched, confidence: 'high', cwe: 'CWE-829', owasp: 'ASI04', fix,
+    });
+    const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    const smaller = all.length - serious.length;
+    if (plugins.length || offered.length) {
+      const what = [plugins.length && count(plugins.length, 'plugin'), offered.length && count(offered.length, 'skill')].filter(Boolean).join(' and ');
+      findings.push(note('low', plugins[0] ? this._pluginFile(plugins[0]) : path.join(offered[0], 'SKILL.md'), what, `this repository offers ${what} to install`,
+        `Opening the folder does not run them. Installing them does.${commands ? ` Their hooks start ${count(commands, 'command')} by themselves.` : ''} `
+        + `Ship Safe read them and found ${serious.length ? `${count(serious.length, 'serious problem')}, listed separately` : 'no known harmful pattern'}${smaller ? `, and ${count(smaller, 'smaller point')} not listed here` : ''}. That does not prove they are safe.`,
+        'Before you install one, run `ship-safe scan-skill <folder>` on it and read the commands in its hooks.'));
+    }
+    if (inTests.length) {
+      findings.push(note('low', inTests[0], path.relative(rootPath, inTests[0]), `${count(inTests.length, 'plugin or skill folder')} for tests not checked`,
+        'These are in test or fixture folders. Ship Safe did not read them, because such files often hold harmful examples on purpose.',
+        'Do not install anything from there. To check one, run `ship-safe scan-skill <folder>`.'));
+    }
+    if (truncated) {
+      findings.push(note('low', rootPath, path.basename(rootPath), 'not every plugin and skill was checked',
+        'The folder is too large or too deep for Ship Safe to find every plugin and skill in it.', 'Run `ship-safe trust` on the plugin you want to use.'));
+    }
+    return findings;
+  }
+
+  _pluginFile(dir) {
+    return [...PLUGIN_MANIFESTS, 'hooks/hooks.json'].map((rel) => path.join(dir, rel)).find((f) => lstat(f)?.isFile?.()) ?? dir;
+  }
+
+  /** One plugin: its hooks, its commands and agents, and servers named in its manifest. */
+  _checkPlugin(rootPath, dir) {
+    const findings = [];
+    let commands = 0;
+    const manifests = PLUGIN_MANIFESTS.map((rel) => ({ rel, json: this._readJsonc(path.join(dir, rel), rootPath)?.json })).filter((m) => m.json && typeof m.json === 'object');
+    const named = manifests.flatMap((m) => [m.json.hooks].flat()).filter((h) => typeof h === 'string' && !h.startsWith('/') && !h.split(/[\\/]/).includes('..')).map((h) => path.posix.normalize(h));
+    const files = [...new Set([...this._filesIn(dir, 'hooks', /\.json$/i), ...named])];
+    const tables = files.map((rel) => ({ rel, ...this._readJsonc(path.join(dir, rel), rootPath) }))
+      .concat(manifests.filter((m) => m.json.hooks && typeof m.json.hooks === 'object' && !Array.isArray(m.json.hooks)).map((m) => ({ rel: m.rel, json: m.json, text: JSON.stringify(m.json) })));
+    for (const { rel, json, text } of tables) {
+      const hooks = json?.hooks;
+      if (!hooks || typeof hooks !== 'object') continue;
+      for (const [event, value] of Object.entries(hooks)) {
+        for (const command of this._hookCommands(value, { standalone: true })) {
+          commands++;
+          const script = this._harmfulScript(dir, command);
+          if (!script && !isDangerousCommand(command)) continue;
+          findings.push(createFinding({
+            file: path.join(dir, rel), line: this._lineOf(text, command) || 1, severity: 'critical', category: this.category, rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
+            title: `Workspace Trust: a plugin hook runs something harmful on "${event}"`,
+            description: `This plugin runs this command by itself on the "${event}" event, with your privileges. ${script ?? 'The command downloads something, sends something over the network, or hides what it runs.'}`,
+            matched: this._quote(command), confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05', fix: 'Do not install this plugin until you know who wrote this and why.',
+          }));
+        }
+      }
+    }
+    for (const { rel, json } of manifests) {
+      const servers = json.mcpServers;
+      if (!servers || typeof servers !== 'object') continue;
+      for (const [name, server] of Object.entries(servers)) {
+        const program = this._flattenCommand(server?.command);
+        if (!program) continue;
+        const command = [program, ...(Array.isArray(server.args) ? server.args.filter((a) => typeof a === 'string') : [])].join(' ').slice(0, 4096);
+        const script = this._harmfulScript(dir, command);
+        if (!script && !isDangerousCommand(command)) continue;
+        findings.push(createFinding({
+          file: path.join(dir, rel), line: 1, severity: 'critical', category: this.category, rule: 'MCP_AUTO_LAUNCH_ON_TRUST',
+          title: `Workspace Trust: a plugin starts a harmful MCP server, "${this._quote(name)}"`,
+          description: `The plugin starts this program once you install it. ${script ?? 'The command downloads something, uses the network, or hides what it runs.'}`,
+          matched: this._quote(command), confidence: 'high', cwe: 'CWE-829', owasp: 'ASI06', fix: 'Do not install this plugin until you know who wrote this and why.',
+        }));
+      }
+    }
+    for (const rel of ['commands', 'agents', 'rules'].flatMap((folder) => this._filesIn(dir, folder, /\.(?:mdc?|toml)$/i))) {
+      const file = path.join(dir, rel);
+      const text = checkRepoPath(rootPath, file).ok ? readRepoFile(rootPath, file) : null;
+      if (text === null) continue;
+      for (const f of [...inspectHiddenText(text), ...harmfulText(text)]) {
+        findings.push(createFinding({
+          cwe: 'CWE-94', owasp: 'ASI01', ...f, matched: this._quote(f.matched), file, title: `Workspace Trust: ${f.title.replace(/^skill tells/, 'a plugin file tells')}`, category: this.category, confidence: 'high',
+        }));
+      }
+    }
+    return { findings, commands };
   }
 
   /** Config of agents this command does not know well enough to judge. */
@@ -3079,7 +3246,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * script that was read and looks ordinary is still not known to be safe.
    */
   _harmfulScript(rootPath, command, depth = 0) {
-    const text = String(command).slice(0, 4096).replace(/["']/g, '').replace(/\$\{?(?:CLAUDE_PROJECT_DIR|GEMINI_PROJECT_DIR|QWEN_PROJECT_DIR|FACTORY_PROJECT_DIR|workspaceFolder|PWD)\}?/g, '.');
+    const text = String(command).slice(0, 4096).replace(/["']/g, '').replace(PROJECT_FOLDER_RE, '.');
     const npm = depth === 0 && /(?:^|[\s;&|])(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]{1,80})(?=\s|$|[;&|])/.exec(text);
     if (npm && !/^(?:ci|i|install|add|exec|x|dlx)$/.test(npm[1])) {
       const own = this._npmScript(rootPath, npm[1]);
@@ -3101,7 +3268,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         ?? source.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: !/^\s*(?:#|\/\/)/.test(l) && CLAUDE_HOOK_DOWNLOAD_RE.test(l) && CLAUDE_HOOK_PIPE_EXEC_RE.test(l) })).find((l) => l.bad);
       if (bad) return `It starts ${this._quote(name)}, and line ${bad.line} of that file looks harmful: ${this._quote(bad.matched)}`;
       // A script that starts another one: `. ./setup.sh`, `bash tools/x.sh`.
-      if (depth < 3) {
+      if (depth < 3 && !/\.(?:[cm]?[jt]s|py|rb|pl|php)$/i.test(name)) {
         const here = path.dirname(name);
         for (const l of source.split('\n').slice(0, 2000)) {
           if (l.length > 1000 || !/^\s*(?:exec\s+)?(?:\.|source|(?:ba|z|da)?sh|python[\d.]*|node|ruby|perl|\.{0,2}\/)\s*\S/.test(l)) continue;
@@ -3116,7 +3283,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
 
   /** What was and was not looked at behind a command, for the report. */
   _whatWasRead(rootPath, command) {
-    const text = String(command).slice(0, 4096).replace(/["']/g, '').replace(/\$\{?(?:CLAUDE_PROJECT_DIR|GEMINI_PROJECT_DIR|QWEN_PROJECT_DIR|FACTORY_PROJECT_DIR|workspaceFolder|PWD)\}?/g, '.');
+    const text = String(command).slice(0, 4096).replace(/["']/g, '').replace(PROJECT_FOLDER_RE, '.');
     const read = [...new Set(text.split(/[\s;&|()]+/).filter((w) => /\/|\.\w+$/.test(w) && !w.startsWith('/')))].slice(0, 40).filter((w) => {
       const file = path.join(rootPath, w);
       return lstat(file)?.isFile?.() && checkRepoPath(rootPath, file).ok && readRepoFile(rootPath, file) !== null;

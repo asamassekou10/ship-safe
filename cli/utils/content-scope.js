@@ -21,7 +21,7 @@ const MARKDOWN_EXTENSIONS = new Set([
 export const EXAMPLE_PATH = /\.(?:mdx?|rst|adoc)$|(?:^|[\\/])(?:docs?|documentation|examples?|samples?)[\\/]/i;
 
 const ENV_FILE = /^\.env(?:\.[\w.-]+)?$/;
-const TEST_PATH = /(?:^|\/)(?:__tests__|tests?|fixtures?)\/|\.(?:test|spec)\.[^/]+$|(?:^|\/)\.env\.test$/i;
+const TEST_PATH = /(?:^|\/)(?:__tests__|tests?|test[-_](?:env\w*|data|fixtures?|keys?|certs?)|fixtures?)\/|\.(?:test|spec)\.[^/]+$|(?:^|\/)\.env\.test$/i;
 
 /** Answers per file: git is asked once, however many keys a file holds. */
 const kept = new Map();

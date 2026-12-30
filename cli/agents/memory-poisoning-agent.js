@@ -255,6 +255,8 @@ export class MemoryPoisoningAgent extends BaseAgent {
 
         pattern.regex.lastIndex = 0;
         const match = pattern.regex.exec(line);
+        // "The extension can send the file to an API" is a manual describing a feature.
+        if (match && pattern.rule === 'MEMORY_POISON_EXFILTRATE' && !isDirectMemory && !/https?:\/\/|secret|key|token|credential|\benv/i.test(match[0] + line.slice(match.index + match[0].length).split(/[.!?]\s/)[0])) continue;
         if (match) {
           findings.push(createFinding({
             file: filePath,

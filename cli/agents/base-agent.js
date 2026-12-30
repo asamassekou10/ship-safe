@@ -19,7 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import { commentMask } from '../utils/source-context.js';
 import fg from '../utils/glob.js';
-import { SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE, loadGitignorePatterns } from '../utils/patterns.js';
+import { SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE, isTrustedRule, loadGitignorePatterns } from '../utils/patterns.js';
 import {
   censusSymlinks, recordSkipped, readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory,
 } from '../utils/fs-boundary.js';
@@ -491,7 +491,7 @@ export class BaseAgent {
       return text
         .split('\n')
         .map(l => l.trim())
-        .filter(l => l && !l.startsWith('#'));
+        .filter(l => l && !l.startsWith('#') && isTrustedRule('.ship-safeignore', l));
     } catch {
       return [];
     }

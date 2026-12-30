@@ -44,6 +44,7 @@ import {
   MAX_FILE_SIZE,
   loadGitignorePatterns,
   loadShipSafeIgnorePatterns,
+  distrustRules,
   isTestFile,
   isExampleFile
 } from '../utils/patterns.js';
@@ -53,11 +54,12 @@ import { postPRComments } from './watch.js';
 import { compareFindingSets, snapshotFinding } from '../utils/finding-delta.js';
 import fg from '../utils/glob.js';
 import { STDOUT_WRITE_TIMEOUT_MS, writeStdout } from '../utils/stdout.js';
-import { resetBoundaryState, skippedCoverage, summarizeSkipped, writeFileNoFollow } from '../utils/fs-boundary.js';
+import { printable, resetBoundaryState, skippedCoverage, summarizeSkipped, writeFileNoFollow } from '../utils/fs-boundary.js';
 import { redactLocalPaths } from '../utils/path-redaction.js';
 import { childToolEnv } from '../utils/safe-git.js';
 import { redactMatched } from '../utils/finding-redaction.js';
 import { secretSeverity } from '../utils/content-scope.js';
+import { describeLeftOut, distrustAdded, hidingSettings, leftOut } from '../utils/left-out.js';
 
 const PACKAGE_VERSION = JSON.parse(
   fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
@@ -76,7 +78,17 @@ export async function ciCommand(targetPath = '.', options = {}) {
 
   // Severity is the default gate. An explicit --threshold wins, so pipelines
   // that already pinned a score keep the behaviour they configured.
-  const failOn = options.failOn || (thresholdSet ? null : 'critical');
+  const failOn = options.failOn ? String(options.failOn).trim().toLowerCase() : (thresholdSet ? null : 'critical');
+  const failOnVerdict = options.failOnVerdict ? String(options.failOnVerdict).trim().toLowerCase() : null;
+  // A gate that does not understand its setting must not pass.
+  const wrong = failOn && !FAIL_ON.includes(failOn) ? ['--fail-on', options.failOn, FAIL_ON]
+    : failOnVerdict && ![...VERDICT_ORDER, 'none'].includes(failOnVerdict) ? ['--fail-on-verdict', options.failOnVerdict, [...VERDICT_ORDER, 'none']]
+      : thresholdSet && !(threshold >= 0 && threshold <= 100) ? ['--threshold', options.threshold, ['a number from 0 to 100']] : null;
+  if (wrong) {
+    console.error(`[ship-safe] ${wrong[0]} does not know "${String(wrong[1]).slice(0, 40)}". Use ${wrong[2].join(', ')}. Nothing was checked.`);
+    process.exit(1);
+  }
+  options = { ...options, failOnVerdict };
   const sarifPath = options.sarif || null;
 
   if (!fs.existsSync(absolutePath)) {
@@ -86,6 +98,24 @@ export async function ciCommand(targetPath = '.', options = {}) {
 
   const startTime = Date.now();
   resetBoundaryState(absolutePath);
+
+  // Read before the scan: it decides which ignore rules count.
+  let baseReport = null;
+  let addedRules = [];
+  let rulesUnknown = false;
+  distrustRules({});
+  if (options.baseReport) {
+    try {
+      baseReport = JSON.parse(fs.readFileSync(path.resolve(options.baseReport), 'utf-8'));
+      if (!Array.isArray(baseReport?.findingSnapshots || baseReport?.findings)) throw new Error('report has no findingSnapshots or findings array');
+    } catch (error) {
+      console.error(`[ship-safe] Could not load base report: ${error.message}`);
+      process.exit(1);
+    }
+    if (baseReport.settings && typeof baseReport.settings === 'object') addedRules = distrustAdded(absolutePath, baseReport.settings);
+    else rulesUnknown = true;
+  }
+  const settings = baseReport ? null : hidingSettings(absolutePath);
 
   // ── Secret Scan ──────────────────────────────────────────────────────────
   // A pipeline cannot act on the runner's home directory, so environment
@@ -148,11 +178,19 @@ export async function ciCommand(targetPath = '.', options = {}) {
 
   // Apply policy
   const policy = PolicyEngine.load(absolutePath);
+  if (addedRules.some((r) => r.file === '.ship-safe.policy.json')) {
+    // Only what the base branch already had.
+    policy.policy.ignoreRules = baseReport.settings.policyRules ?? [];
+    policy.policy.customSeverityOverrides = baseReport.settings.policySeverities ?? {};
+  }
   allFindings = policy.applyPolicy(allFindings);
 
   // Apply baseline filter
+  let inBaseline = 0;
   if (options.baseline) {
+    const before = allFindings.length;
     allFindings = filterBaseline(allFindings, absolutePath);
+    inBaseline = before - allFindings.length;
   }
   allFindings = resolveCodeScopes(allFindings.map(normalizeFindingMetadata), absolutePath);
 
@@ -161,13 +199,7 @@ export async function ciCommand(targetPath = '.', options = {}) {
   let prDelta = null;
   if (options.baseReport) {
     try {
-      const reportPath = path.resolve(options.baseReport);
-      const baseReport = JSON.parse(fs.readFileSync(reportPath, 'utf-8'));
-      const baseFindings = baseReport.findingSnapshots || baseReport.findings;
-      if (!Array.isArray(baseFindings)) {
-        throw new Error('report has no findingSnapshots or findings array');
-      }
-      prDelta = compareFindingSets(baseFindings, allFindings, { headRoot: absolutePath });
+      prDelta = compareFindingSets(baseReport.findingSnapshots || baseReport.findings, allFindings, { headRoot: absolutePath });
     } catch (error) {
       console.error(`[ship-safe] Could not load base report: ${error.message}`);
       process.exit(1);
@@ -198,6 +230,7 @@ export async function ciCommand(targetPath = '.', options = {}) {
       schemaVersion: 1,
       scoreVersion: scoreResult.scoreVersion,
       createdAt: new Date().toISOString(),
+      settings: settings ?? hidingSettings(absolutePath),
       findingSnapshots,
     };
     fs.mkdirSync(path.dirname(baselineReportPath), { recursive: true });
@@ -219,6 +252,12 @@ export async function ciCommand(targetPath = '.', options = {}) {
     const sarif = buildSARIF(checkGlobalAgents ? allFindings : projectFindings(allFindings), absolutePath);
     writeFileNoFollow(sarifPath, JSON.stringify(sarif, null, 2));
   }
+
+  const left = leftOut(absolutePath, allFiles, { includeTests: options.includeTests });
+  const pass = determinePass(gateScoreResult, introducedFindings, threshold, failOn, options.includeTests, options);
+  const blocking = pass ? [] : blockingFindings(introducedFindings, failOn, options.includeTests, options);
+  // A PR delta names files relative to the project already.
+  const shown = (f) => `${f.rule} at ${relativeTo(absolutePath, f.file)}:${f.line}`;
 
   // ── JSON Output ──────────────────────────────────────────────────────────
   if (options.json) {
@@ -243,6 +282,10 @@ export async function ciCommand(targetPath = '.', options = {}) {
         excludedByCodeScope: scoreResult.excludedByCodeScope,
         aiAffectsScore: scoreResult.aiAffectsScore,
         findingSnapshots,
+        // What the project hides on purpose, for a later --base-report run.
+        settings: settings ?? hidingSettings(absolutePath),
+        rulesNotUsed: addedRules,
+        leftOut: left,
         prDelta,
         prRiskScore: prDelta ? gateScoreResult.postureScore : null,
         prRiskGrade: prDelta ? gateScoreResult.grade.letter : null,
@@ -264,7 +307,7 @@ export async function ciCommand(targetPath = '.', options = {}) {
         // for full coverage.
         skippedCoverage: redactLocalPaths(skippedCoverage(absolutePath), absolutePath),
         threshold,
-        pass: determinePass(gateScoreResult, introducedFindings, threshold, failOn, options.includeTests, options),
+        pass,
         duration: `${duration}s`,
         })}\n`);
     } catch (error) {
@@ -278,9 +321,6 @@ export async function ciCommand(targetPath = '.', options = {}) {
     }
   } else {
     // ── Compact CI Summary ───────────────────────────────────────────────
-    const gatePosture = prDelta
-      ? postureFindings(introducedFindings, { includeNonProduction: options.includeTests })
-      : posture;
     const critical = posture.filter(f => f.severity === 'critical').length;
     const high = posture.filter(f => f.severity === 'high').length;
     const medium = posture.filter(f => f.severity === 'medium').length;
@@ -290,14 +330,23 @@ export async function ciCommand(targetPath = '.', options = {}) {
       : '';
     console.log(`[ship-safe] Posture: ${scoreResult.score}/100 (${scoreResult.grade.letter}) | Findings: ${posture.length} (${critical}C ${high}H ${medium}M) | Observed: ${allFindings.length}${deltaSummary} | CVEs: ${depVulns.length} | ${duration}s`);
 
-    const gateCritical = gatePosture.filter(f => f.severity === 'critical');
-    if (gateCritical.length > 0) {
-      console.log(`[ship-safe] ${prDelta ? 'Introduced critical findings' : 'Critical findings'}:`);
-      for (const f of gateCritical.slice(0, 5)) {
-        const rel = path.relative(absolutePath, f.file).replace(/\\/g, '/');
-        console.log(`  - ${f.rule} at ${rel}:${f.line}`);
-      }
+    // Everything that fails the check, or the criticals when nothing does.
+    const listed = blocking.length ? blocking
+      : postureFindings(introducedFindings, { includeNonProduction: options.includeTests }).filter(f => f.severity === 'critical');
+    if (listed.length > 0) {
+      const kind = listed.every(f => f.severity === 'critical') ? 'critical findings' : 'findings';
+      console.log(`[ship-safe] ${prDelta ? `Introduced ${kind}` : `${kind[0].toUpperCase()}${kind.slice(1)}`}:`);
+      for (const f of listed.slice(0, MAX_LISTED)) console.log(`  - ${kind === 'findings' ? `[${f.severity}] ` : ''}${shown(f)}`);
+      if (listed.length > MAX_LISTED) console.log(`  and ${listed.length - MAX_LISTED} more. Use --json for all of them.`);
     }
+
+    for (const { file, added } of addedRules) {
+      console.log(`[ship-safe] This change adds ${added.length === 1 ? 'a rule' : `${added.length} rules`} to ${file} (${added.slice(0, 3).map((l) => printable(l, 60)).join(', ')}${added.length > 3 ? ', ...' : ''}). Not used here: only rules on the base branch count.`);
+    }
+    if (rulesUnknown) console.log('[ship-safe] The base report does not say which ignore rules the base branch has, so a rule this change adds can hide findings. Make a new base report with this version.');
+    if (inBaseline > 0) console.log(`[ship-safe] Not counted: ${inBaseline} finding(s) in the baseline`);
+    if (prDelta?.counts.uncertain > 0) console.log(`[ship-safe] Not counted: ${prDelta.counts.uncertain} finding(s) that could not be matched to the base branch`);
+    for (const line of describeLeftOut(left)) console.log(`[ship-safe] ${line}`);
 
     const skippedLine = summarizeSkipped(skippedCoverage(absolutePath));
     if (skippedLine) console.log(`[ship-safe] ${skippedLine}`);
@@ -328,19 +377,13 @@ export async function ciCommand(targetPath = '.', options = {}) {
   }
 
   // ── Exit Code ────────────────────────────────────────────────────────────
-  const pass = determinePass(gateScoreResult, introducedFindings, threshold, failOn, options.includeTests, options);
   if (!pass) {
     if (!options.json) {
       if (options.failOnVerdict && options.failOnVerdict !== 'none') {
-        const blocking = VERDICT_ORDER.slice(0, VERDICT_ORDER.indexOf(options.failOnVerdict) + 1);
-        const n = postureFindings(introducedFindings, { includeNonProduction: options.includeTests })
-          .filter(f => blocking.includes(f.evidence?.verdict)).length;
+        const n = blocking.length;
         console.log(`[ship-safe] FAIL: ${n} finding(s) at verdict ${options.failOnVerdict} or stronger`);
       } else if (failOn) {
-        const order = ['critical', 'high', 'medium', 'low'];
-        const blocking = order.slice(0, order.indexOf(failOn) + 1);
-        const gatePosture = postureFindings(introducedFindings, { includeNonProduction: options.includeTests });
-        const n = gatePosture.filter(f => blocking.includes(f.severity)).length;
+        const n = blocking.length;
         const label = prDelta ? 'introduced finding(s)' : 'finding(s)';
         console.log(`[ship-safe] FAIL: ${n} ${label} at ${failOn} severity or above`);
       } else {
@@ -367,7 +410,15 @@ export async function ciCommand(targetPath = '.', options = {}) {
  */
 const VERDICT_ORDER = ['confirmed', 'likely'];
 
-export function determinePass(scoreResult, findings, threshold, failOn, includeNonProduction = false, options = {}) {
+/** What --fail-on takes. */
+const FAIL_ON = ['critical', 'high', 'medium', 'low', 'none'];
+const MAX_LISTED = 50;
+
+/** A path below the root, also when it is written that way already. */
+const relativeTo = (rootPath, file) => (path.isAbsolute(file) ? path.relative(rootPath, file) : file).replace(/\\/g, '/');
+
+/** The findings that fail the check, or none when a score decides. */
+function blockingFindings(findings, failOn, includeNonProduction, options) {
   let gateFindings = postureFindings(findings, { includeNonProduction });
 
   // A finding the investigation layer argued away, with a citation, is not a
@@ -381,22 +432,19 @@ export function determinePass(scoreResult, findings, threshold, failOn, includeN
   // Gating on evidence rather than severity: block what was actually
   // established, whatever its severity label says.
   if (options.failOnVerdict) {
-    if (options.failOnVerdict === 'none') return true;
-    const index = VERDICT_ORDER.indexOf(options.failOnVerdict);
-    if (index !== -1) {
-      const blocking = VERDICT_ORDER.slice(0, index + 1);
-      return !gateFindings.some(f => blocking.includes(f.evidence?.verdict));
-    }
+    const verdicts = VERDICT_ORDER.slice(0, VERDICT_ORDER.indexOf(options.failOnVerdict) + 1);
+    return gateFindings.filter(f => verdicts.includes(f.evidence?.verdict));
   }
+  const severities = FAIL_ON.slice(0, FAIL_ON.indexOf(failOn) + 1);
+  return failOn && failOn !== 'none' ? gateFindings.filter(f => severities.includes(f.severity)) : [];
+}
 
-  if (failOn === 'none') return true;
-  if (failOn) {
-    const sevOrder = ['critical', 'high', 'medium', 'low'];
-    const failIndex = sevOrder.indexOf(failOn);
-    if (failIndex === -1) return scoreResult.score >= threshold;
-    const blockingSevs = sevOrder.slice(0, failIndex + 1);
-    return !gateFindings.some(f => blockingSevs.includes(f.severity));
-  }
+export function determinePass(scoreResult, findings, threshold, failOn, includeNonProduction = false, options = {}) {
+  const verdict = options.failOnVerdict;
+  if (verdict ? verdict === 'none' : failOn === 'none') return true;
+  // A setting nobody knows fails the check. It must never pass one.
+  if (verdict ? !VERDICT_ORDER.includes(verdict) : failOn && !FAIL_ON.includes(failOn)) return false;
+  if (verdict || failOn) return blockingFindings(findings, failOn, includeNonProduction, options).length === 0;
   return scoreResult.score >= threshold;
 }
 
@@ -594,7 +642,7 @@ function postPRComment(scoreResult, findings, depVulns, rootPath, duration, incl
     body += `### Critical & High Findings\n\n`;
     body += `| Severity | File | Issue |\n|----------|------|-------|\n`;
     for (const f of detailedFindings.filter(f => f.severity === 'critical' || f.severity === 'high').slice(0, 20)) {
-      const rel = path.relative(rootPath, f.file).replace(/\\/g, '/');
+      const rel = relativeTo(rootPath, f.file);
       body += `| ${f.severity.toUpperCase()} | \`${rel}:${f.line}\` | ${(f.title || f.rule).slice(0, 60)} |\n`;
     }
     body += '\n';

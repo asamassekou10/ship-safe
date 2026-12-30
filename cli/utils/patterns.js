@@ -907,6 +907,23 @@ const SECURITY_SENSITIVE_PATTERNS = new Set([
   '.projects',
 ]);
 
+/** Lines a pull request added to an ignore file. They hide nothing in that run. */
+const distrusted = new Map();
+export function distrustRules(rules) {
+  distrusted.clear();
+  for (const [name, lines] of Object.entries(rules)) distrusted.set(name, new Set(lines));
+}
+/** Whether a line of this ignore file may be used. */
+export const isTrustedRule = (name, line) => !distrusted.get(name)?.has(line.trim());
+
+/** The rules in an ignore file, as written, without comments. */
+export function readIgnoreLines(rootPath, name) {
+  const file = name === '.ship-safeignore' ? findUpwards(rootPath, name) : path.join(rootPath, name);
+  const read = file ? readRegularFile(file) : null;
+  if (!read || read.error) return [];
+  return read.content.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && isTrustedRule(name, l));
+}
+
 /**
  * Load patterns from .gitignore file in the project root.
  * Returns an array of glob-compatible ignore patterns.
@@ -956,7 +973,7 @@ export function loadShipSafeIgnorePatterns(rootPath) {
     const patterns = read.content
       .split('\n')
       .map(l => l.trim())
-      .filter(l => l && !l.startsWith('#'));
+      .filter(l => l && !l.startsWith('#') && isTrustedRule('.ship-safeignore', l));
     for (const p of patterns) {
       if (p.endsWith('/')) {
         globs.push(`**/${p}**`);
@@ -979,7 +996,7 @@ export function loadGitignorePatterns(rootPath) {
     return text
       .split('\n')
       .map(l => l.trim())
-      .filter(l => l && !l.startsWith('#') && !l.startsWith('!'))
+      .filter(l => l && !l.startsWith('#') && !l.startsWith('!') && isTrustedRule('.gitignore', l))
       .filter(p => !isSecuritySensitive(p))
       .map(p => {
         // Convert .gitignore entries to scanner glob-ignore patterns

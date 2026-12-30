@@ -198,8 +198,8 @@ export class PhpFlowAgent extends BaseAgent {
   }
 
   _step(statement, { file, raw, i, lines, tainted, findings, checks, functions, calls }) {
-    let line = carried(statement);
-    for (const check of checks) if (check.value.startsWith('$_') && i >= check.from && i < check.to) line = line.replaceAll(check.value, '0');
+    let line = carried(settledChoice(statement));
+    for (const check of checks) if (/^\$_|\[/.test(check.value) && i >= check.from && i < check.to) line = line.replaceAll(check.value, '0');
     const origin = this._origin(line, i + 1, tainted);
     const reported = new Set();
     if (origin) {
@@ -290,6 +290,7 @@ function settledBy(term) {
     if (/^!(?!=)/.test(text)) { text = text.slice(1).trim(); when = !when; continue; }
     const compared = /^([\s\S]*?\))\s*(===?|!==?)\s*(false|true|0|1)$/i.exec(text);
     if (compared) { text = compared[1]; if (/!/.test(compared[2]) !== /false|0/i.test(compared[3])) when = !when; continue; }
+    if (text.startsWith('(') && closing(text, 0) === text.length - 1) { text = text.slice(1, -1).trim(); continue; }
     break;
   }
   const exact = EXACT.exec(text);
@@ -321,11 +322,39 @@ function checksIn(lines) {
       if (!settled) continue;
       const { value, when } = settled;
       // False for every part of `A || B` once the block has left.
+      // `if (!preg_match(...)) { error } else { use it }`: settled in the else.
+      const other = !when && (either.length > 1 || both.length === 1) ? elseBlock(lines, check.to - 1) : null;
+      if (other) found.push({ value, from: other.from, to: other.to, ends: true });
       if (!when && (either.length > 1 || both.length === 1) && (check.exits || replaced(value))) found.push({ value, from: check.to - 1, to: end });
       else if (when && both.length) found.push({ value, from: i, to: check.to, ends: true });
     }
   });
   return found;
+}
+
+/** The lines of the `else { ... }` that starts where an if-block ends. */
+function elseBlock(lines, end) {
+  const at = /\}\s*else\s*\{/.test(lines[end] ?? '') ? end : /^\s*else\s*\{?\s*$/.test(lines[end + 1] ?? '') ? end + 1 : -1;
+  if (at === -1) return null;
+  let depth = 0;
+  for (let k = at; k < lines.length && k < at + 200; k++) {
+    let text = lines[k].replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+    if (k === at) text = text.slice(text.search(/\belse\b/));
+    for (const c of text) {
+      if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) return { from: at, to: k };
+    }
+  }
+  return null;
+}
+
+/** `in_array($page, $pages) ? $page : 'home'`: the first answer is one of the listed values. */
+function settledChoice(text) {
+  const re = /(!?\s*(?:in_array|array_key_exists|isset|preg_match|filter_var|is_numeric|is_int|ctype_\w+)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))\s*\?(?![?>:-])((?:\?\?|::|[^?:;])*):/g;
+  return text.replace(re, (all, condition, answer) => {
+    const settled = settledBy(condition.replace(/\s*\?\?\s*(?:'[^']*'|"[^"$]*"|null|0)/g, ''));
+    return settled?.when ? all.replace(answer, answer.replaceAll(settled.value, '0')) : all;
+  });
 }
 
 /** Split a line at `;`, `{` and `}` outside quoted text. */

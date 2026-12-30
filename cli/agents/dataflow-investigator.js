@@ -1114,7 +1114,7 @@ function withoutFolders(text) {
 
 /** `files.get(path)` answers with what is in `files`, whatever `path` says. */
 function withoutLookups(text) {
-  const re = /(?<![\w$.])(?!(?:req|request|event|ctx|c|params|query|body|form|args|headers|cookies|data|payload|json|requests|httpx|axios|got|https?|needle|superagent|session|client|undici)\.)([A-Za-z_$][\w$]*)\.get\(/g;
+  const re = /(?<![\w$.])(?!(?:req|request|event|ctx|c|params|query|body|form|args|headers|cookies|data|payload|json|requests|httpx|axios|got|https?|needle|superagent|session|client|undici)\.)([A-Za-z_$][\w$]*)(?:(?:\.\w+){0,4}\[\s*(?:'[^']*'|"[^"]*")\s*\])?\.get\(/g;
   for (let hit = re.exec(text); hit; hit = re.exec(text)) {
     const end = matchingParen(text, hit.index + hit[0].length - 1);
     if (end === -1) break;

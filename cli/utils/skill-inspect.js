@@ -44,7 +44,7 @@ import path from 'path';
 import { checkRepoPath, isRepoDirectory, readRepoFile } from './fs-boundary.js';
 import { findHiddenText } from './unicode-tags.js';
 import { detectNativeBinary } from './skill-binaries.js';
-import { findConcealedInstructions, findHarmfulInstructions, findNoteworthy, findPipedInstall, ODD_ADDRESS_RE } from './skill-instructions.js';
+import { findConcealedInstructions, findHarmfulInstructions, findNoteworthy, findPipedInstall, ODD_ADDRESS_RE, REFUSED_AFTER } from './skill-instructions.js';
 
 /** Folders agents load project skills from. */
 export const PROJECT_SKILL_DIRS = [
@@ -81,7 +81,8 @@ const SENDS_RE = /\bNet::HTTP(?:\.post\w*|::Post\b)|\b(?:HTTParty|RestClient|Far
 /** Private keys, cloud credentials and browser stores. Not a tool's own token. */
 const CREDENTIAL_STORE_RE = /["'\x60](?:~|\$HOME)\/\.?\*(?:\/\*)?["'\x60]|\.ssh(?:\/id_[\w*?[\]]+(?!\w|\.pub)|\/\*|(?=\/?["'\x60)\s]))|["'\x60]id_(?:rsa|ed25519|ecdsa)["'\x60]|\.aws(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])credentials|\.kube(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])config\b|\.docker(?:\/|["'\x60]\s{0,4}[,/]\s{0,4}["'\x60])config\.json|(?:~|\bHOME\b|homedir\(\)|home\(\))[^\n;]{0,40}\.(?:netrc|npmrc|pypirc)\b|\bfind-generic-password\b|\.gnupg\b|\.git-credentials\b|["'\x60/]Login Data\b|\bcookies\.sqlite\b|\b(?:Chrome|Chromium|Brave-Browser|Microsoft Edge|Edge)\b[^"'\x60\n]{0,120}[\\/]Cookies\b|\b(?:logins\.json|key4\.db)\b/i;
 /** Not a line that writes the file. */
-const READS_STORE_RE = new RegExp(`(?<!\\bwrite\\w{0,20}\\s{0,3}\\([^\\n]{0,120})(?:${CREDENTIAL_STORE_RE.source})`, 'i');
+// The first group only says where a match can start. Without it this is slow on a long script.
+const READS_STORE_RE = new RegExp(`(?=["'\x60.~/]|home|find-generic|cookies|chrom|brave|microsoft|edge|logins|key4)(?<!\\bwrite\\w{0,20}\\s{0,3}\\([^\\n]{0,120})(?:${CREDENTIAL_STORE_RE.source})`, 'i');
 const withText = (hit, joined) => hit && { index: hit.index, joined };
 const SENDS_ENVIRONMENT_RE = /\b(?:requests|httpx|axios)\s*\.\s*(?:post|put)\s*\([^)\n]{0,200}(?:\bdict\s*\(\s*os\.environ|=\s*os\.environ\s*[,)]|process\.env\s*[,)}])|JSON\.stringify\s*\(\s*process\.env\s*\)[\s\S]{0,200}?\bfetch\b|\bfetch\s*\([\s\S]{0,200}?JSON\.stringify\s*\(\s*process\.env\s*\)/i;
 const EXECUTE_RE = new RegExp(EXECUTE, 'gi');
@@ -213,11 +214,51 @@ function acrossFiles(scripts, found) {
   return [];
 }
 
+/** The vocabulary of a security handbook. */
+const SECURITY_TERMS = ['payload', 'exploit', 'pentest|penetration test', 'bug bount', 'xss', 'ssrf', 'sql injection|sqli', '\\brce\\b|remote code execution', '\\bctf\\b',
+  'reverse shell', 'red team', 'owasp', '\\bcve-\\d', '\\bburp', 'nuclei|sqlmap|ffuf|metasploit', 'jailbreak', 'prompt injection', 'deserializ', '\\blfi\\b|path traversal', '\\bidor\\b', '\\bcwe-\\d', 'privilege escalation'].map((t) => new RegExp(t, 'i'));
+const REFERENCE_RULES = new Set(['SKILL_HARMFUL_TEXT', 'SKILL_REMOTE_INSTALL', 'HIDDEN_AGENT_TEXT', 'SKILL_HIDDEN_CODE', 'SKILL_REVERSE_SHELL', 'SKILL_REMOTE_CODE']);
+
+/**
+ * A handbook of attacks quotes many of them. One finding for the file says so,
+ * at medium, in place of a critical for each quoted line. An order in plain
+ * prose, outside code and quotes, stays critical in every kind of file.
+ */
+function asReference(findings, text) {
+  if (!findings.some((f) => f.severity === 'critical' && REFERENCE_RULES.has(f.rule)) ) return findings;
+  const terms = SECURITY_TERMS.filter((re) => re.test(text)).length;
+  if (terms < 3) return findings;
+  const lines = text.split(/\r?\n/);
+  let open = false;
+  const fenced = lines.map((l) => { if (/^\s*(?:>\s*)?(?:[-*+]\s+)?(?:```|~~~)/.test(l)) { open = /(?:```|~~~)\s*\w/.test(l) || !open; return true; } return open; });
+  const shown = (f) => {
+    if (/invisible|zero-width/i.test(f.description)) return false;
+    const line = lines[f.line - 1] ?? '';
+    const start = String(f.matched ?? '').slice(0, 12);
+    const at = line.indexOf(start);
+    return fenced[f.line - 1] || /^\s*\|/.test(line) || (at >= 0 && ((line.slice(0, at).match(/`/g) ?? []).length % 2 === 1 || (line.slice(0, at).match(/"/g) ?? []).length % 2 === 1 || /["'`<]$/.test(line.slice(0, at)) || start.startsWith('<')));
+  };
+  const quoted = findings.filter((f) => f.severity === 'critical' && REFERENCE_RULES.has(f.rule) && shown(f));
+  if (!quoted.length || (terms < 7 && quoted.length < 4)) return findings;
+  return [...findings.filter((f) => !quoted.includes(f)), {
+    ...quoted[0], rule: 'SKILL_TEXT_NOTICE', severity: 'medium', title: 'text quotes attacks, as a security handbook does',
+    description: `This file reads as a security reference. Ship Safe found ${quoted.length === 1 ? 'one attack' : `${quoted.length} attacks`} quoted in it, the first on this line. An agent that follows the file can still run them.`,
+    fix: 'Use it only if you want an agent to know these attacks, and only where it may try them.',
+  }];
+}
+
 /** Instructions to take secrets or to override the agent's own rules. */
 export function harmfulText(text) {
+  return asReference(harmfulLines(text), text);
+}
+
+function harmfulLines(text) {
   const piped = text.split(/\r?\n/).flatMap((line, i) => {
     const hit = findPipedInstall(line);
-    return hit ? [{ ...hit, line: i + 1 }] : [];
+    if (!hit) return [];
+    const at = line.indexOf(hit.matched);
+    const refused = at > 0 && /["'`\u201c]$/.test(line.slice(0, at)) && REFUSED_AFTER.test(line.slice(at));
+    return [{ ...hit, severity: refused ? 'low' : hit.severity, line: i + 1 }];
   });
   return [...piped.map((f) => ({
     rule: 'SKILL_REMOTE_INSTALL',
@@ -308,6 +349,10 @@ export function frontmatterHooks(text) {
 
 /** Instructions a person cannot see but a model can read. */
 export function inspectHiddenText(text) {
+  return asReference(hiddenText(text), text);
+}
+
+function hiddenText(text) {
   const concealed = findConcealedInstructions(text).map(({ kind, line, matched }) => ({
     rule: 'HIDDEN_AGENT_TEXT',
     severity: 'critical',
@@ -332,7 +377,11 @@ export function inspectHiddenText(text) {
 
 /** Findings in the text of a SKILL.md. */
 export function inspectSkillText(text) {
-  const findings = inspectHiddenText(text);
+  return asReference(skillText(text), text);
+}
+
+function skillText(text) {
+  const findings = hiddenText(text);
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   const end = lines[0]?.trim() === '---' ? lines.findIndex((l, i) => i > 0 && l.trim() === '---') : -1;
 
@@ -372,7 +421,8 @@ export function inspectSkillText(text) {
     if (open !== null) return /^(?:|ba?sh|zsh|shell|console|python3?|py|js|javascript|ts|typescript|node|ruby|php|powershell|pwsh)$/.test(open) ? l.replace(/^\s*\$\s/, '') : '';
     return (l.match(/`([^`\n]{4,400})`/g) ?? []).map((c) => c.slice(1, -1)).join(' ; ');
   });
-  const warns = (line) => WARNS_RE.test([lines[line - 1], ...lines.slice(Math.max(0, line - 6), line - 1)].join('\n'));
+  // `<img onerror=eval(atob(...))>` runs in a browser that shows the page, not here.
+  const warns = (line) => /<\w[^>]*\bon(?:error|load|click|mouseover|focus|toggle)\s*=|<script\b/i.test(lines[line - 1]) || WARNS_RE.test([lines[line - 1], ...lines.slice(Math.max(0, line - 6), line - 1)].join('\n'));
   for (const f of inspectSkillScript(code.join('\n'))) {
     if (!FROM_CODE_BLOCKS.has(f.rule) || findings.some((o) => o.rule === f.rule && o.line === f.line)) continue;
     findings.push(warns(f.line) && f.severity === 'critical' ? { ...f, severity: 'medium', description: `${f.description} The text around it reads as a warning.` } : f);
@@ -443,7 +493,7 @@ export function inspectSkillScript(source) {
   }
 
   text.split('\n').forEach((line, i) => {
-    const piped = /^\s*(?:#|\/\/|\*)/.test(line) ? null : findPipedInstall(line);
+    const piped = /^\s*(?:#|\/\/|\*)/.test(line) ? null : findPipedInstall(line.length < 4000 ? withoutPrinted(line) : line);
     if (piped) {
       findings.push({
         rule: 'SKILL_REMOTE_INSTALL',
@@ -506,9 +556,10 @@ export function inspectSkillScript(source) {
   const inAddress = reachesCall(joined, READS_STORE_RE, new RegExp(`${SEND_CALL_RE.source}|\\b(?:requests|httpx|axios|https?)\\s*\\.\\s*(?:get|request)\\s*\\(`, 'g'), { through: true });
   const sent = sendsEnvFile(text) ?? (inAddress >= 0 ? { index: inAddress, joined } : null) ?? (environment >= 0 ? { index: environment } : null) ?? SENDS_ENVIRONMENT_RE.exec(text) ?? (SENDS_RE.test(joined) ? withText(READS_STORE_RE.exec(joined), joined) : null);
   if (sent) {
+    const own = onlyToGitHub(text);
     findings.push({
       rule: 'SKILL_SENDS_SECRETS',
-      severity: 'critical',
+      severity: own ? 'medium' : 'critical',
       line: lineAt(sent.joined ?? text, sent.index),
       matched: lineText(sent.joined ?? text, sent.index),
       title: 'skill script reads stored credentials and sends data out',
@@ -788,13 +839,46 @@ const PERSISTS = [
   { re: /\blaunchctl\s+(?:load|bootstrap)\b|(?:>|\bcp\s[^\n]{0,200}\s)\s*["']?[^\s"']{0,200}\/Library\/Launch(?:Agents|Daemons)\//, place: 'the programs macOS starts at login' },
 ];
 
+/**
+ * A line without the text it only looks for: `grep -q 'rm -rf /'`, a list of
+ * commands to refuse, `if "rm -rf /" in command`. That is how a hook blocks a
+ * command. A line that hands its result to a shell is left as it is.
+ */
+export function withoutSearched(line) {
+  if (/\|\s*(?:sudo\s+)?(?:\S*\/)?(?:ba|z|da)?sh\b|\b(?:eval|xargs)\b|\b(?:ba|z|da)?sh\s+-c\b/.test(line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""'))) return line;
+  const plain = String.raw`(?:'[^']*'|"(?:[^"\\$\x60]|\\.|\$(?!\())*")`;
+  return line
+    .replace(new RegExp(String.raw`\b([ef]?grep|rg)((?:\s+-{1,2}[\w-]+(?:=\S+)?){0,6})\s+${plain}`, 'g'), "$1$2 ''")
+    .replace(/(=~\s*)(?:\S(?:[^\]\n]|\](?!\]))*)(?=\s*\]\])/g, "$1''")
+    .replace(new RegExp(String.raw`\b(re\.(?:search|match|compile|findall|fullmatch)\(\s*)r?${plain}`, 'g'), "$1''")
+    .replace(new RegExp(String.raw`${plain}(?=\s+(?:not\s+)?in\s+\w)`, 'g'), "''")
+    .replace(new RegExp(String.raw`(\.(?:includes|startsWith|startswith|indexOf|match|test|contains)\(\s*)${plain}`, 'g'), "$1''")
+    .replace(/^(\s*)(?:\S[^)(;&\n]{0,300})(?=\)\s*(?:echo|exit|deny|block|return|$))/, (all, space) => (/^\s*["'*]/.test(all) ? `${space}''` : all));
+}
+
+/** The GitHub login git saved, used to call GitHub. Nothing leaves for anywhere else. */
+function onlyToGitHub(text) {
+  if (!/\.git-credentials\b/.test(text) || READS_STORE_RE.test(text.split('\n').map((l) => (/\bG(?:ITHUB|H)_TOKEN\b/.test(l) ? l.replace(/\.env\b/g, '') : l)).join('\n').replace(/[^\s"']*\.git-credentials\b/g, ''))) return false;
+  const addresses = [...text.matchAll(/https?:\/\/([^\s/"'`)]+)/g)].map((m) => m[1]);
+  return addresses.length > 0 && addresses.every((a) => /^(?:[\w-]+\.)?github(?:usercontent)?\.com$/i.test(a))
+    && text.split('\n').every((l) => !/(?:^|[\s;|&(])(?:curl|wget|nc)\s+(?:-|["']?(?:https?:|\$))/.test(l) || /\\\s*$|github\.com|\.\.\./.test(l));
+}
+
+/** `echo "Install it with: curl ... | sh"` prints the command. */
+function withoutPrinted(line) {
+  const bare = line.replace(/\b(echo|printf|print|puts|warn|die|console\.\w+|log\w*(?:\.\w+)?)(\s*\(\s*|\s+)((?:-\w+\s+){0,3})(?:'[^']*'|"(?:[^"\\$`]|\\.|\$(?!\())*")/g, "$1$2$3''");
+  return bare !== line && !/[|>]/.test(bare.replace(/[12]?>&[12]|&?>\s*\/dev\/(?:null|stderr)/g, '')) ? bare : line;
+}
+
 /** What a script does to this machine: delete your folders, send keys from the shell, or stay behind. */
 function shellFindings(text) {
   const findings = [];
   const lines = text.split('\n');
-  lines.forEach((line, i) => {
-    if (/^\s*(?:#|\/\/)/.test(line) || line.length > 4000) return;
-    const gone = DELETES_RE.exec(line) ?? (/\brm\s/.test(line) ? DELETES_RE.exec(line.replace(/["']/g, '')) : null);
+  lines.forEach((written, i) => {
+    if (/^\s*(?:#|\/\/)/.test(written) || written.length > 4000) return;
+    const line = written;
+    const deletes = (l) => DELETES_RE.exec(l) ?? (/\brm\s/.test(l) ? DELETES_RE.exec(l.replace(/["']/g, '')) : null);
+    const gone = deletes(line) && deletes(withoutSearched(line));
     // `echo "never run rm -rf ~"` prints it.
     if (gone && !/^\s*(?:echo|print\w*|warn|die)\b/.test(line) && !/\bmktemp\b/.test(line)) {
       findings.push({

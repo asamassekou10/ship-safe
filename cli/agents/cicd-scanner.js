@@ -32,6 +32,9 @@ const BASE_URL_VARS = [
   'DEEPSEEK_BASE_URL',
 ];
 
+/** A value made for a test run says so in its own words. */
+const SAYS_IT_IS_FAKE = /not[-_]?(?:for[-_]?prod|(?:a[-_]?)?real|secret)|dummy|placeholder|change[-_]?me|(?:^|["'_-])(?:test|ci|fake|example)[-_][\w-]*(?:secret|key|token|password)|(?:secret|key|token|password)[-_](?:for[-_])?(?:test(?:s|ing)?|ci|example)(?:["'_-]|$)/i;
+
 const PATTERNS = [
   // ── CICD-SEC-4: Poisoned Pipeline Execution ────────────────────────────────
   {
@@ -99,6 +102,8 @@ const PATTERNS = [
     rule: 'CICD_HARDCODED_SECRET',
     title: 'CI/CD: Hardcoded Secret in Workflow',
     regex: /(?:api[_-]?key|token|password|secret)\s*[:=]\s*["'][a-zA-Z0-9_-]{20,}["']/gi,
+    // `APP_SECRET: "test-app-secret-not-for-production"` says what it is.
+    isCodeMatch: ({ match }) => !SAYS_IT_IS_FAKE.test(match[0].replace(/^[^:=]*[:=]/, '')),
     severity: 'critical',
     cwe: 'CWE-798',
     owasp: 'CICD-SEC-6',

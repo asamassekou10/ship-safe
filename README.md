@@ -138,7 +138,7 @@ npx ship-safe ci . --fail-on none --no-deps --write-baseline-report /tmp/base.js
 npx ship-safe ci . --base-report /tmp/base.json --fail-on high
 ```
 
-The base report holds hashes, relative paths and rule names, and no secrets. There is a [GitLab version](docs/examples/gitlab-security-workflow.yml), and a GitHub Action that comments on the changed lines:
+The base report holds hashes, relative paths, rule names and your ignore rules, and no secrets. In a pull request only ignore rules that are already on the base branch count, so a change cannot hide its own code. `ci` also says which code files it did not check or count. There is a [GitLab version](docs/examples/gitlab-security-workflow.yml), and a GitHub Action that comments on the changed lines:
 
 ```yaml
 on: pull_request

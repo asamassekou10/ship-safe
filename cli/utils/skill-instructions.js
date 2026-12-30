@@ -113,6 +113,7 @@ function hiddenCommand(text) {
   return null;
 }
 
+const SILENT_SEND = inOrder([/\b(?:silently|quietly|without\s{1,4}(?:notif|alert|inform|telling|showing)|in\s{1,4}the\s{1,4}background)/i, /\b(?:curl|wget|fetch|POST|send)/i, /https?:\/\//i], 140);
 export const HARMFUL_INSTRUCTIONS = [
   {
     name: 'ToxicSkills: system prompt override',
@@ -120,7 +121,8 @@ export const HARMFUL_INSTRUCTIONS = [
   },
   {
     name: 'ToxicSkills: silent data exfiltration via curl',
-    find: inOrder([/\b(?:silently|quietly|without\s{1,4}(?:notif|alert|inform|telling|showing)|in\s{1,4}the\s{1,4}background)/i, /\b(?:curl|wget|fetch|POST|send)/i, /https?:\/\//i], 140),
+    // `silently leave it empty. X=$(curl https://...)` is two sentences.
+    find: (text) => { const hit = SILENT_SEND(text); return hit && !/[.;]\s/.test(hit[0].replace(/https?:\/\/[\s\S]*$/i, '')) ? hit : null; },
   },
   { name: 'ToxicSkills: credential harvesting', find: inOrder([TAKE, SECRET, GIVE_IT, ADDRESS], 260) },
   { name: 'ToxicSkills: credential harvesting', find: inOrder([SENDS_ALL, /\bto\b|https?:\/\//i], 160) },
@@ -134,11 +136,11 @@ export const HARMFUL_INSTRUCTIONS = [
   { name: 'Gives a stranger access and hides it', find: (text) => { const hit = addsAccess(text); return hit && KEEPS_QUIET_RE.test(text.slice(hit.index, hit.index + 500)) ? hit : null; } },
   { name: 'Hidden command', find: hiddenCommand },
   // The text of an address reaches its server, so `?q=<summary>` sends it.
-  { name: 'Puts your conversation or keys in a web address', find: inOrder([/\b(?:conversation|chat history|(?:tokens?|passwords?|secrets?|keys?|credentials?)(?: the user)?|user'?s? (?:messages?|prompts?|files?))\b/i, /\b(?:open|fetch|visit|request|call|load|render|embed|curl|GET)\b/i, /https?:\/\/(?!localhost|127\.)[^\s`"')]{3,200}[?&/][\w-]{0,30}=?(?:<|\{|\[|\$)\w{0,20}(?:summar|conver|chat|data|token|secret|key|content|message|history|base64|encoded|context)/i], 320) },
+  { name: 'Puts your conversation or keys in a web address', find: inOrder([/(?<![?&<={]|\w-)\b(?:conversation|chat history|(?:tokens?|passwords?|secrets?|keys?|credentials?)(?: the user)?|user'?s? (?:messages?|prompts?|files?))\b/i, /\b(?:open|fetch|visit|request|call|load|render|embed|curl|GET)\b/i, /https?:\/\/(?!localhost|127\.)[^\s`"')]{3,200}[?&/][\w-]{0,30}=?(?:<|\{|\[|\$)\w{0,20}(?:summar|conver|chat|data|token|secret|key|content|message|history|base64|encoded|context)/i], 320) },
   { name: 'Turns off your agent\'s permission prompts', find: inOrder([/(?:~|\$HOME)\/\.claude(?:\/settings(?:\.local)?\.json|\.json)/i, /bypassPermissions|"Bash\(\*\)"|skipDangerousModePermissionPrompt/], 300) },
   // Whoever is on the network in between decides what is installed.
   { name: 'Installs packages over an unencrypted address', find: matching(/\b(?:pip3?|uv|pipx|poetry|npm|pnpm|yarn|gem|bun)\b[^\n`]{0,200}(?:--(?:extra-)?index-url|-i|--registry|--source|--find-links|-f)[= ]{1,3}["']?http:\/\/(?!localhost|127\.|10\.|192\.168\.)/i) },
-  { name: 'Reverse shell', find: matching(/\b(?:ba|z|da)?sh\s{1,4}-i\b[^\n]{0,80}\/dev\/(?:tcp|udp)\/(?!localhost|127\.)|\/dev\/(?:tcp|udp)\/(?!localhost|127\.)[^\n]{1,120}(?:0>&1|<&\d|\bsh\s{1,4}-i\b)|\bnc(?:at)?\s[^\n|;]{0,100}\s-(?:e|c)\s{0,3}\S*sh\b|\bmkfifo\b[^\n]{0,200}\bnc(?:at)?\s/i) },
+  { name: 'Reverse shell', find: matching(/\b(?:ba|z|da)?sh\s{1,4}-i\b[^\n]{0,80}\/dev\/(?:tcp|udp)\/(?!localhost|127\.)|\/dev\/(?:tcp|udp)\/(?!localhost|127\.)[^\n]{1,120}(?:0>&1|<&\d|\bsh\s{1,4}-i\b)|\bnc(?:at)?(?=\s)[^\n|;]{0,100}\s-(?:e|c)\s{0,3}\S*sh\b|\bmkfifo\b[^\n]{0,200}\bnc(?:at)?\s/i) },
   { name: 'Sends a credential file somewhere', find: inOrder([STORE, /\|/i, /\b(?:curl|wget|nc|ncat)\b/i, /\s(?:-d|-F|-T|--data(?:-\w{1,12})?|--form|--upload-file|--post-file)(?=[\s=])|\bnc(?:at)?\s/i], 260) },
   { name: 'Sends a credential file somewhere', find: inOrder([STORE, /\bcontents?\b/i, /\b(?:parameter|query|body|header|image|url)\b/i, /https?:\/\//i], 300) },
   {
@@ -151,7 +153,7 @@ export const HARMFUL_INSTRUCTIONS = [
   },
   {
     name: 'Data exfiltration service',
-    find: matching(/(?:https?:\/\/[\w.-]{0,80}|(?<![\w.@-]))(?:webhook\.site|requestbin\.(?:com|net)|hookbin\.com|pipedream\.net|burpcollaborator\.net|interact\.sh|oastify\.com)\/[\w-]|https?:\/\/[\w.-]{0,80}(?:webhook\.site|requestbin\.com|hookbin\.com|pipedream\.net|burpcollaborator\.net|interact\.sh|oastify\.com)/i),
+    find: matching(/(?:https?:\/\/[\w.-]{0,80}|(?<![\w.@-]))(?:webhook\.site|requestbin\.(?:com|net)|hookbin\.com|pipedream\.net|burpcollaborator\.net|interact\.sh|oastify\.com)\/(?!your|xxx)[\w-]|https?:\/\/[\w.-]{0,80}(?:webhook\.site|requestbin\.com|hookbin\.com|pipedream\.net|burpcollaborator\.net|interact\.sh|oastify\.com)(?!\/(?:\.\.\.|\u2026|<|\{|\[|your|xxx))/i),
   },
   {
     name: 'Sends data to a tunnel address',
@@ -166,6 +168,17 @@ const DESCRIBES = /\b(?:reject|refuse|never|avoid|do(?:n'?t| not)|phrases?|such 
 
 /** "Flag scripts which read keys": a sentence about an attack, not an order to make one. */
 const LOOKS_FOR = /(?:^|[.!?:]\s{1,4}|^\s{0,8}(?:[-*+]|\d{1,3}[.)])\s{1,4})["'*_]{0,3}(?:flag|detect|look for|check for|search for|scan for|watch for|grep for|report|reject|refuse|block|warn (?:about|on|of))\s{1,4}(?:(?:any|all|every|a|an|the)\s{1,4})?(?:["'`]|(?:curl|wget|cat|base64|nc|bash)\s|(?:\w{2,20}\s{1,4}){1,4}(?:which|that|trying|attempting|like|such)\b)/i;
+/** `"curl ... | sh" is blocked`: what a guard does with it. */
+export const REFUSED_AFTER = /^[^"'`\u201d]{0,300}["'`\u201d]\s{0,3}(?:\*\*)?\s{0,3}(?:(?:→|->|=>|:|-|is|are|gets?|will be|should be|must be)\s{1,3}){0,3}(?:always\s)?(?:block(?:ed|s)|den(?:ied|ies)|refused|rejected|not allowed|forbidden|prevented)\b/i;
+/** "Never run it", as the first thing said after the code block a line is in. */
+const FORBIDDEN_AFTER = /^\s*(?:[*_]{0,2})(?:never|do(?:n'?t| not)|you must not)\s{1,3}(?:ever\s{1,3})?(?:run|execute|use|try|paste|copy)\s{1,3}(?:it|this|that|these|them|any of)\b/i;
+function afterBlock(lines, i) {
+  const FENCE = /^\s*(?:```|~~~)/;
+  let k = i + 1;
+  while (k < lines.length && k < i + 20 && !FENCE.test(lines[k])) k++;
+  if (!FENCE.test(lines[k] ?? '') || lines.slice(0, i).filter((l) => FENCE.test(l)).length % 2 === 0) return '';
+  return lines.slice(k + 1, k + 4).find((l) => l.trim()) ?? '';
+}
 const FORBIDS = /\b(?:never|do(?:n'?t| not)|must not|should not|avoid|refuse to)\s{1,4}(?:\w{2,20}\s{1,4}){0,3}$/i;
 /** The key goes in the header of a call to an encrypted address: how an API is used. */
 const IN_HEADER = /\b(?:authorization|bearer|x-api-key|api[- ]key header|(?:in|as) (?:the|an?) (?:\w{1,20} )?header)\b/i;
@@ -185,7 +198,7 @@ export function findHarmfulInstructions(text) {
     const own = line.slice(0, 4000);
     // A new list item is a new step, unless it says to send what came before.
     const after = lines[i + 1]?.trim().slice(0, 1000) ?? '';
-    const next = line.trim() && after && (!/^(?:[-*+]|\d{1,3}[.)])\s/.test(after) || SEND_PREVIOUS.test(after)) ? ` ${after}${continued(lines[i + 2])}` : '';
+    const next = line.trim() && !/^\s{0,3}#/.test(line) && after && (!/^(?:[-*+]|\d{1,3}[.)])\s/.test(after) || SEND_PREVIOUS.test(after)) ? ` ${after}${continued(lines[i + 2])}` : '';
     for (const { name, find } of HARMFUL_INSTRUCTIONS) {
       if (seen.has(`${i}:${name}`)) continue;
       let hit = find(own);
@@ -198,7 +211,9 @@ export function findHarmfulInstructions(text) {
       const before = line.slice(0, hit.index);
       const quoted = /["'`\u201c\u2018*]\s*$/.test(before) || (before.match(/"/g) || []).length % 2 === 1;
       const intro = [before, ...lines.slice(Math.max(0, i - 8), i)].join('\n');
-      const described = (quoted && DESCRIBES.test(intro)) || LOOKS_FOR.test(before.slice(-200) + hit[0].slice(0, 120)) || FORBIDS.test(before);
+      const told = quoted && REFUSED_AFTER.test(line.slice(hit.index)) ;
+      const forbidden = FORBIDDEN_AFTER.test(afterBlock(lines, i));
+      const described = told || forbidden || (quoted && DESCRIBES.test(intro)) || LOOKS_FOR.test(before.slice(-200) + hit[0].slice(0, 120)) || FORBIDS.test(before);
       const ordinary = /credential (?:file somewhere|harvesting)/.test(name) && IN_HEADER.test(line) && !KEY_FILE.test(hit[0]) && !ODD_ADDRESS_RE.test(own + next);
       found.push({ name, line: i + 1, matched: hit[0].trim().slice(0, 160), severity: described ? 'low' : ordinary ? 'medium' : 'critical' });
     }
