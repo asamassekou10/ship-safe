@@ -1,0 +1,40 @@
+name: Hermes source check
+
+# Runs our Hermes checks on Hermes Agent itself, at a pinned commit, so a rule
+# cannot name a file or function that Hermes does not have.
+on:
+  pull_request:
+    paths:
+      - 'cli/agents/**'
+      - 'cli/utils/**'
+      - 'benchmarks/hermes-source/**'
+      - '.github/workflows/hermes-source.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      # Data only. Nothing from this checkout is run.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: NousResearch/hermes-agent
+          ref: d8778557d325ba4ad5c7da02ec9717c7e7b72e66 # v1.1.2
+          path: hermes-source
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24.x
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+
+      - run: npm run benchmark:hermes-source -- --source hermes-source

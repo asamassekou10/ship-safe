@@ -1,6 +1,6 @@
 {
   "name": "ship-safe",
-  "version": "11.4.0",
+  "version": "12.0.0",
   "description": "The independent security agent for AI-written software. A deterministic engine finds issues across application code, AI agents, A2A agent cards, MCP servers, skills, dependencies, CI/CD, and secrets. An investigation layer traces whether each one is real and reports the evidence as JSON and SARIF.",
   "main": "cli/index.js",
   "bin": {
@@ -75,9 +75,7 @@
     "!cli/.ship-safe/",
     "!cli/__tests__/",
     "checklists/",
-    "configs/",
-    "snippets/",
-    "ai-defense/"
+    "configs/"
   ],
   "dependencies": {
     "chalk": "^5.3.0",

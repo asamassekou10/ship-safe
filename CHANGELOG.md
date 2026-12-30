@@ -6,6 +6,61 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [12.0.0] - 2026-12-30
+
+A release about being right. A critical finding now needs evidence, several ways
+to hide from the scanner are closed, and checks for a Hermes API that never
+existed are gone.
+
+### Changed: this can change your CI result
+- **A critical finding needs something behind it:** outside input that reaches a
+  dangerous call, a secret in a known provider's format, something that runs or
+  hides text when an agent opens a folder, or a setting that is the exposure
+  itself. Without that, a finding is high at most and says why. `ci` fails on
+  critical by default, so some builds that failed will pass. Use
+  `--fail-on high` to keep the stricter gate.
+- **Some findings go up.** `eval`, `shell=True`, joined SQL, `$where` and
+  `new Function` become critical when a request value is followed to them.
+- **`scan-skill` exits 1 on a critical finding.** It always exited 0 before. It no
+  longer asks for `permissions`, `tools` or `version` fields that skills do not
+  have.
+- An agent hook in `audit` and `ci` is rated by what it does, as in `trust`. One
+  that runs as the session starts is still critical.
+- Secrets in tests are medium at most, and in documentation high at most.
+
+### Added
+- **[Real-app benchmark](benchmarks/real-apps/):** 22 pinned apps with a label and
+  a reason for every critical, and the results on apps the rules had not met.
+- **PHP:** request values are followed inside a file to SQL, shell commands,
+  includes, `eval` and the page.
+- Values are followed when they are trimmed or decoded on the way, and through
+  SQL strings with quotes inside.
+- `npm run benchmark:hermes-source` runs the Hermes checks on Hermes Agent v1.1.2
+  itself, in CI.
+
+### Fixed
+- **`// ship-safe-ignore` could hide a critical secret from `ci`, `score`,
+  `baseline` and `vibe-check`.** The README said it could not. Now it cannot.
+- **Hidden Unicode text in a skill was dropped by `audit` and `ci`,** because the
+  file was treated as documentation. `trust` now checks for it too, in skills and
+  in files such as `AGENTS.md`.
+- The Hermes checks read every `SKILL.md`, plugin manifest and platform adapter in
+  the Hermes repository. Before, they read none of the skills.
+- CVE-2026-71963 is listed as fixed in Hermes 0.21.1.
+- `pull_request_target` is reported only when the workflow checks out the pull
+  request. An ID or a coordinate is not a card number. `|| node` is not a pipe.
+- One weakness on one line is reported once.
+
+### Removed
+- **Hermes rules for JavaScript functions Hermes never had,** the
+  exports built on them (`HERMES_TOOLS`, `registerWithHermes` and
+  `verifyIntegrity`), and the rule about pinning an npm package that does not
+  exist.
+- Threat intelligence entries we could not trace to a source: example file hashes,
+  server names that were never published, and a CVE without a number.
+- `snippets/` and `ai-defense/` are no longer in the npm package. They are still
+  in the repository.
+
 ## [11.4.0] - 2026-12-30
 
 ### Added

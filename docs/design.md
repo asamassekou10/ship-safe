@@ -209,6 +209,6 @@ that does not exist.
 - The score still saturates on large repositories even with the curve, which is
   why it no longer gates. Treat it as a signal for small, already-clean
   projects.
-- `hermes-agent` reports 662 findings in the current pinned snapshot, and that
+- `hermes-agent` reports 636 findings, 1 critical, in the current pinned snapshot, and that
   tail is not fully triaged. The benchmark README reports the investigator
   labels and explicitly treats them as automated conclusions, not human review.

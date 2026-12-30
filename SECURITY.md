@@ -8,10 +8,10 @@ If you discover a security vulnerability in ship-safe, please report it responsi
 
 **Do NOT open a public issue.** Instead:
 
-1. Email the maintainers directly (check the npm package for contact info)
-2. Or use GitHub's private security advisory feature:
-   - Go to the repository's Security tab
-   - Click "Report a vulnerability"
+1. Go to the [Security tab](https://github.com/asamassekou10/ship-safe/security)
+2. Click "Report a vulnerability"
+
+Only the maintainers can read it there.
 
 Include:
 - Description of the vulnerability

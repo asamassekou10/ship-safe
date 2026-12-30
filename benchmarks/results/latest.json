@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "corpusVersion": "1.0.0",
-  "shipSafeVersion": "11.0.0",
+  "shipSafeVersion": "12.0.0",
   "methodology": "First-party paired synthetic scenarios; one vulnerable and one safe control per target rule.",
   "limitations": [
     "This corpus measures deterministic scenario detection, not prevalence or performance on arbitrary production repositories.",
@@ -127,14 +127,14 @@
       ]
     },
     {
-      "id": "hermes-tool-dispatch",
+      "id": "hermes-xurl-command",
       "category": "Hermes",
       "agent": "HermesSecurityAgent",
-      "expectedRule": "HERMES_FUNCTION_CALL_NO_ALLOWLIST",
+      "expectedRule": "HERMES_XURL_SUBPROCESS_INJECTION",
       "detected": true,
       "cleanControlPassed": true,
       "vulnerableFindingRules": [
-        "HERMES_FUNCTION_CALL_NO_ALLOWLIST"
+        "HERMES_XURL_SUBPROCESS_INJECTION"
       ],
       "safeFindingRules": []
     },

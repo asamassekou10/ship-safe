@@ -10,7 +10,21 @@ rule still needs a false-positive story before it is considered finished.
 
 ---
 
-## Just shipped — 11.4.0, `trust` reads Hermes Agent files
+## Just shipped — 12.0.0, critical means something
+
+A critical finding needs evidence. We ran Ship Safe on 22 real apps, read every
+critical, and [published the result](benchmarks/real-apps/), including the first
+runs that went badly. Two ways to hide from the scanner are closed, and rules for
+a Hermes API that never existed are gone.
+
+Next to it on the list: findings below critical are still many, and nobody
+outside the project has checked our labels yet.
+
+Full detail in the [changelog](CHANGELOG.md).
+
+---
+
+## Before that — 11.4.0, `trust` reads Hermes Agent files
 
 `ship-safe trust` now reads what a repository can hand to Hermes Agent: project
 skills and plugins, the commands `hermes verify` runs, and the files behind

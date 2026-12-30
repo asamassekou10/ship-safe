@@ -12,7 +12,7 @@ See the [official Claude Code MCP documentation](https://code.claude.com/docs/en
 | Surface | Status | Notes |
 | --- | --- | --- |
 | Claude Code CLI / IDE (project `.mcp.json`, local `stdio`) | Documented below | Runs `ship-safe` locally inside the repository working directory. |
-| Claude Code lifecycle hooks (`PreToolUse` / `PostToolUse`) | Documented below | Configured via `npx ship-safe@11.4.0 hooks install`. |
+| Claude Code lifecycle hooks (`PreToolUse` / `PostToolUse`) | Documented below | Configured via `npx ship-safe@12.0.0 hooks install`. |
 | Claude Desktop (`claude_desktop_config.json`) | Separate client | Launches without a project working directory; not covered by project `.mcp.json`. |
 | Claude on the web (`claude.ai`) | Not supported | Browser sessions cannot launch a local `stdio` MCP server on your machine. |
 
@@ -30,7 +30,7 @@ Create `.mcp.json` in your repository root with a pinned Ship Safe version so th
     "ship-safe": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "ship-safe@11.4.0", "mcp"]
+      "args": ["-y", "ship-safe@12.0.0", "mcp"]
     }
   }
 }
@@ -39,7 +39,7 @@ Create `.mcp.json` in your repository root with a pinned Ship Safe version so th
 Or register the same pinned server with the Claude Code CLI:
 
 ```bash
-claude mcp add --transport stdio --scope project ship-safe -- npx -y ship-safe@11.4.0 mcp
+claude mcp add --transport stdio --scope project ship-safe -- npx -y ship-safe@12.0.0 mcp
 ```
 
 - **Workspace scope:** From Ship Safe `11.2.0` onward, MCP tools default to **read-only** access confined to the server's working directory (the project root).
@@ -92,7 +92,7 @@ Example redacted output for a clean fixture:
 ## MCP availability vs. Claude Code hooks
 
 - **MCP tools (`protected: false`):** Ship Safe only runs when Claude chooses to call an MCP tool. It does **not** intercept Claude's built-in file edits, bash commands, or other tool calls, and does not claim continuous protection.
-- **Claude Code hooks (`PreToolUse` / `PostToolUse`):** Hooks run on Claude Code's tool lifecycle (`ship-safe hooks install`), blocking critical secrets and dangerous commands before execution and scanning completed writes. Even with hooks installed, hooks do not intercept actions outside Claude Code's hook lifecycle or replace a full repository scan (`npx ship-safe@11.4.0 .`).
+- **Claude Code hooks (`PreToolUse` / `PostToolUse`):** Hooks run on Claude Code's tool lifecycle (`ship-safe hooks install`), blocking critical secrets and dangerous commands before execution and scanning completed writes. Even with hooks installed, hooks do not intercept actions outside Claude Code's hook lifecycle or replace a full repository scan (`npx ship-safe@12.0.0 .`).
 
 ## Troubleshooting
 
@@ -118,7 +118,7 @@ Ship Safe can protect Claude Code sessions with local `PreToolUse` and `PostTool
 ### Install
 
 ```bash
-npx ship-safe@11.4.0 hooks install
+npx ship-safe@12.0.0 hooks install
 ```
 
 The installer copies stable hook scripts to `~/.ship-safe/hooks/` and registers them in `~/.claude/settings.json`:
@@ -130,8 +130,8 @@ The installer copies stable hook scripts to `~/.ship-safe/hooks/` and registers 
 Check the installation with:
 
 ```bash
-npx ship-safe@11.4.0 hooks status
-npx ship-safe@11.4.0 hooks status --json
+npx ship-safe@12.0.0 hooks status
+npx ship-safe@12.0.0 hooks status --json
 ```
 
 The machine-readable schema, state definitions, exit codes, privacy boundary,
@@ -147,7 +147,7 @@ Claude Code supports one status-line command. If another integration already own
 ### Remove hooks
 
 ```bash
-npx ship-safe@11.4.0 hooks remove
+npx ship-safe@12.0.0 hooks remove
 ```
 
 Removal only removes Ship Safe's registered hooks and status line. Other Claude Code settings are preserved.

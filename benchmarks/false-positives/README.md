@@ -52,6 +52,10 @@ contributor credit map, and two rules whose absence-assertions could not fail on
 input like theirs. The preceding snapshot was **662** findings; the 11.0.0
 candidate now reports **654**, about a 90% reduction from that initial scan.
 
+**In 12.0 it reports 636 findings, 1 of them critical.** Most of that drop is one
+change: a critical finding now needs evidence, and without it a finding is high
+at most. The paragraphs below describe the runs before it.
+
 The October 7, 2026 run reports **654 findings** (63 critical) for Hermes at the
 same pinned commit, with 96 likely, 344 unknown, and 192 refuted investigator
 labels, no confirmed locations, and 22 findings without a label. That is eight
@@ -133,7 +137,7 @@ in the current snapshot.
 Category deductions are capped at the category's weight, and the eight weights
 sum to 100. Each category therefore saturates after **3 to 5 medium-severity
 findings**. Past that point the score stops responding. Hermes Agent still
-grades F at 662 findings, so the score does not summarize the evidence or its
+grades F at 636 findings, so the score does not summarize the evidence or its
 accuracy.
 
 This is why the table leads with finding counts. Treat the score as a signal
@@ -164,7 +168,7 @@ reported in the table; they have not all been adjudicated by a human.
 
 ### Earlier Hermes Agent triage snapshot (799 findings)
 
-This table is historical and is not the current 662-finding snapshot. It is
+This table is historical and is not the current snapshot. It is
 retained as context for changes made after that run.
 
 | rule | count | first read |
