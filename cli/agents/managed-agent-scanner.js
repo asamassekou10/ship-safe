@@ -117,7 +117,7 @@ const PATTERNS = [
   {
     rule: 'MANAGED_AGENT_HARDCODED_TOKEN',
     title: 'Managed Agent: Hardcoded Credential in Config',
-    regex: /(?:access_token|refresh_token|client_secret)\s*[:=]\s*['"][a-zA-Z0-9_\-/.]{20,}['"]/g,
+    regex: /(?:access_token|refresh_token|client_secret)\s*[:=]\s*['"](?!(?:fixture|test|fake|dummy|example|mock|your)[-_])[a-zA-Z0-9_\-/.]{20,}['"]/g,
     severity: 'critical',
     cwe: 'CWE-798',
     owasp: 'ASI04',

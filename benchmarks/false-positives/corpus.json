@@ -52,7 +52,9 @@
       "language": "php",
       "mustDetect": [
         "XSS_DOCUMENT_WRITE",
-        "XSS_INNERHTML"
+        "XSS_INNERHTML",
+        "PHP_SQL_INJECTION",
+        "PHP_COMMAND_INJECTION"
       ]
     }
   ]

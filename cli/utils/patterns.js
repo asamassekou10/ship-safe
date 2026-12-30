@@ -736,7 +736,7 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Password Assignment',
-    pattern: /["']?password["']?\s*[:=]\s*["']([^"']{8,})["']/gi,
+    pattern: /["']?password["']?\s*[:=]\s*["']([^"'\s]{8,})["']/gi,
     severity: 'medium',
     requiresEntropyCheck: true,
     description: 'Hardcoded passwords are a critical vulnerability.'

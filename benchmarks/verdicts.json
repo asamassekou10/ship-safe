@@ -53,7 +53,7 @@
         }
       ]
     },
-    "hermes-tool-dispatch": {
+    "hermes-xurl-command": {
       "targetIsTruePositive": true,
       "safeControlNoise": []
     },

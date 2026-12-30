@@ -244,9 +244,9 @@ export function printBanner(version) {
   console.log(chalk.cyan('╚══════╝╚═╝  ╚═╝╚═╝╚═╝         ╚══════╝╚═╝  ╚═╝╚═╝     ╚══════╝'));
   console.log();
   if (version) {
-    console.log(chalk.gray(`  v${version} · 31 agents · 80+ attack classes · shipsafe.sh`));
+    console.log(chalk.gray(`  v${version} · 32 agents · 80+ attack classes · shipsafe.sh`));
   } else {
-    console.log(chalk.gray('  31 agents · 80+ attack classes · shipsafe.sh'));
+    console.log(chalk.gray('  32 agents · 80+ attack classes · shipsafe.sh'));
   }
   console.log();
 }

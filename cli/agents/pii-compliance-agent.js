@@ -24,6 +24,9 @@ import { BaseAgent, createFinding } from './base-agent.js';
 // PII COMPLIANCE PATTERNS
 // =============================================================================
 
+/** Numbers payment providers publish for testing. They charge nobody. */
+const TEST_CARDS = new Set(['4111111111111111', '4242424242424242', '4000056655665556', '4000000000000002', '4012888888881881', '5555555555554444', '5105105105105100', '5200828282828210', '6011111111111117', '6011000990139424']);
+
 /** The checksum every card number carries. */
 function passesLuhn(value) {
   const digits = value.replace(/\D/g, '').split('').reverse().map(Number);
@@ -158,7 +161,7 @@ const PATTERNS = [
     regex: /(?<![\d.\w-])(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}(?![\d.\w-])/g,
     // Sixteen digits are often a coordinate or an id. A card number passes the
     // Luhn check, and one with a decimal point next to it is a number.
-    isCodeMatch: ({ match }) => passesLuhn(match[0]),
+    isCodeMatch: ({ match }) => passesLuhn(match[0]) && !TEST_CARDS.has(match[0].replace(/\D/g, '')),
     severity: 'critical',
     cwe: 'CWE-312',
     owasp: 'A02:2021',

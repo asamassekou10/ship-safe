@@ -160,6 +160,9 @@ export class InstallGuardAgent extends BaseAgent {
     for (const file of entrypoints) {
       const content = this.readFile(file);
       if (!content) continue;
+      // `scripts/setup.py` that never mentions a build tool is a setup command
+      // someone runs by hand. pip does not run it.
+      if (path.basename(path.dirname(file)) === 'scripts' && !/setuptools|distutils|\bsetup\s*\(/.test(content)) continue;
 
       const checks = [
         {

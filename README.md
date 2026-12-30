@@ -75,7 +75,7 @@ are no longer supported by the current development version.
 # Interactive REPL: scan, fix, and ask questions in one session
 npx ship-safe
 
-# Full audit: secrets + 31 agents + deps + remediation plan
+# Full audit: secrets + 32 agents + deps + remediation plan
 npx ship-safe audit .
 
 # Investigate: confirmed / likely / unresolved / refuted, with the evidence

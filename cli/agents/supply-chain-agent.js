@@ -129,7 +129,7 @@ export class SupplyChainAudit extends BaseAgent {
             findings.push(createFinding({
               file: pkgPath,
               line: 0,
-              severity: 'critical',
+              severity: 'high',
               category: 'supply-chain',
               rule: 'URL_DEPENDENCY',
               title: `URL Dependency: ${name}`,
