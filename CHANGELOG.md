@@ -178,6 +178,10 @@ existed are gone.
   itself, in CI.
 
 ### Fixed
+- **`agent` could mistake one line for another.** When a fix rewrote a dangerous line and the
+  new one was still dangerous, it said "unchanged". That is a regression now, and a
+  rewritten line that looks safe is "inconclusive". `--legacy --sandbox` stops with an
+  error, where it ignored the sandbox before. Thanks to @sergiobuilds (#269).
 - **A check called inside the dangerous line was not read:** `popen("host " + clean(x))`.
   Safe code was critical, and a pull request that took the check out of `clean` passed
   `ci --base-report`. The function is read now. If we cannot judge its check, the finding is
