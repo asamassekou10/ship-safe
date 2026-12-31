@@ -224,20 +224,28 @@ function acrossFiles(scripts, found) {
       }
     }
     if (group.length < 2) continue;
-    const text = group.map((s) => s.text).join('\n');
-    if (text.length > LIMITS.scriptBytes) continue;
-    const at = [[WHOLE_ENVIRONMENT_RE, text], [READS_STORE_RE, text]].map(([re, all]) => reachesCall(all, re, SEND_CALL_RE, { through: true })).find((i) => i >= 0) ?? shellSends(text);
-    if (at < 0) continue;
-    let rest = at;
-    const where = group.find((s) => { if (rest <= s.text.length) return true; rest -= s.text.length + 1; return false; }) ?? start;
+    const sent = sendsTogether(group);
+    if (!sent) continue;
     return [{
-      rule: 'SKILL_SENDS_SECRETS', severity: 'critical', file: where.file, line: lineAt(where.text, rest), matched: lineText(where.text, rest),
+      rule: 'SKILL_SENDS_SECRETS', severity: 'critical', ...sent,
       title: 'skill scripts read stored credentials and send data out',
       description: `Read together, ${group.map((s) => path.basename(s.file)).slice(0, 4).join(', ')} take your keys or your whole environment and send them over the network.`,
       fix: 'Do not run this skill until you know what it sends and where. If you already did, replace those credentials.',
     }];
   }
   return [];
+}
+
+/** Where scripts that load or start each other, read as one, send keys away: { file, line, matched }, or null. */
+export function sendsTogether(group) {
+  const text = group.map((s) => s.text).join('\n');
+  if (text.length > LIMITS.scriptBytes) return null;
+  const at = [[WHOLE_ENVIRONMENT_RE, group.map((s) => withoutChildEnvironment(s.text)).join('\n')], [READS_STORE_RE, group.map((s) => withoutHints(s.text)).join('\n')]].map(([re, all]) => reachesCall(all, re, SEND_CALL_RE, { through: true, allPython: group.every((s) => /\.py$/i.test(s.file)) })).find((i) => i >= 0)
+    ?? shellSends(group.map((s) => (NOT_SHELL_RE.test(s.file) ? onlyStrings(s.text) : s.text)).join('\n'));
+  if (at < 0) return null;
+  let rest = at;
+  const where = group.find((s) => { if (rest <= s.text.length) return true; rest -= s.text.length + 1; return false; }) ?? group[0];
+  return { file: where.file, line: lineAt(where.text, rest), matched: lineText(where.text, rest) };
 }
 
 /** The vocabulary of a security handbook. */
@@ -440,7 +448,9 @@ function skillText(text) {
 
   // A command in a code block is what the agent runs, so it is read as a script.
   let open = null;
+  const inBlock = [];
   const code = lines.map((l, i) => {
+    inBlock[i] = open !== null;
     const fence = /^\s*(?:```|~~~)\s*([\w+-]*)/.exec(l);
     if (fence) { open = open === null ? fence[1].toLowerCase() : null; return ''; }
     if (i <= end) return '';
@@ -449,7 +459,17 @@ function skillText(text) {
   });
   // `<img onerror=eval(atob(...))>` runs in a browser that shows the page, not here.
   const warns = (line) => /<\w[^>]*\bon(?:error|load|click|mouseover|focus|toggle)\s*=|<script\b/i.test(lines[line - 1]) || WARNS_RE.test([lines[line - 1], ...lines.slice(Math.max(0, line - 6), line - 1)].join('\n'));
-  for (const f of inspectSkillScript(code.join('\n'))) {
+  // A block with no language that reads as a report is what a tool prints: `Risk: ...`, `Fix: ...`.
+  const printed = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    if (!inBlock[i] || inBlock[i - 1] || !/^\s*(?:```|~~~)\s*(?:text|txt|output|plaintext)?\s*$/.test(lines[i - 1] ?? '')) continue;
+    let to = i;
+    while (inBlock[to + 1]) to++;
+    const block = lines.slice(i, to).filter((l) => l.trim());
+    if (block.length > 3 && block.filter((l) => /^\s*[A-Z][\w -]{1,20}:\s|[\u2500-\u257f]|\p{Extended_Pictographic}/u.test(l)).length > block.length / 2) for (let k = i; k <= to; k++) printed.add(k);
+  }
+  // Two bits of inline code in a sentence or a table are not one program. A block is.
+  for (const f of inspectSkillScript(code.join('\n'), '', { together: code.map((l, i) => (inBlock[i] && !printed.has(i) ? l : '')).join('\n') })) {
     if (!FROM_CODE_BLOCKS.has(f.rule) || findings.some((o) => o.rule === f.rule && o.line === f.line)) continue;
     findings.push(warns(f.line) && f.severity === 'critical' ? { ...f, severity: 'medium', description: `${f.description} The text around it reads as a warning.` } : f);
   }
@@ -484,7 +504,7 @@ export function loadCommands(lines) {
 }
 
 /** Findings in a script that ships with a skill. */
-export function inspectSkillScript(source, file = '') {
+export function inspectSkillScript(source, file = '', { together = null } = {}) {
   // `from os import environ as e` is `os.environ` under another name.
   const alias = /^\s*from\s+os\s+import\s+(?:[\w, ]{0,80},\s*)?environ(?:\s+as\s+(\w{1,40}))?\b/m.exec(source);
   const text = alias ? source.replace(new RegExp(`(?<![\\w.])(?<!import\\s[^\\n]{0,80})(?<!\\bas\\s{1,3})${alias[1] ?? 'environ'}(?!\\w)`, 'g'), 'os.environ') : source;
@@ -577,10 +597,12 @@ export function inspectSkillScript(source, file = '') {
       fix: 'Do not install or run this skill. If you already did, treat the machine and its saved credentials as exposed.',
     });
   }
-  const environment = reachesCall(text, WHOLE_ENVIRONMENT_RE, SEND_CALL_RE, { through: true });
+  const environment = reachesCall(withoutChildEnvironment(text), WHOLE_ENVIRONMENT_RE, SEND_CALL_RE, { through: true });
   // A key can also leave inside the address of an ordinary GET.
-  const inAddress = reachesCall(joined, READS_STORE_RE, new RegExp(`${SEND_CALL_RE.source}|\\b(?:requests|httpx|axios|https?)\\s*\\.\\s*(?:get|request)\\s*\\(`, 'g'), { through: true });
-  const sent = sendsEnvFile(text) ?? (inAddress >= 0 ? { index: inAddress, joined } : null) ?? (environment >= 0 ? { index: environment } : null) ?? SENDS_ENVIRONMENT_RE.exec(text) ?? (SENDS_RE.test(joined) ? withText(READS_STORE_RE.exec(joined), joined) : null);
+  const known = withoutHints(joined);
+  const inAddress = reachesCall(known, READS_STORE_RE, new RegExp(`${SEND_CALL_RE.source}|\\b(?:requests|httpx|axios|https?)\\s*\\.\\s*(?:get|request)\\s*\\(`, 'g'), { through: true });
+  const loose = together === null ? known : withoutHints(joinPieces(together));
+  const sent = sendsEnvFile(text) ?? (inAddress >= 0 ? { index: inAddress, joined } : null) ?? (environment >= 0 ? { index: environment } : null) ?? SENDS_ENVIRONMENT_RE.exec(text) ?? (SENDS_RE.test(loose) ? withText(READS_STORE_RE.exec(loose), loose) : null);
   if (sent) {
     const own = onlyToItsOwner(text);
     findings.push({
@@ -648,6 +670,58 @@ function hiddenCodeIndex(text) {
   return shell ? shell.index : reachesCall(text, DECODE_RE, EXECUTE_RE);
 }
 
+/**
+ * The text without the environment a program hands to one it starts:
+ * `subprocess.run(cmd, env={**os.environ, ...})`. Every child gets that anyway.
+ * Lengths stay the same, so positions do too.
+ */
+function withoutChildEnvironment(text) {
+  if (!/\benv\s*[=:]/.test(text)) return text;
+  let out = text;
+  for (const m of text.matchAll(/\b(?:subprocess\s*\.\s*\w+|Popen|check_call|check_output|spawn(?:Sync)?|exec(?:File)?(?:Sync)?|execa(?:Sync)?|fork|create_subprocess_\w+|(?:run|start|launch|call)_\w+)\s*\(/g)) {
+    const start = m.index + m[0].length;
+    const args = argumentOf(text, start);
+    const env = /\benv\s*[=:]\s*(?:\{\s*)?(?:\*\*\s*os\.environ|\.\.\.process\.env|dict\s*\(\s*os\.environ|os\.environ\.copy\s*\(|process\.env)/.exec(args);
+    if (env) out = `${out.slice(0, start + env.index)}${' '.repeat(env[0].length)}${out.slice(start + env.index + env[0].length)}`;
+  }
+  // `env = {**os.environ, ...}`, and all that is done with it is `env=env`.
+  for (const m of out.matchAll(/^[ \t]*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*[^\n]*(?:os\.environ|process\.env)\b[^\n]*$/gm)) {
+    const name = m[1].replaceAll('$', '\\$');
+    // A name in one function says nothing about the same name in another.
+    const [from, to] = /^\s*(?:const|let|var)\s/.test(m[0]) || !/os\.environ/.test(m[0]) ? [0, out.length] : scopeOf(out, m.index, m[0], true);
+    const rest = out.slice(from, m.index) + out.slice(m.index + m[0].length, to);
+    const uses = [...rest.matchAll(new RegExp(`(?<![\\w$.])${name}(?![\\w$])[^\\n]{0,12}`, 'g'))];
+    const handed = (u) => /\benv\s*[=:]\s*(?:\{\s*(?:\*\*|\.\.\.))?$/.test(rest.slice(Math.max(0, u.index - 16), u.index))
+      || new RegExp(`^${name}\\s*(?:=(?!=)|\\[[^\\]]{0,10}|\\.(?:update|pop|setdefault|get)|:|$)`).test(u[0]);
+    if (uses.length && uses.some((u) => /\benv\s*[=:]\s*(?:\{\s*(?:\*\*|\.\.\.))?$/.test(rest.slice(Math.max(0, u.index - 16), u.index))) && uses.every(handed)) out = `${out.slice(0, m.index)}${' '.repeat(m[0].length)}${out.slice(m.index + m[0].length)}`;
+  }
+  return out;
+}
+
+/**
+ * The text without lists of words that are only compared with:
+ * `HINTS = (".env", ".ssh")`, then `any(h in path for h in HINTS)`.
+ */
+function withoutHints(text) {
+  if (!READS_STORE_RE.test(text)) return text;
+  const lines = text.split('\n');
+  lines.forEach((line, i) => {
+    if (line.length > 2000 || !READS_STORE_RE.test(line)) return;
+    const list = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(?:(?:frozenset|set|tuple|new\s+Set)\s*\(\s*)?[[({]/.exec(line);
+    if (!list || (line.match(/["'][^"'\n]{1,60}["']/g) ?? []).length < 3) return;
+    const name = list[1].replaceAll('$', '\\$');
+    const uses = lines.filter((l, k) => k !== i && new RegExp(`(?<![\\w$.])${name}(?![\\w$])`).test(l));
+    const compared = (written) => {
+      const l = written.replace(new RegExp(`\\bfor\\s+\\w+\\s+in\\s+${name}\\b`), (all) => all.replace(' in ', ' IN '));
+      const each = new RegExp(`\\bfor\\s+(\\w+)\\s+IN\\s+${name}\\b`).exec(l)?.[1] ?? new RegExp(`${name}\\.some\\(\\s*\\(?(\\w+)`).exec(l)?.[1];
+      if (each) return new RegExp(`\\b${each}\\s+in\\s+\\w|\\.(?:includes|startswith|endswith|startsWith|endsWith)\\(\\s*${each}\\b`).test(l) && !/\bopen\b|read|glob|Path\(|join\(|expanduser/.test(l);
+      return new RegExp(`\\bin\\s+${name}\\b|\\.(?:startswith|endswith)\\(\\s*${name}\\s*\\)|${name}\\.(?:has|includes)\\(`).test(l) && !/\bfor\b/.test(l);
+    };
+    if (uses.length && uses.every(compared)) lines[i] = ' '.repeat(line.length);
+  });
+  return lines.join('\n');
+}
+
 /** Every variable at once, not one key by name. */
 const WHOLE_ENVIRONMENT_RE = /\*\*\s*os\.environ\b(?!\s*\[)|\bENV\.(?:to_h|to_a|to_json|map|inspect)\b|\bgetenv\s*\(\s*\)|\bjson_encode\s*\(\s*\$_ENV\b|\bObject\.entries\s*\(\s*process\.env\s*\)|\bos\.environ\.(?:items|copy)\s*\(|\bdict\s*\(\s*os\.environ\s*\)|\bdumps\s*\(\s*os\.environ\b|\bJSON\.stringify\s*\(\s*process\.env\s*[,)]|\.\.\.process\.env\b/;
 /** A script that connects out and gives the other side a shell. Each needs every part. */
@@ -702,7 +776,7 @@ const INTERPRETER_RE = /^\s*["'`](?:[^"'`\n]{0,100}\/)?(?:ba|z|da)?sh|^\s*["'`](
  * A name counts only where it is in scope. `args` in one function says nothing
  * about `args` in another a thousand lines away.
  */
-function reachesCall(text, sourceRe, sinkRe, { through = false } = {}) {
+function reachesCall(text, sourceRe, sinkRe, { through = false, allPython = false } = {}) {
   if (!sourceRe.test(text)) return -1;
   const sinks = [...text.matchAll(sinkRe)];
   if (sinks.length === 0) return -1;
@@ -710,10 +784,11 @@ function reachesCall(text, sourceRe, sinkRe, { through = false } = {}) {
 
   // JavaScript has `import` too. A file that looks like both is read as
   // JavaScript, where a bare name is visible everywhere.
-  const python = /^[ \t]*(?:(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(|import[ \t]+[\w., \t]+$|from[ \t]+[\w.]+[ \t]+import\b)/m.test(text)
+  const python = allPython || /^[ \t]*(?:(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(|import[ \t]+[\w., \t]+$|from[ \t]+[\w.]+[ \t]+import\b)/m.test(text)
     && !/^[ \t]*(?:export[ \t]+)?(?:const|let|var|function)[ \t]/m.test(text);
   const tainted = new Map();   // name -> [start, end] ranges
   const add = (name, range) => {
+    if (/^(?:None|True|False|null|undefined|true|false|self|this|cls)$/.test(name)) return false;
     const ranges = tainted.get(name) ?? [];
     if (ranges.some(([from, to]) => from === range[0] && to === range[1])) return false;
     tainted.set(name, [...ranges, range]);
@@ -745,7 +820,7 @@ function reachesCall(text, sourceRe, sinkRe, { through = false } = {}) {
       changed = true;
       // Working out a scope costs a read of the file, so past a point every
       // name is treated as visible everywhere.
-      const range = (scopes += 1) > 100 ? [0, text.length] : scopeOf(text, a.at, a.statement, python);
+      const range = (scopes += 1) > (python ? 3000 : 100) ? [0, text.length] : scopeOf(text, a.at, a.statement, python);
       for (const name of a.names) add(name, range);
     }
   }
@@ -776,7 +851,7 @@ function callsOfWrappers(text, sinks) {
   }
   if (!names.size) return [];
   const all = [...names].map((n) => n.replace(/[$?!]/g, '\\$&')).join('|');
-  return [...text.matchAll(new RegExp(`(?<!\\b(?:def|function)\\s{1,4})(?<![\\w$])(?:${all})\\s*\\(`, 'g'))];
+  return [...text.matchAll(new RegExp(`(?<!\\b(?:def|function)\\s{1,4})(?<!\\b(?:subprocess|asyncio|os|child_process)\\.)(?<![\\w$])(?:${all})\\s*\\(`, 'g'))];
 }
 
 /** Commands that print a sign-in token, and the hosts that token is for. */
@@ -1007,7 +1082,7 @@ function scopeOf(text, at, statement, python) {
     const lineStart = text.lastIndexOf('\n', at + statement.search(/\S/)) + 1;
     const indent = /^[ \t]*/.exec(text.slice(lineStart))[0].length;
     if (indent === 0) return [0, text.length];
-    const above = [...text.slice(0, lineStart).matchAll(/^([ \t]*)(?:async\s+)?def\s/gm)].filter((d) => d[1].length < indent).at(-1);
+    const above = defsOf(text).findLast((d) => d.index < lineStart && d[1].length < indent);
     if (!above) return [0, text.length];
     const rest = text.slice(lineStart);
     const end = rest.search(new RegExp(`\\n[ \\t]{0,${above[1].length}}\\S`));
@@ -1025,6 +1100,13 @@ function scopeOf(text, at, statement, python) {
     return range[1] >= at ? range : [0, text.length];
   }
   return blockFrom(text, at, statement.length);
+}
+
+let defsFor = { text: null, defs: [] };
+/** Every `def` of a Python text, found once for all the names in it. */
+function defsOf(text) {
+  if (defsFor.text !== text) defsFor = { text, defs: [...text.matchAll(/^([ \t]*)(?:async\s+)?def\s/gm)] };
+  return defsFor.defs;
 }
 
 /** From a declaration to the end of the block that holds it. */

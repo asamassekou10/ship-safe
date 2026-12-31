@@ -61,6 +61,7 @@ import { redactMatched } from '../utils/finding-redaction.js';
 import { secretSeverity } from '../utils/content-scope.js';
 import { coverageOf, describeCoverage, gradeShown } from '../utils/coverage.js';
 import { isMarked, marksIn, refusedMarks, trustOnlyMarks } from '../utils/inline-ignore.js';
+import { pullRequestBase } from '../utils/pull-request-base.js';
 import { describeLeftOut, distrustAdded, hidingSettings, leftOut } from '../utils/left-out.js';
 
 const PACKAGE_VERSION = JSON.parse(
@@ -112,6 +113,8 @@ export async function ciCommand(targetPath = '.', options = {}) {
   distrustRules({});
   trustOnlyMarks(null);
   let baselineChanged = false;
+  let baseSettings;
+  let baseMissing = false;
   if (options.baseReport) {
     try {
       baseReport = JSON.parse(fs.readFileSync(path.resolve(options.baseReport), 'utf-8'));
@@ -120,12 +123,20 @@ export async function ciCommand(targetPath = '.', options = {}) {
       console.error(`[ship-safe] Could not load base report: ${error.message}`);
       process.exit(1);
     }
-    const hasSettings = baseReport.settings && typeof baseReport.settings === 'object';
-    if (hasSettings) addedRules = distrustAdded(absolutePath, baseReport.settings);
-    if (Array.isArray(baseReport.settings?.inline)) trustOnlyMarks(baseReport.settings.inline);
+    baseSettings = baseReport.settings && typeof baseReport.settings === 'object' ? baseReport.settings : null;
+    if (!baseSettings || !Array.isArray(baseSettings.inline)) rulesUnknown = true;
+  } else {
+    // A pull request without a base report. The change brings its own ignore
+    // rules along, so they are compared with the ones on the base branch.
+    const base = pullRequestBase(absolutePath);
+    baseSettings = base?.settings ?? null;
+    baseMissing = Boolean(base) && !baseSettings;
+  }
+  if (baseSettings) {
+    addedRules = distrustAdded(absolutePath, baseSettings);
+    if (Array.isArray(baseSettings.inline)) trustOnlyMarks(baseSettings.inline);
     // A baseline the change brings along is not one the project agreed to.
-    baselineChanged = Boolean(options.baseline) && 'baseline' in (baseReport.settings ?? {}) && hidingSettings(absolutePath).baseline !== baseReport.settings.baseline;
-    if (!hasSettings || !Array.isArray(baseReport.settings.inline)) rulesUnknown = true;
+    baselineChanged = Boolean(options.baseline) && 'baseline' in baseSettings && hidingSettings(absolutePath).baseline !== baseSettings.baseline;
   }
   const settings = { ...hidingSettings(absolutePath), inline: [] };
 
@@ -188,8 +199,8 @@ export async function ciCommand(targetPath = '.', options = {}) {
   const policy = PolicyEngine.load(absolutePath);
   if (addedRules.some((r) => r.file === '.ship-safe.policy.json')) {
     // Only what the base branch already had.
-    policy.policy.ignoreRules = baseReport.settings.policyRules ?? [];
-    policy.policy.customSeverityOverrides = baseReport.settings.policySeverities ?? {};
+    policy.policy.ignoreRules = baseSettings.policyRules ?? [];
+    policy.policy.customSeverityOverrides = baseSettings.policySeverities ?? {};
   }
   allFindings = policy.applyPolicy(allFindings);
 
@@ -269,6 +280,9 @@ export async function ciCommand(targetPath = '.', options = {}) {
 
   const left = leftOut(absolutePath, allFiles, { includeTests: options.includeTests });
   const coverage = coverageOf(absolutePath, allFiles, { includeTests: options.includeTests, deps: depResult, left });
+  // Rules nobody could compare with the base branch may have hidden something.
+  const unproven = baseMissing && (settings.ignore.length > 0 || settings.policyRules.length > 0 || Object.keys(settings.policySeverities).length > 0 || settings.inline.length > 0 || (options.baseline && inBaseline > 0));
+  if (unproven) coverage.complete = false;
   // Known holes in packages count like any other finding. In a pull request
   // only the ones it adds do, and a baseline has no way to accept one.
   const baseDeps = baseReport?.dependencies ?? null;
@@ -312,6 +326,8 @@ export async function ciCommand(targetPath = '.', options = {}) {
         // What the project hides on purpose, for a later --base-report run.
         settings,
         rulesNotUsed: addedRules,
+        // True when a pull request's own ignore rules could not be told from the project's.
+        rulesNotCompared: Boolean(unproven || rulesUnknown),
         leftOut: left,
         coverage,
         prDelta,
@@ -384,6 +400,7 @@ export async function ciCommand(targetPath = '.', options = {}) {
       console.log(`[ship-safe] This change adds ${added.length === 1 ? 'a rule' : `${added.length} rules`} to ${file} (${added.slice(0, 3).map((l) => printable(l, 60)).join(', ')}${added.length > 3 ? ', ...' : ''}). Not used here: only rules on the base branch count.`);
     }
     if (rulesUnknown) console.log('[ship-safe] The base report does not say which ignore rules and comments the base branch has, so one that this change adds can hide findings. Make a new base report with this version.');
+    if (unproven) console.log('[ship-safe] This is a pull request, and the base branch is not in this checkout. The ignore rules and comments used here can be ones this change adds, and those can hide findings. Check out with `fetch-depth: 2`, or use --base-report.');
     if (inBaseline > 0) console.log(`[ship-safe] Not counted: ${inBaseline} finding(s) in the baseline`);
     if (prDelta?.counts.uncertain > 0) console.log(`[ship-safe] Not counted: ${prDelta.counts.uncertain} finding(s) that could not be matched to the base branch`);
     for (const line of [...describeCoverage(coverage), ...describeLeftOut(left)]) console.log(`[ship-safe] ${line}`);
@@ -432,7 +449,7 @@ export async function ciCommand(targetPath = '.', options = {}) {
         const label = prDelta ? 'PR risk score' : 'Score';
         console.log(`[ship-safe] FAIL: ${label} ${gateScoreResult.score} < threshold ${threshold}`);
       }
-      if (!findingsPass) console.log('[ship-safe] For the reason and the fix of each finding: npx ship-safe audit .');
+      if (!findingsPass) console.log('[ship-safe] For the reason and the fix of each finding: npx ship-safe audit .\n[ship-safe] If you read one and it is wrong, accept it with `npx ship-safe baseline .`, commit .ship-safe/baseline.json and run ci with --baseline.');
     }
     process.exit(1);
   } else {

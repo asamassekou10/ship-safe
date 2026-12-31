@@ -779,6 +779,21 @@ export const SECRET_PATTERNS = [
   }
 ];
 
+/** `sk_live_xxxxxxxxxxxx`, or the key AWS prints in its own manual. A real key does not hold eight of these in a row. */
+export const isMadeUpKey = (text) => /([xX*.])\1{7,}/.test(text) || /^AKIA[0-9A-Z]{9}EXAMPLE$/.test(text);
+
+// Every command runs these patterns in a loop of its own. The check is here so
+// that none of them can forget it.
+for (const { pattern } of SECRET_PATTERNS) {
+  const search = pattern.exec.bind(pattern);   // one of them is not a RegExp
+  pattern.exec = (text) => {
+    for (;;) {
+      const match = search(text);
+      if (!match || !pattern.global || !isMadeUpKey(match[0])) return match;
+    }
+  };
+}
+
 // =============================================================================
 // FILES AND DIRECTORIES TO SKIP
 // =============================================================================

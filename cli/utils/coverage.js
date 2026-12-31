@@ -22,6 +22,18 @@ const BASIC = {
   pl: 'Perl', pm: 'Perl', dart: 'Dart', r: 'R', groovy: 'Groovy', fs: 'F#', vb: 'Visual Basic', cr: 'Crystal', nim: 'Nim', zig: 'Zig', hs: 'Haskell', cfm: 'ColdFusion', jsp: 'Java', asp: 'ASP', aspx: 'ASP.NET',
 };
 
+/** Code under a name most of the rules do not look at. */
+const ODD_NAMES = { es6: 'JavaScript (.es6)', jsm: 'JavaScript (.jsm)', pyw: 'Python (.pyw)', inc: 'PHP (.inc)', php3: 'PHP (.php3)', php4: 'PHP (.php4)', php5: 'PHP (.php5)', php7: 'PHP (.php7)', php8: 'PHP (.php8)' };
+const SHELL_RE = /\.(?:sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd)$/i;
+
+/** The language of a file, as far as few rules cover it. `start` is its first line. */
+function barely(rel, start) {
+  const ext = path.extname(rel).slice(1).toLowerCase();
+  if (ext) return BASIC[ext] ?? ODD_NAMES[ext];
+  const program = /^#!.*\b(node|deno|bun|tsx|python|php|ruby|perl)/.exec(start)?.[1];
+  return program && `${{ python: 'Python', php: 'PHP', ruby: 'Ruby', perl: 'Perl' }[program] ?? 'JavaScript'} with no file ending`;
+}
+
 /**
  * @param {string} rootPath
  * @param {string[]} scanned  absolute paths of the files that were read
@@ -29,15 +41,18 @@ const BASIC = {
  */
 export function coverageOf(rootPath, scanned, { includeTests = false, deps = null, left = leftOut(rootPath, scanned, { includeTests }) } = {}) {
   let followed = 0;
+  let shell = 0;
   const basic = new Map();
   const unread = [];
   const looked = new Set();
   for (const file of scanned) {
     const rel = path.relative(rootPath, file).replace(/\\/g, '/');
     looked.add(rel);
-    const language = BASIC[path.extname(rel).slice(1).toLowerCase()];
     const follows = FOLLOWED_RE.test(rel);
-    if (!readable(file)) { unread.push(rel); continue; }
+    const start = opening(file);
+    if (start === null) { unread.push(rel); continue; }
+    const language = barely(rel, start);
+    if (SHELL_RE.test(rel)) shell += 1;
     if (follows) followed += 1;
     else if (language) basic.set(language, (basic.get(language) ?? 0) + 1);
   }
@@ -46,6 +61,8 @@ export function coverageOf(rootPath, scanned, { includeTests = false, deps = nul
     if (looked.has(rel) || !FOLLOWED_RE.test(rel) && !BASIC[path.extname(rel).slice(1).toLowerCase()]) continue;
     try { fs.accessSync(path.join(rootPath, rel), fs.constants.R_OK); } catch (error) { if (error.code === 'EACCES' || error.code === 'EPERM') unread.push(rel); }
   }
+  // A few scripts beside other code are normal. A project of nothing else is barely checked.
+  if (shell && !followed && !basic.size) basic.set('shell or PowerShell', shell);
   const languages = [...basic].map(([language, files]) => ({ language, files })).sort((a, b) => b.files - a.files);
   const weak = languages.reduce((n, l) => n + l.files, 0);
   const notChecked = deps?.notChecked ?? [];
@@ -57,18 +74,20 @@ export function coverageOf(rootPath, scanned, { includeTests = false, deps = nul
     unread,
     folders: left.folders,
     dependencies: deps ? { checked: deps.checked ?? [], notChecked } : { checked: [], notChecked: [], off: true },
-    complete: scanned.length > 0 && !weak && !unread.length && !left.folders.length && !notChecked.length,
+    complete: scanned.length > 0 && !weak && !unread.length && !left.folders.length && !notChecked.length
+      && !left.ignored.length && !left.large?.length && !left.used?.length,
   };
 }
 
-/** A file that opens and holds text. */
-function readable(file) {
+/** The first line of a file that opens and holds text, or null. */
+function opening(file) {
   let fd;
   try {
     fd = fs.openSync(file, 'r');
     const start = Buffer.alloc(1024);
-    return !isBinaryStart(start.subarray(0, fs.readSync(fd, start, 0, start.length, 0)));
-  } catch { return false; } finally { if (fd !== undefined) fs.closeSync(fd); }
+    const got = start.subarray(0, fs.readSync(fd, start, 0, start.length, 0));
+    return isBinaryStart(got) ? null : got.toString('utf8').split('\n', 1)[0];
+  } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
 /** As sentences for a log, or an empty list. Skipped folders are named by describeLeftOut(). */

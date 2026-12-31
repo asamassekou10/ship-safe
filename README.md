@@ -29,7 +29,7 @@ It reads the hooks and MCP servers a repository sets for Claude Code, Cursor, Co
 
 **A finding means "read this first", not "this repo is malicious".** Plenty of legitimate projects ship hooks, MCP servers and dev containers. The command shows you what each one runs so you can decide. It exits 1 when there is something to review.
 
-If a hook or a task starts a script in the folder, that script is read for the same few harmful shapes. A script it says nothing about was not proven safe. It does not read the rest of the source code. For that, use `audit`.
+If a hook or a task starts a script in the folder, that script is read for the same few harmful shapes, and so are the scripts it starts in turn. What could not be followed is listed. A script it says nothing about was not proven safe. It does not read the rest of the source code. For that, use `audit`.
 
 To check one skill before you install it:
 
@@ -45,7 +45,7 @@ If it showed you something you did not expect, a star helps other people find it
 npx ship-safe audit .
 ```
 
-This runs 32 [agents](docs/agents.md) over your code, secrets, dependencies, CI workflows, containers and AI agent setup, then writes a plan of what to fix first. It keeps its history in a `.ship-safe/` folder and writes `ship-safe-report.html`, both inside the project, so you may want to ignore them in git. It runs on your machine and needs no account or API key. Add `--no-ai` to be sure nothing is sent to a model provider ([data flow](https://shipsafe.sh/security)).
+This runs 32 [agents](docs/agents.md) over your code, secrets, dependencies, CI workflows, containers and AI agent setup, then writes a plan of what to fix first. It keeps its history in a `.ship-safe/` folder and writes `ship-safe-report.html`, both inside the project, so you may want to ignore them in git (keep `.ship-safe/baseline.json` if you use a baseline). It runs on your machine and needs no account or API key. Add `--no-ai` to be sure nothing is sent to a model provider ([data flow](https://shipsafe.sh/security)).
 
 Needs Node.js 22.13+ or 24+.
 
@@ -126,10 +126,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # lets ci see the base branch's ignore rules
       - run: npx ship-safe ci . --sarif results.sarif
 ```
 
-`ci` fails on any critical finding and on a dependency with a critical known vulnerability. It follows values in JavaScript, TypeScript, Python and PHP. In other languages it looks for keys and a few known lines, so a project mostly in those gets "not rated" and no grade. Add `--fail-on-unchecked` if that should stop a build.
+`ci` fails on any critical finding and on a dependency with a critical known vulnerability. It follows values in JavaScript, TypeScript, Python and PHP. In other languages it looks for keys and a few known lines, so a project mostly in those gets "not rated" and no grade. Add `--fail-on-unchecked` if anything that was not checked should stop a build: a language like that, an ignored or very large file, or a test folder your own code loads.
 
 To fail only on what a pull request adds, compare it with a report from the base branch:
 
@@ -140,7 +142,7 @@ npx ship-safe ci . --fail-on none --write-baseline-report /tmp/base.json
 npx ship-safe ci . --base-report /tmp/base.json --fail-on high
 ```
 
-The base report holds hashes, relative paths, rule names and your ignore rules, and no secrets. In a pull request only ignore rules, ignore comments and baselines that are already on the base branch count, so a change cannot hide its own code. `ci` also says which code files it did not check or count. There is a [GitLab version](docs/examples/gitlab-security-workflow.yml), and a GitHub Action that comments on the changed lines:
+The base report holds hashes, relative paths, rule names and your ignore rules, and no secrets. In a pull request only ignore rules, ignore comments and baselines that are already on the base branch count, so a change cannot hide its own code. Without a base report `ci` reads them from git on GitHub and GitLab, which needs the base commit in the checkout. When it is missing and there are such rules, `ci` says so. `ci` also says which code files it did not check or count. There is a [GitLab version](docs/examples/gitlab-security-workflow.yml), and a GitHub Action that comments on the changed lines:
 
 ```yaml
 on: pull_request
@@ -152,6 +154,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: asamassekou10/ship-safe@v12.0.0
         with:
           fail-on: high
@@ -168,7 +172,7 @@ password = get_password()  # ship-safe-ignore
 
 An ignore comment works on everything below critical. It cannot hide a critical, because an AI agent can write a comment as easily as a person can ([tests](cli/__tests__/cannot-hide-critical.test.js)). A critical that was lowered to high for lack of evidence stays in the report too. Ignored findings are counted in the report. To skip whole folders, list them in `.ship-safeignore`.
 
-If a critical is wrong, please [open an issue](https://github.com/asamassekou10/ship-safe/issues/new/choose). Those are the reports that help most.
+If you read a critical and it is wrong, accept it with `npx ship-safe baseline .`, commit `.ship-safe/baseline.json` and run `ci --baseline`. Please also [open an issue](https://github.com/asamassekou10/ship-safe/issues/new/choose). Those are the reports that help most.
 
 ## Other tools
 

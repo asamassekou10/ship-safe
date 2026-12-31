@@ -289,7 +289,7 @@ export class AgenticSupplyChainAgent extends BaseAgent {
       return (
         /webhook/i.test(rel) &&
         !f.includes('node_modules') &&
-        /\.(js|ts|mjs|cjs)$/.test(f)
+        /\.[cm]?[jt]s$/.test(f)
       );
     });
 

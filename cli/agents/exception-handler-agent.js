@@ -181,7 +181,7 @@ export class ExceptionHandlerAgent extends BaseAgent {
 
     for (const file of files) {
       const ext = path.extname(file).toLowerCase();
-      if (!['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
+      if (!['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs',
             '.py', '.rb', '.go', '.java', '.rs', '.php',
             '.vue', '.svelte'].includes(ext)) continue;
 

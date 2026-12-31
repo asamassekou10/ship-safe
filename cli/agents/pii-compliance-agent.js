@@ -470,7 +470,7 @@ export class PIIComplianceAgent extends BaseAgent {
 
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.rb', '.php', '.go', '.java', '.sql'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.py', '.rb', '.php', '.go', '.java', '.sql'].includes(ext);
     });
 
     let findings = [];

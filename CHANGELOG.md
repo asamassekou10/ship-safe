@@ -39,6 +39,16 @@ existed are gone.
   adds to `.ship-safeignore`, `.gitignore` or the policy file are not used and are
   named. Make a new base report with this version, because an old one does not hold
   the rules.
+- **A pull request cannot hide its own code without a base report either.** On GitHub
+  and GitLab `ci` reads the ignore rules, comments and baseline of the base branch from git.
+  GitHub's checkout needs `fetch-depth: 2` for that. When the base branch is missing and
+  there are such rules, `ci` says so.
+- **`--fail-on-unchecked` also fails on** ignored files, code files over 1 MB, and files in
+  a test or example folder that the project's own code loads. `ci` names those with
+  the file that loads them.
+- **No grade for code under a name we do not follow:** `.es6`, `.jsm`, `.pyw`, programs
+  without a file ending, and projects of only shell scripts. `.mts` and `.cts` are now
+  checked like `.ts`. They could pass with an A before.
 - **`ci` no longer says PASS for what it did not check.** An empty folder or a single
   file is an error. A project mostly in a language we barely read gets "not rated"
   in place of a grade (`"grade": null` in JSON), and the last line says how much was
@@ -62,6 +72,15 @@ existed are gone.
 - `rk_live_` Stripe keys are critical. `NODE_TLS_REJECT_UNAUTHORIZED=0` still is.
 
 ### Added
+- **`trust` follows a script to the scripts it starts,** and to those they start, in shell,
+  JavaScript, TypeScript, Python, Ruby and PHP. Before, a harmful second script passed. A
+  finding names each step and the line. What could not be followed is listed.
+- **`trust` reads the code a plugin loads** (`modules` in `hooks.json`) and its servers in
+  `.mcp.json`, and says that other code in a plugin was not read.
+- An encoded PowerShell command is decoded, shown and rated by what it does.
+- Request data given to `node-serialize` and libraries like it is critical
+  (`UNSAFE_DESERIALIZE_NODE`).
+- When `ci` fails, it says how to accept a finding you have read and know is wrong.
 - **`trust` names a dev container that can control your machine:** privileged mode, the
   Docker socket, your whole disk or home folder, or a folder with your keys, also in
   the compose file it uses (`WORKSPACE_DEVCONTAINER_HOST_ACCESS`).
@@ -146,6 +165,11 @@ existed are gone.
   itself, in CI.
 
 ### Fixed
+- **Wrong criticals:** an environment handed to a program that a script starts, a list of
+  file names that a script only looks for, a table in a skill that names attacks, a
+  PHP object called `$request` that is not a web request, a PHP name in single quotes, a
+  key made of `xxxxxxxx`, and a pull request checked out into its own folder that
+  nothing runs from (now high).
 - **Inline code was called hidden code.** `node -e "..."` in a hook is read now. It is
   critical when it uses the network, decodes something, or runs what it was given.
 - Attacks written in a skill's own tests are one medium finding, unless the skill starts

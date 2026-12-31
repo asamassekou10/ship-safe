@@ -152,7 +152,7 @@ const PATTERNS = [
     // Skip clearly server-side files where defining a system prompt is correct.
     // The rule is only meaningful for code that ships to a browser/client.
     skipFile: (f) => /(?:^|\/)(?:cli|server|backend|api|lib|services|workers|jobs|scripts)\//.test(f.replace(/\\/g, '/'))
-                  || /\.(?:server|api)\.(?:js|ts|mjs|cjs|tsx)$/.test(f)
+                  || /\.(?:server|api)\.(?:[cm]?[jt]s|tsx)$/.test(f)
                   || /\/api\//.test(f.replace(/\\/g, '/')),
   },
 
@@ -240,10 +240,10 @@ const PATTERNS = [
     skipFile: (f) => {
       const p = f.replace(/\\/g, '/');
       return /__tests__\//.test(p)
-          || /\.(?:test|spec)\.(?:js|ts|mjs|cjs|tsx|jsx)$/.test(p)
+          || /\.(?:test|spec)\.(?:[cm]?[jt]s|tsx|jsx)$/.test(p)
           || /(?:^|\/)(?:red-?team|llm-?redteam|prompt-?injection|memory-?poisoning|jailbreak)/.test(p)
           || /\/agents\/[^/]*(?:redteam|injection|llm)/i.test(p)
-          || /(?:scan-playbook|threat-intel|patterns)\.(?:js|ts)$/.test(p);
+          || /(?:scan-playbook|threat-intel|patterns)\.[cm]?[jt]s$/.test(p);
     },
   },
 ];
@@ -257,7 +257,7 @@ export class LLMRedTeam extends BaseAgent {
     const { files } = context;
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.rb'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.py', '.rb'].includes(ext);
     });
 
     let findings = [];

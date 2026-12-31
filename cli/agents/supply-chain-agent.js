@@ -430,7 +430,7 @@ export class SupplyChainAudit extends BaseAgent {
         // Detect unused dependencies (in package.json but never imported)
         const projectFiles = (context.files || []).filter(f =>
           !f.includes('node_modules') &&
-          ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs'].includes(path.extname(f).toLowerCase())
+          ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs'].includes(path.extname(f).toLowerCase())
         );
 
         if (projectFiles.length > 0 && projectFiles.length < 500) {

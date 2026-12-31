@@ -16,7 +16,7 @@ import { isExampleFile, isTestFile, distrustRules, MAX_FILE_SIZE, readIgnoreLine
 import { readRepoFile } from './fs-boundary.js';
 import { git } from './safe-git.js';
 
-const CODE_RE = /\.(?:erb|dart|[cm]?[jt]sx?|vue|svelte|py|rb|php|phtml|go|java|kt|cs|rs|swift|c|cc|cpp|h|scala|ex|exs|pl|lua|luau|sh|bash|zsh|ps1|sql|tf|ipynb)$/i;
+const CODE_RE = /\.(?:erb|dart|[cm]?[jt]sx?|vue|svelte|es6|jsm|pyw?|rb|php\d?|phtml|inc|go|java|kt|cs|rs|swift|c|cc|cpp|h|scala|ex|exs|pl|lua|luau|sh|bash|zsh|ps1|sql|tf|ipynb)$/i;
 /** Folders a package manager or a tool fills. Nobody expects these to be read. */
 const INSTALLED_RE = /(?:^|\/)(?:node_modules|bower_components|jspm_packages|\.git|\.?venv|site-packages|__pycache__|\.(?:next|nuxt|output|nyc_output|cache|parcel-cache|turbo|vercel|netlify|serverless|yarn|gradle|pytest_cache|mypy_cache|ruff_cache|tox|pnpm|expo|docusaurus|ship-safe))\//;
 const SIDE_FOLDER_RE = /^(?:docs?|documentation|__tests__|tests?|spec|testdata|fixtures?|examples?|samples?|demos?|mocks?|benchmarks?|generated)$/i;
@@ -94,6 +94,8 @@ export function leftOut(rootPath, scanned, { includeTests = false } = {}) {
   const groups = { ignored: new Map(), folders: new Map(), notCounted: new Map() };
   const count = (group, name) => groups[group].set(name, (groups[group].get(name) ?? 0) + 1);
   const hasIgnore = readIgnoreLines(rootPath, '.ship-safeignore').length > 0;
+  const large = [];
+  const side = new Set();
   for (const rel of projectFiles(rootPath)) {
     if (INSTALLED_RE.test(rel) || !CODE_RE.test(rel)) continue;
     const parts = rel.split('/');
@@ -104,14 +106,48 @@ export function leftOut(rootPath, scanned, { includeTests = false } = {}) {
     const where = named >= 0 ? `${parts.slice(0, named + 1).join('/')}/` : parts.length > 1 ? `${parts[0]}/` : rel;
     if (/\.min\.js$/.test(rel) && named < 0) { count('folders', `${where}${where.endsWith('/') ? '*.min.js' : ''}`); continue; }
     if (!includeTests && (isTestFile(absolute, rootPath) || isExampleFile(absolute, rootPath)
-      || ['test', 'fixture', 'benchmark', 'docs', 'generated'].includes(inferCodeScope(rel)))) { count('notCounted', where); continue; }
+      || ['test', 'fixture', 'benchmark', 'docs', 'generated'].includes(inferCodeScope(rel)))) { count('notCounted', where); side.add(rel); continue; }
     if (read.has(rel)) continue;
     // Links and large files are named elsewhere.
     const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
-    if (stat?.isFile() && stat.size <= MAX_FILE_SIZE) count('ignored', hasIgnore ? '.ship-safeignore or .gitignore' : '.gitignore');
+    if (stat?.isFile() && stat.size > MAX_FILE_SIZE) large.push(rel);
+    else if (stat?.isFile()) count('ignored', hasIgnore ? '.ship-safeignore or .gitignore' : '.gitignore');
   }
   const list = (map) => [...map].map(([name, files]) => ({ name, files })).sort((a, b) => b.files - a.files);
-  return { ignored: list(groups.ignored), folders: list(groups.folders), notCounted: list(groups.notCounted) };
+  return { ignored: list(groups.ignored), folders: list(groups.folders), notCounted: list(groups.notCounted), large, used: side.size ? usedAnyway(rootPath, read, side) : [] };
+}
+
+/**
+ * Files in a test or example folder that the project's own code loads. The
+ * folder says "not part of the product", the import says it is.
+ */
+function usedAnyway(rootPath, read, side) {
+  const used = new Map();
+  const mark = (by, base, name) => {
+    const at = path.posix.normalize(path.posix.join(base, name));
+    const stem = at.replace(/\.[cm]?[jt]sx?$/, '');
+    for (const rel of [at, ...['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.js', '.py', '/__init__.py', '.php'].map((end) => stem + end)]) {
+      if (side.has(rel) && !used.has(rel)) used.set(rel, by);
+    }
+  };
+  for (const rel of read) {
+    if (!/\.(?:[cm]?[jt]sx?|vue|svelte|py|php)$/i.test(rel) || inferCodeScope(rel) !== 'production' || /(?:^|\/)[\w.-]*(?:config|setup)\.[cm]?[jt]s$|(?:^|\/)conftest\.py$/i.test(rel)) continue;
+    const text = readRepoFile(rootPath, path.join(rootPath, rel));
+    if (!text) continue;
+    const base = path.posix.dirname(rel);
+    if (/\.py$/i.test(rel)) {
+      for (const m of text.matchAll(/^[ \t]*(?:from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+\(?[ \t]*([\w, \t]*)|import[ \t]+([\w.]+))/gm)) {
+        const name = (m[4] ?? m[2]).replace(/\./g, '/');
+        const from = m[1] ? path.posix.join(base, ...Array(m[1].length - 1).fill('..')) : '.';
+        for (const n of [name, ...(m[3] ?? '').split(',').map((w) => path.posix.join(name || '.', w.trim().split(/\s/)[0]))]) if (n) { mark(rel, from, n); if (!m[1]) mark(rel, base, n); }
+      }
+    } else if (/\.php$/i.test(rel)) {
+      for (const m of text.matchAll(/\b(?:require|include)(?:_once)?\b[^;\n]{0,60}?["']\/?([^"'\n]{1,200}\.php)["']/g)) mark(rel, base, m[1]);
+    } else {
+      for (const m of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'`](\.{1,2}\/[^"'`\n$]{1,300})["'`]/g)) mark(rel, base, m[1]);
+    }
+  }
+  return [...used].map(([file, by]) => ({ file, by }));
 }
 
 /** As sentences for a log, or an empty list. */
@@ -123,5 +159,6 @@ export function describeLeftOut(left) {
     left.ignored.length && `Not checked: ${files(total(left.ignored))} left out by ${names(left.ignored)}`,
     left.folders.length && `Not checked: ${files(total(left.folders))} in ${names(left.folders)} (names that usually mean build output or copies)`,
     left.notCounted.length && `Not counted: ${files(total(left.notCounted))} for tests, examples or docs in ${names(left.notCounted)} (add --include-tests to count them)`,
+    left.used?.length && `Not counted, but the project's own code loads ${left.used.length === 1 ? 'it' : 'them'}: ${left.used.slice(0, 3).map((u) => `${u.file} (from ${u.by})`).join(', ')}${left.used.length > 3 ? ` and ${left.used.length - 3} more` : ''}. Use --include-tests to have ${left.used.length === 1 ? 'it' : 'them'} count.`,
   ].filter(Boolean);
 }

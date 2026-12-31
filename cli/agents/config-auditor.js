@@ -591,7 +591,7 @@ export class ConfigAuditor extends BaseAgent {
     // ── Scan all code files for general config issues ─────────────────────────
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.py', '.rb', '.go', '.rs', '.php'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.py', '.rb', '.go', '.rs', '.php'].includes(ext);
     });
     const generalPatterns = CONFIG_PATTERNS.filter(p =>
       ['CORS_WILDCARD', 'CORS_CREDENTIALS_WILDCARD', 'DEBUG_MODE_PRODUCTION',

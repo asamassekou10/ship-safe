@@ -32,14 +32,32 @@ const UPLOAD_NAME = /->getClientOriginalName\(\s*\)/;
 /** Validation rules that leave nothing to break out with. */
 const SETTLING_RULE = /(?:^|\|)\s*(?:in:|integer\b|int\b|numeric\b|boolean\b|uuid\b|ulid\b|alpha_num\b|alpha_dash\b|alpha\b|digits(?:_between)?:|date\b)|\bRule::(?:in|enum)\s*\(/;
 
+/** Whether a function's `$request` has a type that is not a web request. */
+function isOtherObject(lines, i) {
+  const signature = lines.slice(i, i + 15).join(' ').split(/[{;]/)[0];
+  const type = /(\??[\w\\|]+)\s+&?\$request\b/.exec(signature)?.[1]?.replace(/^\?|\|?null\|?/gi, '');
+  if (!type || /^(?:mixed|object|array|public|private|protected|readonly)$/i.test(type)) return false;
+  const name = type.split('\\').pop();
+  if (/^(?:Request|ServerRequest|ServerRequestInterface|RequestInterface|FormRequest)$/.test(name)) return false;
+  const imported = lines.map((l) => new RegExp(`^\\s*use\\s+([\\w\\\\]+\\\\)?(?:${name}|\\w+\\s+as\\s+${name})\\s*;`).exec(l)?.[1]).find(Boolean) ?? (type.includes('\\') ? type : '');
+  const namespace = imported || (lines.map((l) => /^\s*namespace\s+([\w\\]+)/.exec(l)?.[1]).find(Boolean) ?? '');
+  return !/\bHttp\b|\bHttpFoundation\b|\bRequests?\b|\bControllers?\b|\bApi\b/.test(namespace);
+}
+
 /** The lines with framework reads written as `$_REQUEST['key']`, or null when there are none. */
 function withoutFramework(lines) {
   if (!lines.some((l) => /\$request\b|(?<![\w$>:])request\(|(?<![\w$>])(?:Request|Input)::/.test(l))
     || !lines.some((l) => /\bIlluminate\\|\bSymfony\\|\bRequest\s+\$request\b|(?<![\w$>:])request\(|\bRoute::/.test(l))) return null;
   let settled = new Set();
+  let other = false;
   return lines.map((line, i) => {
-    if (FUNCTION.test(line)) settled = new Set();
-    let out = line.replace(FRAMEWORK_KEY, (all, a, b, c, d) => (settled.has(a ?? b ?? c ?? d) ? '0' : `$_REQUEST['${a ?? b ?? c ?? d}']`))
+    if (/^\s*(?:(?:public|private|protected|static|final|abstract|readonly)\s+)*function\b/.test(line)) {
+      settled = new Set();
+      other = isOtherObject(lines, i);
+    }
+    // The project's own `SignRequest $request` is not what a browser sent.
+    const own = other ? line.replace(/\$request\b/g, '$own_') : line;
+    let out = own.replace(FRAMEWORK_KEY, (all, a, b, c, d) => (settled.has(a ?? b ?? c ?? d) ? '0' : `$_REQUEST['${a ?? b ?? c ?? d}']`))
       .replace(FRAMEWORK_ALL, '$_REQUEST');
     if (UPLOAD_NAME.test(out)) out = out.replace(/(?:\$_REQUEST(?:\[[^\]]*\])?|\$request->file\([^()]*\)|\$\w+)->getClientOriginalName\(\s*\)/g, "$_FILES['f']['name']");
     // `$request->validate(['sort' => 'in:name,date'])` stops the request when it does not match.
@@ -202,7 +220,7 @@ export class PhpFlowAgent extends BaseAgent {
   }
 
   _step(statement, { file, raw, i, lines, tainted, findings, checks, functions, calls }) {
-    let line = carried(settledChoice(statement));
+    let line = carried(settledChoice(withoutPlainText(statement)));
     // `$file = $_FILES['f']; $file['tmp_name']`: PHP picks that name, not the sender.
     if (lines.some((l) => l.includes('$_FILES'))) line = line.replace(/\$(?!_)\w+\[\s*['"](?:tmp_name|size|error)['"]\s*\]/g, '0');
     for (const check of checks) if (/^\$_|\[/.test(check.value) && i >= check.from && i < check.to) line = line.replaceAll(check.value, '0');
@@ -380,6 +398,26 @@ function settledChoice(text) {
     const settled = settledBy(condition.replace(/\s*\?\?\s*(?:'[^']*'|"[^"$]*"|null|0)/g, ''));
     return settled?.when ? all.replace(answer, answer.replaceAll(settled.value, '0')) : all;
   });
+}
+
+/**
+ * The statement with `$` taken out of single-quoted text, where PHP leaves it
+ * as it is: `'$number'` is seven letters. Quotes inside double quotes are part
+ * of that text. A line that starts in the middle of a string is left alone.
+ */
+function withoutPlainText(text) {
+  if (!text.includes("'") || !text.includes('$')) return text;
+  if (!/^\s*(?:\$|<\?|return\b|echo\b|print\b|if\b|\}|[A-Za-z_\\]+[\w\\]*\s*(?:\(|::))/.test(text)) return text;
+  let out = '';
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote && c === '\\') { out += c + (text[++i] ?? ''); continue; }
+    if (!quote && (c === '"' || c === "'" || c === '`')) { quote = c; start = i; } else if (quote === c) quote = null;
+    out += quote === "'" && c === '$' ? '_' : c;
+  }
+  return quote === "'" ? out.slice(0, start) + text.slice(start) : out;
 }
 
 /** Split a line at `;`, `{` and `}` outside quoted text. */

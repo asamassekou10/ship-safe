@@ -1631,7 +1631,7 @@ export class HermesSecurityAgent extends BaseAgent {
       }
 
       // Source files — check for hermes imports (avoid reading every file)
-      if (/\.(js|ts|mjs|cjs|py)$/.test(rel)) {
+      if (/\.([cm]?[jt]s|py)$/.test(rel)) {
         const content = this.readFile(file);
         if (!content) continue;
         const hermesPythonCron = /\.py$/i.test(rel) && (

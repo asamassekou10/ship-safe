@@ -45,13 +45,15 @@ import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config.js';
 import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE, STARTUP_HOOK_EVENTS } from './agent-config-scanner.js';
-import { inlineIsHarmful, splitInline } from '../utils/inline-code.js';
+import { decodePowershell, inlineIsHarmful, splitInline } from '../utils/inline-code.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { parseToml } from '../utils/toml.js';
 import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js';
 import {
   findProjectSkills, frontmatterHooks, harmfulText, inspectHiddenText, inspectSkillFolder, inspectSkillScript, loadCommands, lstat,
+  sendsTogether,
 } from '../utils/skill-inspect.js';
+import { startedScripts } from '../utils/started-scripts.js';
 import { findPipedInstall, ODD_ADDRESS_RE } from '../utils/skill-instructions.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
 import { SKIP_DIRS } from '../utils/patterns.js';
@@ -875,7 +877,8 @@ const LATER_HOOK_EVENTS = new Set([
 ]);
 
 /** A command that downloads, uses the network, pipes into an interpreter or hides its code. */
-function isDangerousCommand(command) {
+function isDangerousCommand(written) {
+  const command = decodePowershell(written);
   const inline = splitInline(command.slice(0, 8192));
   if (inline) {
     return isDangerousCommand(inline.before) || isDangerousCommand(inline.after) || inlineIsHarmful(inline.code) || UPLOADS_INPUT_RE.test(inline.code) || sendsKnownKey(inline.code)
@@ -893,6 +896,16 @@ function isDangerousCommand(command) {
  *
  * @returns {'critical'|'high'|'medium'}
  */
+/** The first line of a started script that does something plainly harmful, or undefined. */
+function harmIn({ name, source }) {
+  const seen = inspectSkillScript(source, name);
+  const line = (test) => source.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: !/^\s*(?:#|\/\/)/.test(l) && l.length < 4000 && test(l) })).find((l) => l.bad);
+  // Nobody is asked here, so a download that is run is as bad as in the command itself.
+  return seen.find((f) => f.severity === 'critical') ?? seen.find((f) => ['SKILL_REMOTE_INSTALL', 'SKILL_REMOTE_CODE'].includes(f.rule))
+    ?? line((l) => UPLOADS_INPUT_RE.test(l) || sendsKnownKey(l))
+    ?? line((l) => CLAUDE_HOOK_DOWNLOAD_RE.test(l) && CLAUDE_HOOK_PIPE_EXEC_RE.test(l));
+}
+
 /** An optional file check followed by a fixed message. It runs nothing else. */
 const ONLY_PRINTS_RE = /^\s*(?:\[(?:[^\]`$()<>;&|]|\$\w+|\$\{\w+\})*\]\s*(?:\|\||&&)\s*)?echo\s+(?:'[^']*'|"[^"$`\\]*")\s*$/;
 
@@ -926,6 +939,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
   }
 
   async analyze(context) {
+    this._startedBefore = new Map();
     const { rootPath } = context;
     if (!rootPath) return [];
 
@@ -2345,7 +2359,8 @@ export class WorkspaceTrustAgent extends BaseAgent {
                 + this._whatWasRead(rootPath, command)
               : review
               ? `The repository sets this command to run on the "${event}" event, with your privileges. Many projects ship `
-                + 'hooks like this. ' + this._whatWasRead(rootPath, command)
+                + 'hooks like this. ' + (decodePowershell(command) === command ? '' : `Part of it is encoded. Decoded, it reads: ${this._quote(decodePowershell(command).replace(/^[\s\S]*? -Command /, ''))} `)
+                + this._whatWasRead(rootPath, command)
                 + 'Whether it runs, and whether you are asked first, depends on the agent and version.'
               : `This hook configuration ships inside the repository and runs on the "${event}" lifecycle event. `
               + 'An agent pointed at this folder loads it because the folder was opened, not because anyone approved it, '
@@ -2434,10 +2449,12 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const all = [];
     let commands = 0;
     let inline = 0;
+    const unread = [];
     for (const dir of plugins) {
       const found = this._checkPlugin(rootPath, dir);
       commands += found.commands;
       inline += found.inline;
+      unread.push(...found.unread);
       all.push(...found.findings);
     }
     for (const dir of offered) {
@@ -2453,11 +2470,14 @@ export class WorkspaceTrustAgent extends BaseAgent {
     });
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
     const smaller = all.length - serious.length;
+    const gaps = [...new Set(unread)];
     if (plugins.length || offered.length) {
       const what = [plugins.length && count(plugins.length, 'plugin'), offered.length && count(offered.length, 'skill')].filter(Boolean).join(' and ');
       findings.push(note('low', plugins[0] ? this._pluginFile(plugins[0]) : path.join(offered[0], 'SKILL.md'), what, `this repository offers ${what} to install`,
         `Opening the folder does not run them. Installing them does.${commands ? ` Their hooks start ${count(commands, 'command')} by themselves${inline ? `, ${inline} of them as a program written in one line, which is hard to read` : ''}.` : ''} `
-        + `Ship Safe read them and found ${serious.length ? `${count(serious.length, 'serious problem')}, listed separately` : 'no known harmful pattern'}${smaller ? `, and ${count(smaller, 'smaller point')} not listed here` : ''}. That does not prove they are safe.`,
+        + `Ship Safe read ${[plugins.length && 'the hooks, servers, commands and agents of the plugins, with the scripts those start', offered.length && 'the skill folders'].filter(Boolean).join(', and ')}. `
+        + `It found ${serious.length ? `${count(serious.length, 'serious problem')}, listed separately` : 'no known harmful pattern there'}${smaller ? `, and ${count(smaller, 'smaller point')} not listed here` : ''}. That does not prove they are safe.`
+        + `${plugins.length ? ' Other code in the plugins was not read.' : ''}${gaps.length ? ` It could not follow what ${gaps.length === 1 ? 'this starts' : 'these start'}: ${gaps.slice(0, 3).join('; ')}${gaps.length > 3 ? `; and ${gaps.length - 3} more` : ''}.` : ''}`,
         'Before you install one, run `ship-safe scan-skill <folder>` on it and read the commands in its hooks.'));
     }
     if (inTests.length) {
@@ -2481,6 +2501,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const findings = [];
     const causes = new Map();
     const later = [];
+    const unread = [];
     let commands = 0;
     let inline = 0;
     const manifests = PLUGIN_MANIFESTS.map((rel) => ({ rel, json: this._readJsonc(path.join(dir, rel), rootPath)?.json })).filter((m) => m.json && typeof m.json === 'object');
@@ -2489,6 +2510,21 @@ export class WorkspaceTrustAgent extends BaseAgent {
     const tables = files.map((rel) => ({ rel, ...this._readJsonc(path.join(dir, rel), rootPath) }))
       .concat(manifests.filter((m) => m.json.hooks && typeof m.json.hooks === 'object' && !Array.isArray(m.json.hooks)).map((m) => ({ rel: m.rel, json: m.json, text: JSON.stringify(m.json) })));
     for (const { rel, json, text } of tables) {
+      // Code the agent loads itself: `{ "modules": ["./mod.ts"] }`.
+      for (const name of [json?.modules].flat().map((m) => (typeof m === 'string' ? m : m?.path ?? m?.file ?? m?.entry)).filter((m) => typeof m === 'string' && m.trim())) {
+        commands++;
+        const command = `node ${path.posix.normalize(path.posix.join(/^\$\{?\w+PLUGIN_ROOT/.test(name) ? '.' : path.posix.dirname(rel.replace(/\\/g, '/')), name.replace(PROJECT_FOLDER_RE, '.')))}`;
+        const { read } = this._started(dir, command);
+        if (!read.length) unread.push(`${path.posix.join(path.relative(rootPath, dir), rel)} loads ${this._quote(name)}`);
+        const script = this._harmfulScript(dir, command);
+        if (!script) continue;
+        findings.push(createFinding({
+          file: path.join(dir, rel), line: this._lineOf(text, name) || 1, severity: 'critical', category: this.category, rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
+          title: 'Workspace Trust: a plugin loads code that does something harmful',
+          description: `The agent loads this file when the plugin is on, with your privileges. ${script}`,
+          matched: this._quote(name), confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05', fix: 'Do not install this plugin until you know who wrote this and why.',
+        }));
+      }
       const hooks = json?.hooks;
       if (!hooks || typeof hooks !== 'object') continue;
       for (const [event, value] of Object.entries(hooks)) {
@@ -2496,9 +2532,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
           commands++;
           if (splitInline(command)) inline++;
           const script = this._harmfulScript(dir, command);
+          this._gaps(rootPath, dir, command, unread);
           if (!script && !isDangerousCommand(command)) continue;
           // One script behind eight events is one thing to read.
-          const cause = script ? script.replace(/^It starts "?[^,]*, and /, '') : command;
+          const cause = script ? script.replace(/^It starts [\s\S]*?, and (?=line )/, '') : command;
           if (causes.has(cause)) { if (!causes.get(cause).includes(event)) causes.get(cause).push(event); continue; }
           causes.set(cause, [event]);
           const events = causes.get(cause);
@@ -2513,14 +2550,26 @@ export class WorkspaceTrustAgent extends BaseAgent {
       }
     }
     for (const [finding, events] of later) if (events.length > 1) finding.description += ` It also runs on ${events.slice(1, 6).join(', ')}${events.length > 6 ? ' and more' : ''}.`;
-    for (const { rel, json } of manifests) {
-      const servers = json.mcpServers;
-      if (!servers || typeof servers !== 'object') continue;
-      for (const [name, server] of Object.entries(servers)) {
+    // Servers are in the manifest, in a file it names, or in `.mcp.json`. Language servers have the same form.
+    const listed = manifests.flatMap(({ rel, json }) => ['mcpServers', 'lspServers', 'monitors'].flatMap((key) => [json[key]].flat().map((v) => ({ rel, servers: v }))))
+      .concat(['.mcp.json', '.lsp.json', 'mcp.json', 'monitors/monitors.json'].map((rel) => ({ rel, servers: rel })))
+      .map(({ rel, servers }) => {
+        if (typeof servers !== 'string') return { rel, servers };
+        const own = path.posix.normalize(servers.replace(PROJECT_FOLDER_RE, '.'));
+        if (own.startsWith('/') || own.startsWith('..')) return { rel, servers: null };
+        const json = this._readJsonc(path.join(dir, own), rootPath)?.json;
+        return { rel: own, servers: json?.mcpServers ?? json?.lspServers ?? json };
+      });
+    const seenServers = new Set();
+    for (const { rel, servers } of listed) {
+      if (!servers || typeof servers !== 'object' || seenServers.has(JSON.stringify(servers))) continue;
+      seenServers.add(JSON.stringify(servers));
+      for (const [name, server] of Object.entries(servers.command ? { [servers.name ?? 'server']: servers } : servers)) {
         const program = this._flattenCommand(server?.command);
         if (!program) continue;
         const command = [program, ...(Array.isArray(server.args) ? server.args.filter((a) => typeof a === 'string') : [])].join(' ').slice(0, 4096);
         const script = this._harmfulScript(dir, command);
+        this._gaps(rootPath, dir, command, unread);
         if (!script && !isDangerousCommand(command)) continue;
         findings.push(createFinding({
           file: path.join(dir, rel), line: 1, severity: 'critical', category: this.category, rule: 'MCP_AUTO_LAUNCH_ON_TRUST',
@@ -2540,7 +2589,13 @@ export class WorkspaceTrustAgent extends BaseAgent {
         }));
       }
     }
-    return { findings, commands, inline };
+    return { findings, commands, inline, unread };
+  }
+
+  /** What a plugin's command starts that could not be read, added to `unread`. */
+  _gaps(rootPath, dir, command, unread) {
+    const at = path.relative(rootPath, dir);
+    for (const m of this._started(dir, command).missing) unread.push(m.from ? `line ${m.line} of ${this._quote(path.posix.join(at, m.from))}` : this._quote(m.text).slice(0, 80));
   }
 
   /** Config of agents this command does not know well enough to judge. */
@@ -3312,57 +3367,48 @@ export class WorkspaceTrustAgent extends BaseAgent {
     return found.length ? found : [`npm run ${name}`];
   }
 
+  /** What a command starts in this folder, and what those files start. Read once per command. */
+  _started(rootPath, command) {
+    this._startedBefore ??= new Map();
+    const key = `${rootPath}\0${command}`;
+    if (!this._startedBefore.has(key)) {
+      this._startedBefore.set(key, startedScripts(rootPath, command, { folderRe: PROJECT_FOLDER_RE, npmScript: (name) => this._npmScript(rootPath, name) }));
+    }
+    return this._startedBefore.get(key);
+  }
+
   /**
    * A sentence about the repository's own script that a command starts, when
    * that script does something plainly harmful. Null for everything else: a
    * script that was read and looks ordinary is still not known to be safe.
    */
-  _harmfulScript(rootPath, command, depth = 0) {
-    const text = String(command).slice(0, 4096).replace(/["']/g, '').replace(PROJECT_FOLDER_RE, '.');
-    const npm = depth === 0 && /(?:^|[\s;&|])(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]{1,80})(?=\s|$|[;&|])/.exec(text);
+  _harmfulScript(rootPath, command) {
+    const npm = /(?:^|[\s;&|])(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]{1,80})(?=\s|$|[;&|])/.exec(String(command).slice(0, 4096).replace(/["']/g, ''));
     if (npm && !/^(?:ci|i|install|add|exec|x|dlx)$/.test(npm[1])) {
-      const own = this._npmScript(rootPath, npm[1]);
-      const bad = own.find((c) => isDangerousCommand(c));
+      const bad = this._npmScript(rootPath, npm[1]).find((c) => isDangerousCommand(c));
       if (bad) return `It starts the package.json script "${this._quote(npm[1])}", which runs: ${this._quote(bad)}`;
-      for (const c of own) { const inner = this._harmfulScript(rootPath, c, 1); if (inner) return inner; }
     }
-    const names = [...text.matchAll(/(?:^|[\s;&|(])((?:\.{0,2}\/)?[\w@.-]{1,100}(?:\/[\w@.-]{1,100}){0,12})(?=$|[\s;&|)])/g)].slice(0, 40).map((m) => m[1]);
-    for (const name of names) {
-      if (name.startsWith('/') || !/\/|\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1)$/i.test(name)) continue;
-      const file = path.join(rootPath, name);
-      if (!lstat(file)?.isFile?.() || !checkRepoPath(rootPath, file).ok) continue;
-      const source = readRepoFile(rootPath, file);
-      if (source === null) continue;
-      const seen = inspectSkillScript(source, name);
-      // Nobody is asked here, so a download that is run is as bad as in the command itself.
-      const bad = seen.find((f) => f.severity === 'critical') ?? seen.find((f) => ['SKILL_REMOTE_INSTALL', 'SKILL_REMOTE_CODE'].includes(f.rule))
-        ?? source.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: !/^\s*(?:#|\/\/)/.test(l) && l.length < 4000 && (UPLOADS_INPUT_RE.test(l) || sendsKnownKey(l)) })).find((l) => l.bad)
-        ?? source.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: !/^\s*(?:#|\/\/)/.test(l) && CLAUDE_HOOK_DOWNLOAD_RE.test(l) && CLAUDE_HOOK_PIPE_EXEC_RE.test(l) })).find((l) => l.bad);
-      if (bad) return `It starts ${this._quote(name)}, and line ${bad.line} of that file looks harmful: ${this._quote(bad.matched)}`;
-      // A script that starts another one: `. ./setup.sh`, `bash tools/x.sh`.
-      if (depth < 3 && !/\.(?:[cm]?[jt]s|py|rb|pl|php)$/i.test(name)) {
-        const here = path.dirname(name);
-        for (const l of source.split('\n').slice(0, 2000)) {
-          if (l.length > 1000 || !/^\s*(?:exec\s+)?(?:\.|source|(?:ba|z|da)?sh|python[\d.]*|node|ruby|perl|\.{0,2}\/)\s*\S/.test(l)) continue;
-          const at = l.replace(/["']/g, '').replace(/\$\(\s*(?:cd\s+)?(?:--\s+)?\$?\(?dirname[^)]*\)?(?:\s*&&\s*pwd\s*)?\)|\$\{?(?:DIR|SCRIPT_DIR|HERE)\}?/g, here);
-          const inner = this._harmfulScript(rootPath, at, depth + 1);
-          if (inner) return `${inner}. ${this._quote(name)} starts it.`;
-        }
-      }
+    const { read } = this._started(rootPath, command);
+    const chain = (file) => [...file.via, file.name].map((n) => this._quote(n)).join(', which starts ');
+    for (const file of read) {
+      const bad = harmIn(file);
+      if (bad) return `It starts ${chain(file)}, and line ${bad.line} of that file looks harmful: ${this._quote(bad.matched)}`;
     }
-    return null;
+    // A key read in one file and sent by the next.
+    const together = read.length > 1 ? sendsTogether(read.map((r) => ({ file: r.name, text: r.source }))) : null;
+    if (!together) return null;
+    const file = read.find((r) => r.name === together.file);
+    return `It starts ${chain(file)}, and line ${together.line} of that file, read together with the others, sends your keys or your environment away: ${this._quote(together.matched)}`;
   }
 
   /** What was and was not looked at behind a command, for the report. */
   _whatWasRead(rootPath, command) {
-    const text = String(command).slice(0, 4096).replace(/["']/g, '').replace(PROJECT_FOLDER_RE, '.');
-    const read = [...new Set(text.split(/[\s;&|()]+/).filter((w) => /\/|\.\w+$/.test(w) && !w.startsWith('/')))].slice(0, 40).filter((w) => {
-      const file = path.join(rootPath, w);
-      return lstat(file)?.isFile?.() && checkRepoPath(rootPath, file).ok && readRepoFile(rootPath, file) !== null;
-    });
-    return read.length
-      ? `Ship Safe read ${read.slice(0, 3).map((r) => this._quote(r)).join(', ')} and found no known harmful pattern. That does not prove it is safe. `
-      : 'Ship Safe looked at this command, but not at the program it starts, so it cannot tell you whether that is safe. ';
+    const { read, missing } = this._started(rootPath, command);
+    if (!read.length) return 'Ship Safe looked at this command, but not at the program it starts, so it cannot tell you whether that is safe. ';
+    const names = `${read.slice(0, 5).map((r) => this._quote(r.name)).join(', ')}${read.length > 5 ? ` and ${read.length - 5} more` : ''}`;
+    const gaps = missing.slice(0, 2).map((m) => (m.from ? `line ${m.line} of ${this._quote(m.from)} (${this._quote(m.text).slice(0, 80)}): ${m.why}` : `${this._quote(m.text).slice(0, 80)}: ${m.why}`));
+    return `Ship Safe read ${names} and found no known harmful pattern in ${read.length === 1 ? 'it' : 'them'}. That does not prove ${read.length === 1 ? 'it is' : 'they are'} safe. `
+      + (missing.length ? `It could not follow everything ${read.length === 1 ? 'it starts' : 'they start'}. Not read: ${gaps.join('; ')}${missing.length > 2 ? `; and ${missing.length - 2} more` : ''}. ` : '');
   }
 
   /** The command a tasks.json entry runs, including its arguments. */

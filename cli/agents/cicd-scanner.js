@@ -10,7 +10,7 @@
  */
 
 import { readRepoFile } from '../utils/fs-boundary.js';
-import { forkCheckout } from '../utils/fork-checkout.js';
+import { forkCheckout, keptApart } from '../utils/fork-checkout.js';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { loadTrustedBaseUrls, matchTrustedBaseUrl } from '../utils/base-url-trust.js';
@@ -44,7 +44,7 @@ const PATTERNS = [
     skipComments: true,
     // The trigger alone is safe and common: it runs the base branch's workflow.
     // It becomes an attack when the job also checks out the pull request.
-    isCodeMatch: ({ source }) => forkCheckout(source) !== null,
+    isCodeMatch: ({ source }) => forkCheckout(source) !== null && !keptApart(source),
     severity: 'critical',
     cwe: 'CWE-94',
     owasp: 'CICD-SEC-4',
@@ -1368,17 +1368,19 @@ export class CICDScanner extends BaseAgent {
     const checkout = hasPrTarget ? forkCheckout(content) : null;
 
     if (checkout) {
+      const apart = keptApart(content);
       const hit = { line: content.slice(0, checkout.index).split('\n').length, matched: checkout.text };
 
       findings.push(createFinding({
         file,
         line: hit.line,
-        severity: 'critical',
+        severity: apart ? 'high' : 'critical',
         category: this.category,
         rule: 'CICD_PR_TARGET_UNSAFE_CHECKOUT',
         title: 'pull_request_target checks out untrusted PR code',
         description:
-          '`pull_request_target` runs with base-repository privileges. This workflow then checks out code from the pull request head, which lets an external contributor place code inside a privileged job.',
+          '`pull_request_target` runs with base-repository privileges. This workflow then checks out code from the pull request head, which lets an external contributor place code inside a privileged job.'
+          + (apart ? ' It goes into a folder of its own, and Ship Safe saw nothing run from there, so check that this stays so.' : ''),
         matched: hit.matched,
         confidence: 'high',
         cwe: 'CWE-829',
@@ -1387,7 +1389,7 @@ export class CICDScanner extends BaseAgent {
           'Do not checkout or execute the PR head in `pull_request_target`. Use `pull_request` for untrusted code, or split the workflow so privileged jobs only consume reviewed, verified outputs.',
       }));
 
-      if (CODE_EXEC_AFTER_CHECKOUT_RE.test(content)) {
+      if (!apart && CODE_EXEC_AFTER_CHECKOUT_RE.test(content)) {
         const exec = firstMatchLine(content, [CODE_EXEC_AFTER_CHECKOUT_RE]);
         findings.push(createFinding({
           file,

@@ -243,7 +243,7 @@ export class VibeCodingAgent extends BaseAgent {
     for (const file of files) {
       const ext = path.extname(file).toLowerCase();
       // Only scan source code files
-      if (!['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
+      if (!['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs',
             '.py', '.rb', '.go', '.java', '.rs', '.php',
             '.vue', '.svelte', '.astro'].includes(ext)) continue;
 

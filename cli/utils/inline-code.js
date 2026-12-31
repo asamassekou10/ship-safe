@@ -34,6 +34,18 @@ export function splitInline(command) {
   };
 }
 
+/**
+ * The command with `powershell -EncodedCommand <base64>` written out. Windows
+ * hooks use that form to get around quoting, so what counts is what it says.
+ * Text that does not decode to a readable command is left as it is.
+ */
+export function decodePowershell(command) {
+  return command.replace(/(\b(?:powershell|pwsh)(?:\.exe)?\b[^\n;|&]*?)\s-e(?:c|n|nc|nco\w*)?\s+["']?([A-Za-z0-9+/]{16,}={0,2})["']?/gi, (all, program, code) => {
+    const text = Buffer.from(code, 'base64').toString('utf16le').trim();
+    return text && /^[\t\r\n\x20-\x7e]+$/.test(text) ? `${program} -Command ${text}` : all;
+  });
+}
+
 /** Whether inline code does something a reader should be stopped for. */
 export function inlineIsHarmful(code) {
   const plain = code.replace(/\\(["'`$])/g, '$1');

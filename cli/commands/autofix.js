@@ -298,7 +298,7 @@ export function applyInlineAnnotation(filePath, lineNum, fix) {
   if (idx > 0 && /ship-safe-fix/i.test(lines[idx - 1])) return;
 
   const indent = lines[idx].match(/^(\s*)/)?.[1] ?? '';
-  const isJs   = /\.(js|ts|jsx|tsx|mjs|cjs|java|c|cpp|cs|go|rs|swift|kt)$/.test(filePath);
+  const isJs   = /\.(js|ts|jsx|tsx|mjs|cjs|mts|cts|java|c|cpp|cs|go|rs|swift|kt)$/.test(filePath);
   const isPy   = /\.py$/.test(filePath);
 
   // Wrap fix in a structured annotation comment

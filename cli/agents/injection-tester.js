@@ -940,6 +940,20 @@ const PATTERNS = [
     fix: 'Use json_decode() instead, or validate input with allowed_classes option',
   },
 
+  {
+    rule: 'UNSAFE_DESERIALIZE_NODE',
+    title: 'Unsafe Deserialization: request value turned into objects that can hold code',
+    // node-serialize and its relatives rebuild functions from the text they are given.
+    regex: /\b(?:unserialize|deserialize)\s*\([^\n)]{0,80}?\b(?:req|request|ctx)\s*\.\s*(?:body|query|params|files?|cookies|headers|get)\b/g,
+    langs: ['js'],
+    isCodeMatch: ({ source }) => /["'](?:node-serialize|serialize-to-js|funcster|cryo|serialize-javascript)["']/.test(source),
+    severity: 'critical',
+    cwe: 'CWE-502',
+    owasp: 'A08:2021',
+    description: 'This library rebuilds functions from the text it is given, so whoever sends the request can run code on the server.',
+    fix: 'Use JSON.parse(), and check the shape of what comes out.',
+  },
+
   // ── Vibe Code Detection (AI-generated code with security gaps) ──────────
   // VIBE_TODO_AUTH and VIBE_TODO_VALIDATION used to be duplicated here. Both
   // are owned by vibe-coding-agent.js, which holds the VIBE_ prefix. Emitting
@@ -982,7 +996,7 @@ export class InjectionTester extends BaseAgent {
     const { rootPath, files } = context;
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs',
               '.py', '.rb', '.php', '.go', '.java'].includes(ext);
     });
 

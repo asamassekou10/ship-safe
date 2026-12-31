@@ -292,7 +292,7 @@ export function scanHigh(content) {
  */
 export function buildFixSuggestion(envVar, filePath) {
   const ext = filePath ? path.extname(filePath).toLowerCase() : '';
-  if (['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx'].includes(ext)) {
+  if (['.js', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.jsx'].includes(ext)) {
     return `process.env.${envVar}`;
   }
   if (ext === '.py') {

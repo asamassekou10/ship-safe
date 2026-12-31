@@ -71,15 +71,15 @@
       "id": "hermes-agent",
       "repo": "NousResearch/hermes-agent",
       "commit": "743dc94ab90adb0529bb233b8498c6fd6ee0e020",
-      "findings": 555,
-      "critical": 5,
+      "findings": 554,
+      "critical": 4,
       "high": 55,
       "score": 35.4,
       "grade": "F",
       "verdicts": {
         "confirmed": 4,
         "likely": 85,
-        "unknown": 303,
+        "unknown": 302,
         "refuted": 151
       }
     }
@@ -109,13 +109,13 @@
       "id": "DVWA",
       "repo": "digininja/DVWA",
       "commit": "d45ba3c4e7efa7f023f25f58ab4af9912c887057",
-      "findings": 99,
-      "critical": 33,
+      "findings": 95,
+      "critical": 29,
       "high": 23,
       "verdicts": {
         "confirmed": 0,
         "likely": 3,
-        "unknown": 85,
+        "unknown": 81,
         "refuted": 1
       },
       "mustDetect": [
@@ -129,10 +129,10 @@
   ],
   "summary": {
     "cleanProjects": 5,
-    "cleanFindings": 591,
-    "cleanCriticalFindings": 5,
+    "cleanFindings": 590,
+    "cleanCriticalFindings": 4,
     "vulnerableProjects": 2,
-    "vulnerableFindings": 152,
+    "vulnerableFindings": 148,
     "cleanConfirmed": 4,
     "cleanRefuted": 156,
     "vulnerableConfirmed": 7

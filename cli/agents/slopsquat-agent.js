@@ -67,7 +67,7 @@ export class SlopSquatAgent extends BaseAgent {
 
     for (const file of this.getFilesToScan(context)) {
       const ext = path.extname(file).toLowerCase();
-      if (!['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx'].includes(ext)) continue;
+      if (!['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'].includes(ext)) continue;
 
       const content = this.readFile(file);
       if (!content) continue;
