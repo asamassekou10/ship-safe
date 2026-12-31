@@ -18,7 +18,7 @@
 A repository can carry config that runs commands when a coding agent or editor opens it. See what would run, before you open it:
 
 ```bash
-npx ship-safe trust path/to/repo
+npx ship-safe@latest trust path/to/repo
 ```
 
 <p align="center">
@@ -34,7 +34,7 @@ If a hook or a task starts a script in the folder, that script is read for the s
 To check one skill before you install it:
 
 ```bash
-npx ship-safe scan-skill path/to/skill-folder
+npx ship-safe@latest scan-skill path/to/skill-folder
 ```
 
 It first lists what the skill asks for: tools, shell commands, file edits, acting without
@@ -45,12 +45,12 @@ If it showed you something you did not expect, a star helps other people find it
 ## Check the code
 
 ```bash
-npx ship-safe audit .
+npx ship-safe@latest audit .
 ```
 
 This runs 32 [agents](docs/agents.md) over your code, secrets, dependencies, CI workflows, containers and AI agent setup, then writes a plan of what to fix first. It keeps its history in a `.ship-safe/` folder and writes `ship-safe-report.html`, both inside the project, so you may want to ignore them in git (keep `.ship-safe/baseline.json` if you use a baseline). It runs on your machine and needs no account or API key. Add `--no-ai` to be sure nothing is sent to a model provider ([data flow](https://shipsafe.sh/security)).
 
-Needs Node.js 22.13+ or 24+.
+Needs Node.js 22.13+ or 24+. Keep `@latest` in the command: without it, `npx` on an older Node.js quietly runs an old version of Ship Safe that misses newer checks.
 
 ### What "critical" means
 
@@ -88,7 +88,7 @@ On four libraries with no known holes it reports 36 findings in total and no cri
 ### See the reasoning
 
 ```bash
-npx ship-safe investigate .
+npx ship-safe@latest investigate .
 ```
 
 Each finding ends as confirmed, likely, unresolved or refuted, with the lines it was decided from:
@@ -113,8 +113,8 @@ It follows values through JavaScript, TypeScript and Python, through objects and
 ### Fix
 
 ```bash
-npx ship-safe agent .     # plan, diff, ask, then write
-npx ship-safe undo        # take the last fix back
+npx ship-safe@latest agent .   # plan, diff, ask, then write
+npx ship-safe@latest undo      # take the last fix back
 ```
 
 Nothing is written before you approve the diff. Afterwards it scans again, which shows that the finding is gone and not that the hole is ([what a fix result means](docs/fix-verification.md)).
@@ -131,7 +131,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2   # lets ci see the base branch's ignore rules
-      - run: npx ship-safe ci . --sarif results.sarif
+      - run: npx ship-safe@latest ci . --sarif results.sarif
 ```
 
 `ci` fails on any critical finding and on a dependency with a critical known vulnerability. It follows values in JavaScript, TypeScript, Python and PHP. In other languages it looks for keys and a few known lines, so a project mostly in those gets "not rated" and no grade. Add `--fail-on-unchecked` if anything that was not checked should stop a build: a language like that, an ignored or very large file, or a test folder your own code loads.
@@ -140,9 +140,9 @@ To fail only on what a pull request adds, compare it with a report from the base
 
 ```bash
 # on the base branch
-npx ship-safe ci . --fail-on none --write-baseline-report /tmp/base.json
+npx ship-safe@latest ci . --fail-on none --write-baseline-report /tmp/base.json
 # on the pull request
-npx ship-safe ci . --base-report /tmp/base.json --fail-on high
+npx ship-safe@latest ci . --base-report /tmp/base.json --fail-on high
 ```
 
 The base report holds hashes, relative paths, rule names and your ignore rules, and no secrets. In a pull request only ignore rules, ignore comments and baselines that are already on the base branch count, so a change cannot hide its own code. Without a base report `ci` reads them from git on GitHub and GitLab, which needs the base commit in the checkout. When it is missing and there are such rules, `ci` says so. `ci` also says which code files it did not check or count. There is a [GitLab version](docs/examples/gitlab-security-workflow.yml), and a GitHub Action that comments on the changed lines:
@@ -175,7 +175,7 @@ password = get_password()  # ship-safe-ignore
 
 An ignore comment works on everything below critical. It cannot hide a critical, because an AI agent can write a comment as easily as a person can ([tests](cli/__tests__/cannot-hide-critical.test.js)). A critical that was lowered to high for lack of evidence stays in the report too. Ignored findings are counted in the report. To skip whole folders, list them in `.ship-safeignore`.
 
-If you read a critical and it is wrong, accept it with `npx ship-safe baseline .`, commit `.ship-safe/baseline.json` and run `ci --baseline`. If a later change makes it more serious, or lets outside input reach it, it counts again. This needs a baseline made with 12.0.0 or later. Please also [open an issue](https://github.com/asamassekou10/ship-safe/issues/new/choose). Those are the reports that help most.
+If you read a critical and it is wrong, accept it with `npx ship-safe@latest baseline .`, commit `.ship-safe/baseline.json` and run `ci --baseline`. If a later change makes it more serious, or lets outside input reach it, it counts again. This needs a baseline made with 12.0.0 or later. Please also [open an issue](https://github.com/asamassekou10/ship-safe/issues/new/choose). Those are the reports that help most.
 
 ## Other tools
 
@@ -186,7 +186,7 @@ Use Ship Safe next to CodeQL, Gitleaks, Semgrep and Trivy, not in place of them.
 - [All agents](docs/agents.md) and [LLM providers](docs/llm-providers.md)
 - [Hermes Agent coverage](docs/hermes-coverage-matrix.md), with what is not covered
 - Use it from [Claude Code](docs/integrations/claude-code.md), [Codex](docs/integrations/codex.md) or [Cursor](docs/integrations/cursor.md)
-- `npx ship-safe --help` lists every command
+- `npx ship-safe@latest --help` lists every command
 - JSON reports carry `schemaVersion: 1` and paths relative to the project
 - [Roadmap](ROADMAP.md) and [changelog](CHANGELOG.md)
 

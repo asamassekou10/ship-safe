@@ -58,7 +58,7 @@ export default class NoConsoleToken extends BaseAgent {
 You can scaffold this same shape with:
 
 ```bash
-npx ship-safe plugins new no-console-token
+npx ship-safe@latest plugins new no-console-token
 ```
 
 That writes a template to `.ship-safe/agents/no-console-token.js` with the required class shape already in place.
@@ -72,8 +72,8 @@ Loaded plugins register on the same orchestrator as the built-in agents and rece
 ## How to Run It Locally
 
 ```bash
-npx ship-safe plugins list
-npx ship-safe audit . --allow-plugins
+npx ship-safe@latest plugins list
+npx ship-safe@latest audit . --allow-plugins
 ```
 
 `plugins list` confirms Ship Safe sees your file before you run a full scan. `audit --allow-plugins` runs it for real; findings from a plugin appear in the normal report, labeled with the agent name you set in the constructor.
