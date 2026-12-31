@@ -203,7 +203,7 @@ program
 // -----------------------------------------------------------------------------
 program
   .command('agent [path]')
-  .description('Interactive security agent: scan, plan each fix, ask before changing, verify the fix worked')
+  .description('Interactive security agent: scan, plan fixes, ask before changing, then rescan for static evidence and regressions')
   .option('--plan-only', 'Generate plans for review but never write changes')
   .option('--severity <level>', 'Minimum severity to fix (critical|high|medium|low)', 'low')
   .option('--provider <name>', 'LLM provider: deepseek-flash | deepseek | openai | kimi | anthropic')
@@ -217,7 +217,7 @@ program
   .option('--sandbox', 'Require isolated verification (currently unsupported; exits without changes)')
   .option('--legacy', 'Use the legacy non-interactive Claude-only agent')
   .action((targetPath, options) => {
-    if (options.legacy) {
+    if (options.legacy && !options.sandbox) {
       return agentCommand(targetPath, options);
     }
     return agentFixCommand(targetPath, options);

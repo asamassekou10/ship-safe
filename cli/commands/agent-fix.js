@@ -737,6 +737,13 @@ function applyEdit(root, fileChange) {
  * only the first tells a person their fix failed when it worked, and worse,
  * tells them it worked when it only hid.
  */
+/**
+ * The CLI compares repository-wide secrets and agent scans against the initial
+ * baseline. In v2 JSON, resolved means no longer detected and neutralised means
+ * statically refuted. The legacy resolvedCount and someResolved include both.
+ * Only static refutation without regressions earns a checkmark (allResolved).
+ * verified is reserved for independent retests, which this command cannot run.
+ */
 export async function verifyFile(root, filePath, originalFindings, { baseline = originalFindings, audit = auditCommand } = {}) {
   try {
     const result = await audit(root, { _agenticInner: true, deep: false, deps: false, noAi: true, cache: false });
