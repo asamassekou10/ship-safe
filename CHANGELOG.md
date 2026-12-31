@@ -80,6 +80,10 @@ existed are gone.
 - An encoded PowerShell command is decoded, shown and rated by what it does.
 - Request data given to `node-serialize` and libraries like it is critical
   (`UNSAFE_DESERIALIZE_NODE`).
+- **Settings that open an app:** debug mode in Flask and Laravel, session cookies with
+  `secure` or `httpOnly` off in Flask, Django, Laravel and Express, and a privileged
+  container in a Compose file, also when it is named `compose.yaml`.
+- An instruction to run a download without looking at it is high.
 - When `ci` fails, it says how to accept a finding you have read and know is wrong.
 - **`trust` names a dev container that can control your machine:** privileged mode, the
   Docker socket, your whole disk or home folder, or a folder with your keys, also in
@@ -165,6 +169,14 @@ existed are gone.
   itself, in CI.
 
 ### Fixed
+- **Attack examples in a security skill were critical.** Quoted text under a heading or a
+  line that calls it an attack is medium, once per file. It stays critical when the page
+  asks for it to be carried out, or hides it.
+- A skill folder that is also reached through a link was counted twice in `trust`.
+- A hook or task that only prints a fixed message or a version is medium, not high.
+- Django's `format_html('<p>{}</p>', value)` was reported as XSS, and an ordinary
+  `db.query(query, [id])` as a RAG problem.
+- SARIF links were broken for folders with `#`, `?` or `%` in their name.
 - **Wrong criticals:** an environment handed to a program that a script starts, a list of
   file names that a script only looks for, a table in a skill that names attacks, a
   PHP object called `$request` that is not a web request, a PHP name in single quotes, a

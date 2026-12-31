@@ -17,6 +17,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { artifactUri } from '../utils/sarif.js';
 import chalk from 'chalk';
 import ora from 'ora';
 import { buildOrchestratorAsync, createGPTRedAgent } from '../agents/index.js';
@@ -416,7 +417,7 @@ function outputSARIF(findings, rootPath) {
         locations: [{
           physicalLocation: {
             artifactLocation: {
-              uri: path.relative(rootPath, f.file).replace(/\\/g, '/'),
+              uri: artifactUri(rootPath, f.file),
               uriBaseId: '%SRCROOT%',
             },
             region: { startLine: f.line, startColumn: f.column || 1 },

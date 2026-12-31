@@ -4,7 +4,7 @@
     {
       "id": "hermes",
       "role": "tuned-on",
-      "findings": 1546,
+      "findings": 1521,
       "high": 108,
       "criticals": [
         {
@@ -24,7 +24,7 @@
     {
       "id": "open-webui",
       "role": "tuned-on",
-      "findings": 181,
+      "findings": 180,
       "high": 8,
       "criticals": []
     },
@@ -45,14 +45,14 @@
     {
       "id": "paperless-ngx",
       "role": "tuned-on",
-      "findings": 61,
+      "findings": 58,
       "high": 3,
       "criticals": []
     },
     {
       "id": "uptime-kuma",
       "role": "round-1",
-      "findings": 163,
+      "findings": 162,
       "high": 20,
       "criticals": [
         {
@@ -71,14 +71,14 @@
     {
       "id": "Flowise",
       "role": "round-1",
-      "findings": 535,
+      "findings": 534,
       "high": 38,
       "criticals": []
     },
     {
       "id": "mealie",
       "role": "round-1",
-      "findings": 68,
+      "findings": 65,
       "high": 3,
       "criticals": []
     },
@@ -99,7 +99,7 @@
     {
       "id": "outline",
       "role": "round-2",
-      "findings": 209,
+      "findings": 207,
       "high": 24,
       "criticals": []
     },
@@ -134,28 +134,28 @@
     {
       "id": "wiki",
       "role": "round-3",
-      "findings": 165,
+      "findings": 167,
       "high": 21,
       "criticals": []
     },
     {
       "id": "documenso",
       "role": "round-3",
-      "findings": 308,
+      "findings": 314,
       "high": 11,
       "criticals": []
     },
     {
       "id": "saleor",
       "role": "round-3",
-      "findings": 39,
+      "findings": 34,
       "high": 3,
       "criticals": []
     },
     {
       "id": "khoj",
       "role": "round-3",
-      "findings": 169,
+      "findings": 170,
       "high": 7,
       "criticals": []
     },
@@ -250,8 +250,8 @@
     {
       "id": "pygoat",
       "role": "vulnerable",
-      "findings": 168,
-      "high": 20,
+      "findings": 165,
+      "high": 22,
       "criticals": [
         {
           "key": "AWS Access Key ID|dockerized_labs/sec_misconfig/app.py:58",

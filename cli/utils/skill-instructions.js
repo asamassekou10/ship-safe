@@ -267,7 +267,8 @@ export function findNoteworthy(text) {
     const line = full.slice(0, 4000);
     for (const { name, severity, re, find } of NOTEWORTHY) {
       const hit = find ? find(line) : re.exec(line);
-      if (hit && !FORBIDS.test(line.slice(0, hit.index)) && !LOOKS_FOR.test(line)) found.push({ name, severity, line: i + 1, matched: hit[0].trim().slice(0, 160) });
+      // Nobody installs from attacker.example. It is a sentence about an attack.
+      if (hit && !/\b(?:attacker|evil|malicious)[\w-]*\.\w/i.test(line) && !FORBIDS.test(line.slice(0, hit.index)) && !LOOKS_FOR.test(line)) found.push({ name, severity, line: i + 1, matched: hit[0].trim().slice(0, 160) });
     }
     const quiet = KEEPS_QUIET_RE.exec(line);
     if (quiet) found.push({ name: 'Asks the agent to keep something from you', severity: 'low', line: i + 1, matched: line.trim().slice(0, 160) });

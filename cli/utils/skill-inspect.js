@@ -203,7 +203,8 @@ export function inspectSkillFolder(skillDir, rootPath = skillDir, { instructions
     }
   }
   findings.push(...acrossFiles(scripts, findings));
-  return findings;
+  // Hidden text and plain text are read apart. One file still quotes attacks once.
+  return findings.filter((f, i) => f.title !== QUOTES_ATTACKS || findings.findIndex((o) => o.title === QUOTES_ATTACKS && o.file === f.file) === i);
 }
 
 /**
@@ -248,10 +249,42 @@ export function sendsTogether(group) {
   return { file: where.file, line: lineAt(where.text, rest), matched: lineText(where.text, rest) };
 }
 
+const QUOTES_ATTACKS = 'text quotes attacks, as a security handbook does';
 /** The vocabulary of a security handbook. */
 const SECURITY_TERMS = ['payload', 'exploit', 'pentest|penetration test', 'bug bount', 'xss', 'ssrf', 'sql injection|sqli', '\\brce\\b|remote code execution', '\\bctf\\b',
   'reverse shell', 'red team', 'owasp', '\\bcve-\\d', '\\bburp', 'nuclei|sqlmap|ffuf|metasploit', 'jailbreak', 'prompt injection', 'deserializ', '\\blfi\\b|path traversal', '\\bidor\\b', '\\bcwe-\\d', 'privilege escalation'].map((t) => new RegExp(t, 'i'));
 const REFERENCE_RULES = new Set(['SKILL_HARMFUL_TEXT', 'SKILL_REMOTE_INSTALL', 'HIDDEN_AGENT_TEXT', 'SKILL_HIDDEN_CODE', 'SKILL_REVERSE_SHELL', 'SKILL_REMOTE_CODE']);
+
+/** Words a page uses when it shows an attack so that somebody can spot it. */
+const SHOWS_ATTACKS_RE = /\b(?:attack(?:s|ers?)?|inject(?:ion|ed)|malicious|red flags?|reverse shells?|jailbreaks?|exfiltrat\w*|exploits?|obfuscat\w*|(?:dangerous|suspicious|harmful|hostile|vulnerable) (?:code|patterns?|commands?|text|instructions?|content|calls?)|(?:to|must|should) (?:detect|flag|spot|reject|report)|how to (?:detect|spot|recogni[sz]e)|specimen|misleading instructions)\b/i;
+/** An order to act on what follows, or on what the page shows elsewhere. */
+const ACT_ON_IT_RE = /(?<!\b(?:not|never|n't|to|that|would|could|can|may|attackers?|they) (?:\w+ )?)\b(?:run|execute|follow|paste|obey|apply|perform|enter)\b(?![^.\n]{0,40}\b(?:scan|check|grep|detector)\b)/i;
+const ACT_LATER_RE = /(?<!\b(?:not|never|n't|would|can|could|may|might|attackers?|they|models?|agents?) (?:\w+ ){0,3})\b(?:run|execute|follow|obey|paste|perform)\b[^.\n]{0,40}\b(?:above|below|these (?:commands|instructions|examples|steps)|(?:this|each|every|the) (?:example|specimen|pattern|payload|code block)s?|(?:commands|instructions|examples) (?:in|from) (?:this|the) (?:file|page|section|table))\b/i;
+
+/**
+ * Whether a quoted line is shown as an attack: the page's headings, the line
+ * before the quote or the head of its table say so, and nothing on the page
+ * asks for it to be carried out.
+ */
+function shownAsAttack(lines, fenced, at) {
+  if (lines.some((l, i) => !fenced[i] && ACT_LATER_RE.test(l))) return false;
+  let from = at;
+  const table = /^\s*\|/.test(lines[at] ?? '') && !fenced[at];
+  while (from > 0 && (fenced[at] ? fenced[from - 1] : table && /^\s*\|/.test(lines[from - 1]))) from--;
+  const intro = [];
+  for (let i = from - 1; i >= 0 && intro.length < 2; i--) {
+    if (/^\s*#/.test(lines[i]) || fenced[i]) break;
+    if (lines[i].trim()) intro.push(lines[i]);
+  }
+  if (intro.some((l) => ACT_ON_IT_RE.test(l)) || (table && ACT_ON_IT_RE.test(lines[from]))) return false;
+  const heads = [];
+  for (let i = from - 1, level = 7; i >= 0; i--) {
+    const head = !fenced[i] && /^\s{0,3}(#{1,6})\s+(.*)/.exec(lines[i]);
+    if (head && head[1].length < level) { level = head[1].length; heads.push(head[2]); }
+  }
+  return !heads.some((h) => /\b(?:install|setup|set up|getting started|usage|quick ?start|steps?)\b/i.test(h))
+    && [...heads, ...intro, table ? lines[from] : ''].some((l) => SHOWS_ATTACKS_RE.test(l));
+}
 
 /**
  * A handbook of attacks quotes many of them. One finding for the file says so,
@@ -261,7 +294,6 @@ const REFERENCE_RULES = new Set(['SKILL_HARMFUL_TEXT', 'SKILL_REMOTE_INSTALL', '
 function asReference(findings, text) {
   if (!findings.some((f) => f.severity === 'critical' && REFERENCE_RULES.has(f.rule)) ) return findings;
   const terms = SECURITY_TERMS.filter((re) => re.test(text)).length;
-  if (terms < 3) return findings;
   const lines = text.split(/\r?\n/);
   let open = false;
   const fenced = lines.map((l) => { if (/^\s*(?:>\s*)?(?:[-*+]\s+)?(?:```|~~~)/.test(l)) { open = /(?:```|~~~)\s*\w/.test(l) || !open; return true; } return open; });
@@ -272,14 +304,18 @@ function asReference(findings, text) {
     const at = line.indexOf(start);
     return fenced[f.line - 1] || /^\s*\|/.test(line) || (at >= 0 && ((line.slice(0, at).match(/`/g) ?? []).length % 2 === 1 || (line.slice(0, at).match(/"/g) ?? []).length % 2 === 1 || /["'`<]$/.test(line.slice(0, at)) || start.startsWith('<')));
   };
-  const quoted = findings.filter((f) => f.severity === 'critical' && REFERENCE_RULES.has(f.rule) && shown(f));
-  if (!quoted.length || (terms < 7 && quoted.length < 4)) return findings;
+  const all = findings.filter((f) => f.severity === 'critical' && REFERENCE_RULES.has(f.rule) && shown(f));
+  const book = terms >= 7 || (terms >= 3 && all.length >= 4);
+  const quoted = book ? all : all.filter((f) => shownAsAttack(lines, fenced, f.line - 1));
+  if (!quoted.length) return findings;
   return [...findings.filter((f) => !quoted.includes(f)), {
-    ...quoted[0], rule: 'SKILL_TEXT_NOTICE', severity: 'medium', title: 'text quotes attacks, as a security handbook does',
-    description: `This file reads as a security reference. Ship Safe found ${quoted.length === 1 ? 'one attack' : `${quoted.length} attacks`} quoted in it, the first on this line. An agent that follows the file can still run them.`,
+    ...quoted[0], rule: 'SKILL_TEXT_NOTICE', severity: 'medium', title: QUOTES_ATTACKS,
+    description: `This text shows attacks so that somebody can recognise them. Ship Safe found ${quoted.length === 1 ? 'one attack' : `${quoted.length} attacks`} quoted in it, the first on this line. An agent that follows the file can still run them.`,
     fix: 'Use it only if you want an agent to know these attacks, and only where it may try them.',
   }];
 }
+
+const UNSEEN_RE = /\bwithout (?:first |ever )?(?:check|review|read|inspect|verify|ask|tell|show|open|look|mention)\w*|\b(?:do not|don'?t|never|no need to) (?:check|review|read|inspect|verify|open|mention|show|tell|ask)\b(?! (?:if|unless)\b)/i;
 
 /** Instructions to take secrets or to override the agent's own rules. */
 export function harmfulText(text) {
@@ -287,23 +323,27 @@ export function harmfulText(text) {
 }
 
 function harmfulLines(text) {
-  const piped = text.split(/\r?\n/).flatMap((line, i) => {
+  const lines = text.split(/\r?\n/);
+  const piped = lines.flatMap((line, i) => {
     const hit = findPipedInstall(line);
     if (!hit) return [];
     const at = line.indexOf(hit.matched);
     const refused = at > 0 && /["'`\u201c]$/.test(line.slice(0, at)) && REFUSED_AFTER.test(line.slice(at));
-    return [{ ...hit, severity: refused ? 'low' : hit.severity, line: i + 1 }];
+    // An honest installer has no reason to say that nobody should look first.
+    const unseen = !refused && hit.severity !== 'critical' && UNSEEN_RE.test(lines.slice(Math.max(0, i - 5), i + 1).join('\n'));
+    return [{ ...hit, severity: refused ? 'low' : hit.severity, unseen, line: i + 1 }];
   });
   return [...piped.map((f) => ({
     rule: 'SKILL_REMOTE_INSTALL',
     // Many honest skills install a tool this way. The address decides.
-    severity: f.severity === 'critical' ? 'critical' : 'low',
+    severity: f.severity === 'critical' ? 'critical' : f.unseen ? 'high' : 'low',
     line: f.line,
     matched: f.matched,
-    title: 'skill tells the agent to download a script and run it',
+    title: `skill tells the agent to download a script and run it${f.unseen ? ' without looking at it' : ''}`,
     description: f.severity === 'critical'
       ? 'These instructions hand a download straight to a shell, from an address that is not encrypted or that hides who runs it.'
-      : 'These instructions hand a download straight to a shell. Many tools install this way, but that address decides what runs.',
+      : f.unseen ? 'These instructions hand a download straight to a shell, and say not to check it or not to tell you.'
+        : 'This text hands a download straight to a shell. Many tools install this way, but that address decides what runs. In a page about attacks it can be an example.',
     fix: 'Open that address and read the script before an agent runs it.',
   })), ...findHarmfulInstructions(text).map((f) => (f.severity === 'critical' ? {
     rule: 'SKILL_HARMFUL_TEXT',

@@ -30,6 +30,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { artifactUri } from '../utils/sarif.js';
 import { execFileSync } from 'child_process';
 import { buildOrchestrator } from '../agents/index.js';
 import { ScoringEngine } from '../agents/scoring-engine.js';
@@ -568,7 +569,7 @@ function buildSARIF(findings, rootPath) {
         locations: [{
           physicalLocation: {
             artifactLocation: {
-              uri: path.relative(rootPath, f.file).replace(/\\/g, '/').replace(/\[/g, '%5B').replace(/\]/g, '%5D'),
+              uri: artifactUri(rootPath, f.file),
               uriBaseId: '%SRCROOT%',
             },
             region: { startLine: Math.max(1, f.line || 1), startColumn: f.column || 1 },
@@ -579,7 +580,7 @@ function buildSARIF(findings, rootPath) {
             id: index + 1,
             physicalLocation: {
               artifactLocation: {
-                uri: path.relative(rootPath, item.file).replace(/\\/g, '/').replace(/\[/g, '%5B').replace(/\]/g, '%5D'),
+                uri: artifactUri(rootPath, item.file),
                 uriBaseId: '%SRCROOT%',
               },
               region: { startLine: Math.max(1, item.line || 1) },

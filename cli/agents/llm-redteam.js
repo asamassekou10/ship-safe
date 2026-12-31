@@ -205,6 +205,10 @@ const PATTERNS = [
     rule: 'LLM_RAG_NO_VALIDATION',
     title: 'RAG Pipeline Without Input Validation',
     regex: /(?:embed|embedding|vector|similarity_search|query)\s*\(\s*(?:req\.|request\.|body|query|params|input|user)/g,
+    // `db.query(query, [id])` is a database. `query(` needs a sign that something is retrieved for a model.
+    isCodeMatch: ({ line, match, source }) => !match[0].startsWith('query')
+      || (!/\b(?:db|pool|conn|connection|knex|sequelize|mysql|pg|sql|database|prisma)\w*\s*\.\s*$/i.test(line.slice(0, match.index))
+        && /pinecone|chroma|weaviate|qdrant|milvus|faiss|pgvector|llama_?index|langchain|embedding|vector_?(?:store|db|index|search)|retriev|similarity|\brag\b/i.test(source)),
     severity: 'medium',
     cwe: 'CWE-20',
     owasp: 'LLM08',

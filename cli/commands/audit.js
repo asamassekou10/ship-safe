@@ -14,6 +14,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { artifactUri } from '../utils/sarif.js';
 import chalk from 'chalk';
 import ora from 'ora';
 import fg from '../utils/glob.js';
@@ -1001,7 +1002,7 @@ async function outputSARIF(findings, rootPath) {
         message: { text: `${f.title}: ${f.description}` },
         locations: [{
           physicalLocation: {
-            artifactLocation: { uri: path.relative(rootPath, f.file).replace(/\\/g, '/'), uriBaseId: '%SRCROOT%' },
+            artifactLocation: { uri: artifactUri(rootPath, f.file), uriBaseId: '%SRCROOT%' },
             region: { startLine: f.line, startColumn: f.column || 1 },
           }
         }],
@@ -1009,7 +1010,7 @@ async function outputSARIF(findings, rootPath) {
           relatedLocations: (f.hermesBoundary?.evidence?.slice(1) || f.hermesCronLifecycle?.evidence || f.hermesCredentialFlow.evidence).map((item, index) => ({
             id: index + 1,
             physicalLocation: {
-              artifactLocation: { uri: path.relative(rootPath, item.file).replace(/\\/g, '/'), uriBaseId: '%SRCROOT%' },
+              artifactLocation: { uri: artifactUri(rootPath, item.file), uriBaseId: '%SRCROOT%' },
               region: { startLine: Math.max(1, item.line || 1) },
             },
             message: { text: item.role },

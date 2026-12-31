@@ -21,6 +21,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { artifactUri } from '../utils/sarif.js';
 import fg from '../utils/glob.js';
 import ora from 'ora';
 import chalk from 'chalk';
@@ -615,7 +616,7 @@ function outputSARIF(results, rootPath) {
           locations: [{
             physicalLocation: {
               artifactLocation: {
-                uri: path.relative(rootPath, file).replace(/\\/g, '/'),
+                uri: artifactUri(rootPath, file),
                 uriBaseId: '%SRCROOT%'
               },
               region: {

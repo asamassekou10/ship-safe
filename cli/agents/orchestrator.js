@@ -452,11 +452,12 @@ export class Orchestrator {
     for (const f of findings) if (f.cwe && !/^VIBE_/.test(f.rule) && !covered.has(weakness(f))) covered.set(weakness(f), f);
     // Two rules that see one fault from two sides: keep the one that is traced.
     const at = (f, re) => findings.find((o) => o.file === f.file && o.line === f.line && re.test(o.rule));
-    const SAME = [[/^API_PATH_IN_FILENAME$/, /^(?:PATH_TRAVERSAL_|PHP_UPLOAD_NAME$)/], [/^UNSAFE_DESERIALIZE/, /^PHP_CODE_EXECUTION$/]];
+    const SAME = [[/^API_PATH_IN_FILENAME$/, /^(?:PATH_TRAVERSAL_|PHP_UPLOAD_NAME$)/], [/^UNSAFE_DESERIALIZE/, /^PHP_CODE_EXECUTION$/],
+      [/^(?:DEBUG_MODE_PRODUCTION|VIBE_DEBUG_PRODUCTION)$/, /^(?:DJANGO_DEBUG_TRUE|APP_DEBUG_ON)$/], [/^APP_DEBUG_ON$/, /^DJANGO_DEBUG_TRUE$/]];
     const rank = ['critical', 'high', 'medium', 'low', 'info'];
     return findings.filter(f => {
       const pair = SAME.find(([own]) => own.test(f.rule));
-      const specific = pair ? at(f, pair[1]) : /^VIBE_/.test(f.rule) && f.cwe ? covered.get(weakness(f)) : null;
+      const specific = (pair && at(f, pair[1])) || (/^VIBE_/.test(f.rule) && f.cwe ? covered.get(weakness(f)) : null);
       if (specific) {
         // Merging two findings must not lose the more serious rating.
         if (rank.indexOf(f.severity) < rank.indexOf(specific.severity)) specific.severity = f.severity;

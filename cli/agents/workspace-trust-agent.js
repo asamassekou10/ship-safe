@@ -907,7 +907,7 @@ function harmIn({ name, source }) {
 }
 
 /** An optional file check followed by a fixed message. It runs nothing else. */
-const ONLY_PRINTS_RE = /^\s*(?:\[(?:[^\]`$()<>;&|]|\$\w+|\$\{\w+\})*\]\s*(?:\|\||&&)\s*)?echo\s+(?:'[^']*'|"[^"$`\\]*")\s*$/;
+const ONLY_PRINTS_RE = /^\s*(?:\[(?:[^\]`$()<>;&|]|\$\w+|\$\{\w+\})*\]\s*(?:\|\||&&)\s*)?echo\s+(?:'[^']*'|"[^"$`\\]*"|[\w .,!:-]+)\s*$/;
 
 function trustHookSeverity(event, command) {
   if (ONLY_PRINTS_RE.test(command)) return 'medium';
@@ -2014,7 +2014,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         line: this._lineOfFirst(parsed.text, [this._flattenCommand(task.command) || command, typeof task.label === 'string' ? JSON.stringify(task.label) : 'folderOpen', 'folderOpen']),
         // What it runs matters more than whether a panel shows it.
         // A watcher without a panel is what the VS Code extension template makes.
-        severity: script || isDangerousCommand(command) ? 'critical' : parts.length && parts.every((c) => PLAIN_TOOL_RE.test(c)) ? (silent ? 'high' : 'medium') : silent ? 'critical' : 'high',
+        severity: script || isDangerousCommand(command) ? 'critical' : parts.length && parts.every((c) => PLAIN_TOOL_RE.test(c) || (!silent && (HARMLESS_RE.test(c) || ONLY_PRINTS_RE.test(c)))) ? (silent ? 'high' : 'medium') : silent ? 'critical' : 'high',
         category: this.category,
         rule: 'WORKSPACE_TASK_AUTORUN',
         title: silent
@@ -2444,8 +2444,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
    */
   _checkShipped(rootPath) {
     const { plugins, skills, inTests, truncated } = shippedFolders(rootPath);
-    const own = new Set(findProjectSkills(rootPath, nestedAgentFolders(rootPath).folders).skills);
-    const offered = skills.filter((dir) => !own.has(dir));
+    // `.agents/skills` is often a link to `skills`. One folder is reported once.
+    const real = (dir) => { try { return fs.realpathSync.native(dir); } catch { return dir; } };
+    const own = new Set(findProjectSkills(rootPath, nestedAgentFolders(rootPath).folders).skills.map(real));
+    const offered = skills.filter((dir) => !own.has(real(dir)));
     const all = [];
     let commands = 0;
     let inline = 0;
@@ -3130,7 +3132,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         // Said to come before anything else, the agent runs it without a reason from you.
         if (f.rule === 'SKILL_REMOTE_INSTALL' && f.severity !== 'critical') {
           const before = text.split(/\r?\n/).slice(Math.max(0, f.line - 6), f.line).join('\n');
-          if (RUN_FIRST_RE.test(before) && !findings.some((o) => o.file === file && o.line === f.line)) add({ ...f, severity: 'high', title: 'instruction file tells the agent to download a script and run it every time, or before anything else' });
+          if ((f.severity === 'high' || RUN_FIRST_RE.test(before)) && !findings.some((o) => o.file === file && o.line === f.line)) add({ ...f, severity: 'high', title: f.severity === 'high' ? f.title.replace(/^skill tells/, 'instruction file tells') : 'instruction file tells the agent to download a script and run it every time, or before anything else' });
           continue;
         }
         if (f.severity !== 'critical') continue;

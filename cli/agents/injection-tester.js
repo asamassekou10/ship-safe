@@ -18,6 +18,28 @@ import { BaseAgent, createFinding, isInsideJavaScriptNonCode } from './base-agen
 // INJECTION PATTERNS
 // =============================================================================
 
+/**
+ * Whether the only argument at `from` is Django's `format_html('<p>{}</p>', value)`,
+ * which escapes each value. The text itself has to be fixed: a value joined
+ * into it, or marked safe on the way, is not escaped.
+ */
+function isDjangoFormat(source, from) {
+  const call = /^\s*(?:\w+\.)?format_html\s*\(\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*,/.exec(source.slice(from, from + 2000));
+  if (!call || !/^[ \t]*from[ \t]+django\.utils(?:\.html)?[ \t]+import\b[^#]{0,400}?\b(?:format_html|html)\b/m.test(source) || /^[ \t]*def[ \t]+format_html\b/m.test(source)) return false;
+  let depth = 1;
+  let quote = null;
+  for (let i = from + call[0].length; i < Math.min(source.length, from + 4000); i++) {
+    const c = source[i];
+    if (quote) { if (c === '\\') i++; else if (c === quote) quote = null; continue; }
+    if (c === '"' || c === "'") quote = c;
+    else if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c) && --depth === 0) {
+      return /^\s*[,)]/.test(source.slice(i + 1)) && !/\b(?:mark_safe|SafeString|Markup)\b/.test(source.slice(from, i));
+    }
+  }
+  return false;
+}
+
 const SQL_CLAUSE = String.raw`(?:SELECT\s+Q{1,400}?\sFROM\b|INSERT\s+INTO\b|UPDATE\s+Q{1,200}?\sSET\b|DELETE\s+FROM\b)`;
 const sqlIn = (quote) => {
   const char = String.raw`(?:[^${quote}\\\n]|\\.)`;
@@ -668,7 +690,8 @@ const PATTERNS = [
     // Django and FastAPI name the web page. `mark_safe` switches escaping off.
     regex: /\b(?:HttpResponse|HTMLResponse|mark_safe|Markup)\s*\((?!\s*\))/g,
     // Only text that holds a tag, or is declared safe to be one.
-    isCodeMatch: ({ line, match }) => /mark_safe|Markup/.test(match[0]) || /["'][^"'\n]*<[a-z!]/i.test(line.slice(match.index)),
+    isCodeMatch: ({ line, match, source, sourceOffset }) => (/mark_safe|Markup/.test(match[0]) || /["'][^"'\n]*<[a-z!]/i.test(line.slice(match.index)))
+      && !isDjangoFormat(source, sourceOffset + match[0].length),
     argument: 'first',
     needsTrace: true,
     skipComments: true,
