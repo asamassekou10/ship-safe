@@ -5,6 +5,7 @@
  * code written almost the same way. MUST_SHOW can be below critical but may
  * not vanish, not even with an ignore comment.
  */
+import { uncapped } from './helpers/uncapped.js';
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,7 +34,7 @@ function write(files) {
 }
 async function scan(files) {
   const dir = write(files);
-  return (await buildOrchestrator(dir, { quiet: true }).runAll(dir, { quiet: true })).findings;
+  return uncapped((await buildOrchestrator(dir, { quiet: true }).runAll(dir, { quiet: true })).findings);
 }
 const show = (findings) => findings.map((f) => `${f.severity}:${f.rule}@${f.line}`).join(' ') || 'no findings';
 

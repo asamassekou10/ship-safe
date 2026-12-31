@@ -7,14 +7,18 @@
  * be critical on its own, and on real applications most criticals were table
  * names, build scripts and functions with "mkdir" in their name.
  *
- * A critical finding now needs one of these:
+ * A critical finding now needs two things.
+ *
+ * Evidence, one of these:
  *
  *   1. outside input reaches the call: named on the line, or traced to it
  *   2. a secret in a known format, in code that is not a test or an example
  *   3. something runs, or hides text, when an agent opens a folder or a skill
  *   4. a setting that is the exposure, such as a public bucket
  *
- * Without that the finding stays, as `high`, and says why. Detectors that read
+ * And a rule that has earned it: see MAY_BE_CRITICAL below.
+ *
+ * Without both the finding stays, as `high`, and says why. Detectors that read
  * structure instead of one line (skills, hooks, MCP config, workspace trust)
  * already decide on evidence and are not touched here.
  */
@@ -64,6 +68,31 @@ export const NEEDS_OUTSIDE_INPUT = new Set([
   'UNSAFE_DESERIALIZE_UNSERIALIZE', 'UNSAFE_DESERIALIZE_YAML', 'VIBE_EVAL_INPUT', 'VIBE_NO_PARAMETERIZED_QUERY', 'VIBE_PATH_TRAVERSAL',
   'VIBE_PLACEHOLDER_KEY', 'VIBE_SECRET_IN_FRONTEND', 'VIBE_UNPROTECTED_ADMIN', 'WEAK_PASSWORD_HASH',
 ]);
+
+/**
+ * The rules that may say critical. A critical stops a build, so a rule is here
+ * because it, or one that looks for the same weakness, has been right on code
+ * we checked by hand, and not because the weakness sounds serious. On 54 apps, the rules left out here were wrong
+ * or only worth a look every time they called something critical in a
+ * maintained app. Among them: file paths, server-side requests, CORS, card
+ * numbers. Cloud and container settings are out because we have too few real
+ * cases to know.
+ *
+ * To add one, show that it is right: benchmarks/real-apps/README.md.
+ */
+export const MAY_BE_CRITICAL = new Set([
+  // Outside input that runs as a command, as code or as a query
+  'CMD_INJECTION_EXEC_CONCAT', 'CMD_INJECTION_EXEC_TEMPLATE', 'CMD_INJECTION_PYTHON_OS', 'CMD_INJECTION_SHELL_TRUE', 'PYTHON_SUBPROCESS_SHELL',
+  'CODE_INJECTION_EVAL', 'CODE_INJECTION_EVAL_GENERIC', 'CODE_INJECTION_NEW_FUNCTION', 'TEMPLATE_INJECTION',
+  'SQL_INJECTION_CONCAT', 'SQL_INJECTION_RAW', 'SQL_INJECTION_TEMPLATE_LITERAL', 'PYTHON_SQL_FSTRING', 'GO_SQL_SPRINTF', 'NOSQL_INJECTION_WHERE',
+  'UNSAFE_DESERIALIZE_NODE', 'UNSAFE_DESERIALIZE_PICKLE', 'UNSAFE_DESERIALIZE_YAML',
+  'PHP_CODE_EXECUTION', 'PHP_COMMAND_INJECTION', 'PHP_FILE_INCLUSION', 'PHP_SQL_INJECTION',
+  // A stranger's pull request or issue text that runs with the project's secrets
+  'CICD_SCRIPT_INJECTION', 'CICD_BRANCH_NAME_INJECTION', 'CICD_PR_TARGET_CHECKOUT', 'CICD_PR_TARGET_UNSAFE_CHECKOUT', 'CICD_PR_TARGET_EXECUTES_UNTRUSTED_CODE',
+]);
+
+/** What an agent, an install or a skill runs by itself. These read the whole file, and `trust` is measured on them. */
+const RUNS_BY_ITSELF = /^(?:WORKSPACE_|SKILL_|HIDDEN_AGENT_TEXT$|HERMES_SKILL_UNICODE_TAGS$|MEMORY_HIDDEN_UNICODE$|SUSPICIOUS_INSTALL_SCRIPT$|CLAUDE_HOOK_|AGENT_CFG_|WORM_|TROJAN_)/;
 
 /** Names that say a value is a model's answer. A model repeats what it reads. */
 const MODEL_ANSWER_RE = /\b(?:completion\w*|(?:llm|gpt|claude|ai|model)_?(?:Output|Response|Result|Text|Reply|Answer)|generated_?(?:Code|SQL|Query|Text|Command))\b/i;
@@ -151,6 +180,16 @@ export function hasCriticalEvidence(finding) {
 }
 
 /**
+ * Whether a value from outside is known to arrive here. Kept apart from the
+ * severity, because a finding can stay high while a change makes it reachable,
+ * and an accepted finding has to come back when that happens.
+ */
+function reachedFromOutside(finding) {
+  if (!finding.linePattern) return /^PHP_/.test(finding.rule) && !finding.viaMethod;
+  return finding.evidence?.verdict !== 'refuted' && !finding.uncheckedGuard && !finding.adminOnly && outsideValue(finding);
+}
+
+/**
  * Lower criticals that have no evidence behind them, and raise traced ones.
  *
  * A lowered finding stays in the report even when its line carries an ignore
@@ -164,6 +203,7 @@ export function requireCriticalEvidence(findings) {
   const kept = [];
   const built = new Set(findings.filter((f) => /SQL/.test(f.rule) && !f.needsTrace).map((f) => `${path.resolve(f.file)}:${f.line}`));
   for (const finding of findings) {
+    finding.outsideInput = reachedFromOutside(finding);
     if (finding.needsTrace && !tracedFromRequest(finding)) {
       if (!finding.uncheckedGuard || finding.evidence?.claims?.some((c) => c.rationale.includes(OPERATOR_CONTROLLED))) continue;
       // The request value gets here, past a check this cannot read. A function
@@ -185,6 +225,10 @@ export function requireCriticalEvidence(findings) {
       finding.severityNote = finding.adminOnly ? 'Lowered from critical: only an administrator of this app can call it.' : finding.uncheckedGuard
         ? `Lowered from critical. ${unread(finding.uncheckedGuard)}`
         : 'Lowered from critical: no outside input was traced to this line.';
+    }
+    if (finding.severity === 'critical' && !MAY_BE_CRITICAL.has(finding.rule) && !RUNS_BY_ITSELF.test(finding.rule)) {
+      finding.severity = 'high';
+      finding.severityNote = `${finding.outsideInput ? 'Outside input reaches this line. ' : ''}High at most: this kind of finding has not been right often enough on real apps to be critical.`;
     }
     // High means someone should look today. A pattern that depends on whose
     // value it is, or a rule that calls itself a guess, needs more than a match.

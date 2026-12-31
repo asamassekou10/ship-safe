@@ -1,6 +1,7 @@
 /**
  * What "critical" means: the pairs below differ only in the evidence.
  */
+import { uncapped } from './helpers/uncapped.js';
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,7 +21,7 @@ async function scan(files) {
     fs.writeFileSync(path.join(dir, name), body);
   }
   const { findings } = await buildOrchestrator(dir, { quiet: true }).runAll(dir, { quiet: true });
-  return findings;
+  return uncapped(findings);
 }
 const at = (findings, rule) => findings.filter((f) => f.rule === rule).map((f) => f.severity);
 

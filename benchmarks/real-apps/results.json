@@ -5,14 +5,16 @@
       "id": "hermes",
       "role": "tuned-on",
       "findings": 1521,
-      "high": 108,
+      "high": 110,
       "criticals": [
         {
-          "key": "PATH_TRAVERSAL_FS|scripts/whatsapp-bridge/bridge.js:1094",
-          "label": "false"
-        },
-        {
           "key": "PYTHON_SUBPROCESS_SHELL|.github/codeql/canaries/python/routes.py:80",
+          "label": "false"
+        }
+      ],
+      "labelledHigh": [
+        {
+          "key": "PATH_TRAVERSAL_FS|scripts/whatsapp-bridge/bridge.js:1094",
           "label": "false"
         },
         {
@@ -26,35 +28,40 @@
       "role": "tuned-on",
       "findings": 180,
       "high": 8,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "OpenHands",
       "role": "tuned-on",
       "findings": 186,
       "high": 11,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "excalidraw",
       "role": "tuned-on",
       "findings": 55,
       "high": 9,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "paperless-ngx",
       "role": "tuned-on",
       "findings": 58,
       "high": 3,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "uptime-kuma",
       "role": "round-1",
       "findings": 162,
-      "high": 20,
-      "criticals": [
+      "high": 21,
+      "criticals": [],
+      "labelledHigh": [
         {
           "key": "CORS_CREDENTIALS_WILDCARD|server/util.ts:585",
           "label": "look"
@@ -66,104 +73,118 @@
       "role": "round-1",
       "findings": 41,
       "high": 1,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "Flowise",
       "role": "round-1",
       "findings": 534,
       "high": 38,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "mealie",
       "role": "round-1",
       "findings": 65,
       "high": 3,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "BookStack",
       "role": "round-1",
       "findings": 86,
       "high": 0,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "actual",
       "role": "round-2",
       "findings": 226,
       "high": 19,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "outline",
       "role": "round-2",
-      "findings": 207,
+      "findings": 206,
       "high": 24,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "healthchecks",
       "role": "round-2",
       "findings": 63,
       "high": 1,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "wallabag",
       "role": "round-2",
       "findings": 37,
       "high": 5,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "mem0",
       "role": "round-2",
       "findings": 453,
       "high": 14,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "firefly-iii",
       "role": "round-3",
       "findings": 91,
       "high": 0,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "wiki",
       "role": "round-3",
       "findings": 167,
       "high": 21,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "documenso",
       "role": "round-3",
       "findings": 314,
       "high": 11,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "saleor",
       "role": "round-3",
       "findings": 34,
       "high": 3,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "khoj",
       "role": "round-3",
       "findings": 170,
       "high": 7,
-      "criticals": []
+      "criticals": [],
+      "labelledHigh": []
     },
     {
       "id": "juice-shop",
       "role": "vulnerable",
       "findings": 336,
-      "high": 40,
+      "high": 43,
       "criticals": [
         {
           "key": "Private Key Block|lib/insecurity.ts:21",
@@ -192,14 +213,6 @@
         {
           "key": "NOSQL_INJECTION_WHERE|routes/trackOrder.ts:18",
           "label": "real"
-        },
-        {
-          "key": "PATH_TRAVERSAL_FS|routes/vulnCodeFixes.ts:83",
-          "label": "false"
-        },
-        {
-          "key": "PATH_TRAVERSAL_FS|routes/vulnCodeSnippet.ts:90",
-          "label": "false"
         },
         {
           "key": "SQL_INJECTION_CONCAT|data/static/codefixes/dbSchemaChallenge_1.ts:5",
@@ -240,6 +253,20 @@
         {
           "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/unionSqlInjectionChallenge_1.ts:6",
           "label": "look"
+        }
+      ],
+      "labelledHigh": [
+        {
+          "key": "PATH_TRAVERSAL_FS|routes/vulnCodeFixes.ts:83",
+          "label": "false"
+        },
+        {
+          "key": "PATH_TRAVERSAL_FS|routes/vulnCodeSnippet.ts:90",
+          "label": "false"
+        },
+        {
+          "key": "SQL_INJECTION_TEMPLATE_LITERAL|data/static/codefixes/unionSqlInjectionChallenge_3.ts:10",
+          "label": "look"
         },
         {
           "key": "SSRF_USER_URL_FETCH|routes/profileImageUrlUpload.ts:24",
@@ -251,7 +278,7 @@
       "id": "pygoat",
       "role": "vulnerable",
       "findings": 165,
-      "high": 22,
+      "high": 24,
       "criticals": [
         {
           "key": "AWS Access Key ID|dockerized_labs/sec_misconfig/app.py:58",
@@ -280,7 +307,9 @@
         {
           "key": "PYTHON_SQL_FSTRING|dockerized_labs/sql_injection_lab/app.py:51",
           "label": "real"
-        },
+        }
+      ],
+      "labelledHigh": [
         {
           "key": "PATH_TRAVERSAL_FS|dockerized_labs/ssrf_lab/app.py:22",
           "label": "real"

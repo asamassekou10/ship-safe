@@ -731,6 +731,7 @@ function buildRemediationPlan(findings, depVulns, rootPath) {
         file: `${path.relative(rootPath, f.file).replace(/\\/g, '/')}:${f.line}`,
         action: f.aiFix || f.fix || f.description,
         effort: EFFORT_MAP[f.category] || 'medium',
+        note: ['critical', 'high'].includes(sev) ? f.severityNote : null,
         posture: f.posture || null,
       });
     }
@@ -860,6 +861,7 @@ function printReport(scoreResult, findings, depVulns, recon, plan, rootPath, fil
         chalk.gray(' → ') +
         chalk.green((item.action || '').slice(0, 70))
       );
+      if (item.note) console.log(chalk.gray(`      ${item.note}`));
       shown++;
     }
   } else {
@@ -917,6 +919,8 @@ async function outputJSON(scoreResult, findings, depVulns, recon, agentResults, 
         : path.relative(rootPath, f.file).replace(/\\/g, '/'),
       line: f.line, severity: f.severity, category: f.category,
       rule: f.rule, title: f.title, description: f.description, fix: f.fix,
+      ...(f.severityNote ? { severityNote: f.severityNote } : {}),
+      ...(f.outsideInput ? { outsideInput: true } : {}),
       ...(f.signatureState ? { signatureState: f.signatureState } : {}),
       cwe: f.cwe, owasp: f.owasp, scope: f.scope,
       codeScope: f.codeScope, evidenceLevel: f.evidenceLevel,

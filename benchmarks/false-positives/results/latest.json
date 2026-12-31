@@ -72,8 +72,8 @@
       "repo": "NousResearch/hermes-agent",
       "commit": "743dc94ab90adb0529bb233b8498c6fd6ee0e020",
       "findings": 546,
-      "critical": 4,
-      "high": 55,
+      "critical": 0,
+      "high": 59,
       "score": 35.4,
       "grade": "F",
       "verdicts": {
@@ -90,8 +90,8 @@
       "repo": "OWASP/NodeGoat",
       "commit": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
       "findings": 53,
-      "critical": 9,
-      "high": 4,
+      "critical": 8,
+      "high": 5,
       "verdicts": {
         "confirmed": 7,
         "likely": 14,
@@ -110,8 +110,8 @@
       "repo": "digininja/DVWA",
       "commit": "d45ba3c4e7efa7f023f25f58ab4af9912c887057",
       "findings": 96,
-      "critical": 29,
-      "high": 23,
+      "critical": 19,
+      "high": 33,
       "verdicts": {
         "confirmed": 0,
         "likely": 3,
@@ -130,7 +130,7 @@
   "summary": {
     "cleanProjects": 5,
     "cleanFindings": 582,
-    "cleanCriticalFindings": 4,
+    "cleanCriticalFindings": 0,
     "vulnerableProjects": 2,
     "vulnerableFindings": 149,
     "cleanConfirmed": 4,

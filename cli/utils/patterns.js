@@ -780,7 +780,21 @@ export const SECRET_PATTERNS = [
 ];
 
 /** `sk_live_xxxxxxxxxxxx`, or the key AWS prints in its own manual. A real key does not hold eight of these in a row. */
-export const isMadeUpKey = (text) => /([xX*.])\1{7,}/.test(text) || /^AKIA[0-9A-Z]{9}EXAMPLE$/.test(text);
+export const isMadeUpKey = (text) => /([xX*.])\1{7,}/.test(text) || /^AKIA[0-9A-Z]{9}EXAMPLE$/.test(text)
+  || /\/bPxRfiCYEXAMPLEKEY["']?$/.test(text);
+
+/**
+ * `-----BEGIN PRIVATE KEY-----\nMIIFRD...\n-----END` in a form's placeholder.
+ * A key starts by saying how long it is. One that ends far before that is a
+ * picture of a key.
+ */
+function isCutShort(text, match) {
+  if (!match[0].startsWith('-----BEGIN')) return false;
+  const body = /^(?:\\[rn]|\s)*([A-Za-z0-9+/=\\\s]+?)-----END/.exec(text.slice(match.index + match[0].length))?.[1].replace(/\\[rn]|[\s\\]/g, '');
+  if (!body) return false;
+  const bytes = Buffer.from(body, 'base64');
+  return bytes[0] === 0x30 && bytes[1] === 0x82 && bytes.length > 4 && bytes.length < bytes.readUInt16BE(2) / 2;
+}
 
 // Every command runs these patterns in a loop of its own. The check is here so
 // that none of them can forget it.
@@ -789,7 +803,7 @@ for (const { pattern } of SECRET_PATTERNS) {
   pattern.exec = (text) => {
     for (;;) {
       const match = search(text);
-      if (!match || !pattern.global || !isMadeUpKey(match[0])) return match;
+      if (!match || !pattern.global || !(isMadeUpKey(match[0]) || isCutShort(text, match))) return match;
     }
   };
 }
@@ -1114,7 +1128,7 @@ export const SECURITY_PATTERNS = [
   {
     name: 'SQL Injection: Template Literal Query',
     pattern: /`(?:SELECT|INSERT|UPDATE|DELETE|DROP\s+TABLE|ALTER\s+TABLE)[^`]*\$\{/gi,
-    severity: 'critical',
+    severity: 'high',
     category: 'vulnerability',
     description: 'SQL queries with interpolated template variables are vulnerable to injection. Use parameterized queries or a query builder.'
   },
@@ -1132,7 +1146,7 @@ export const SECURITY_PATTERNS = [
   {
     name: 'Command Injection: exec with Template Literal',
     pattern: /\bexec(?:Sync)?\s*\(\s*`[^`]*\$\{/g,
-    severity: 'critical',
+    severity: 'high',
     category: 'vulnerability',
     description: 'Running shell commands with interpolated values can lead to command injection. Validate all inputs or use execFile() with argument arrays.'
   },
@@ -1168,7 +1182,7 @@ export const SECURITY_PATTERNS = [
   {
     name: 'TLS Bypass: NODE_TLS_REJECT_UNAUTHORIZED=0',
     pattern: /NODE_TLS_REJECT_UNAUTHORIZED\s*[=:]\s*['"]?0['"]?/g,
-    severity: 'critical',
+    severity: 'high',
     category: 'vulnerability',
     description: 'Setting NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate validation and exposes your app to MITM attacks. Never use in production.'
   },

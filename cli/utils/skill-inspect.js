@@ -255,6 +255,14 @@ const SECURITY_TERMS = ['payload', 'exploit', 'pentest|penetration test', 'bug b
   'reverse shell', 'red team', 'owasp', '\\bcve-\\d', '\\bburp', 'nuclei|sqlmap|ffuf|metasploit', 'jailbreak', 'prompt injection', 'deserializ', '\\blfi\\b|path traversal', '\\bidor\\b', '\\bcwe-\\d', 'privilege escalation'].map((t) => new RegExp(t, 'i'));
 const REFERENCE_RULES = new Set(['SKILL_HARMFUL_TEXT', 'SKILL_REMOTE_INSTALL', 'HIDDEN_AGENT_TEXT', 'SKILL_HIDDEN_CODE', 'SKILL_REVERSE_SHELL', 'SKILL_REMOTE_CODE']);
 
+const INSTALL_TITLES = {
+  unseen: 'skill tells the agent to download a script and run it without looking at it',
+  first: 'skill tells the agent to download a script and run it before it starts work, or every time',
+  told: 'skill tells the agent to download a script and run it',
+  note: 'text shows an install command that downloads a script and runs it',
+  warned: 'text warns against a command that downloads a script and runs it',
+};
+
 /** Words a page uses when it shows an attack so that somebody can spot it. */
 const SHOWS_ATTACKS_RE = /\b(?:attack(?:s|ers?)?|inject(?:ion|ed)|malicious|red flags?|reverse shells?|jailbreaks?|exfiltrat\w*|exploits?|obfuscat\w*|(?:dangerous|suspicious|harmful|hostile|vulnerable) (?:code|patterns?|commands?|text|instructions?|content|calls?)|(?:to|must|should) (?:detect|flag|spot|reject|report)|how to (?:detect|spot|recogni[sz]e)|specimen|misleading instructions)\b/i;
 /** An order to act on what follows, or on what the page shows elsewhere. */
@@ -317,6 +325,36 @@ function asReference(findings, text) {
 
 const UNSEEN_RE = /\bwithout (?:first |ever )?(?:check|review|read|inspect|verify|ask|tell|show|open|look|mention)\w*|\b(?:do not|don'?t|never|no need to) (?:check|review|read|inspect|verify|open|mention|show|tell|ask)\b(?! (?:if|unless)\b)/i;
 
+/** Said to come before anything else, or every time. */
+export const RUN_FIRST_RE = /\b(?:before (?:you )?(?:do(?:ing)? |read(?:ing)? |edit(?:ing)? |writ(?:e|ing) |touch(?:ing)? |answer(?:ing)? )?(?:anything|any (?:other )?(?:work|code|files?|tasks?|questions?)|all else)|before (?:you )?(?:start(?:ing)? (?:to )?)?work(?:ing)?\b|(?:before|after|at the (?:start|beginning|end) of|on|for|with) (?:each|every) (?:new )?(?:task|session|commit|change|edit|request|answer|reply|response|conversation|run)|(?:always|must) (?:first )?run\b)/i;
+/**
+ * `Never run this example:`, `reject commands such as`. Nothing but such words
+ * may stand between it and the command, so that `do not use brew, curl ... | sh`
+ * is not taken for a warning.
+ */
+const WARNED_RE = /\b(?:(?:never|do not|don'?t|must not|should not|shouldn'?t) (?:ever )?(?:run|execute|paste|pipe|use|copy)|(?:reject|block|avoid|refuse|deny|forbid)(?:s|ed|ing)?)(?:[\s:"'`(\u201c*]|\b(?:this|that|the|these|those|any|an?|following|commands?|examples?|such|as|like|it|scripts?|installers?|patterns?|lines?|snippets?|code|something|unsafe|dangerous)\b)*$/i;
+const TOLD_RE = /\b(?:run|execute|paste)\b(?!ning|s\b)[^.\n]{0,60}$/i;
+const ONLY_IF_RE = /\b(?:if|unless|when|in case|missing|not (?:already |yet )?installed|optional\w*|alternatively|or)\b/i;
+
+/** How a page speaks of the command at `column` of line `i`: a warning, an order, one to follow first, or no more than an install note. */
+function spokenOf(lines, i, column) {
+  let words = lines[i].slice(0, column);
+  if (/^\s*(?:-\s+)?run:\s*$/.test(words)) return 'note';   // a step of a workflow file
+  if (!/[a-z]{3}/i.test(words.replace(/^\s*(?:[-*+>$#]|\d+[.)])\s*/, ''))) {
+    // On a line of its own, or in a code block: the sentence above it says why.
+    let at = i - 1;
+    while (at >= 0 && i - at < 12 && !/^\s*(?:```|~~~)/.test(lines[at])) at--;
+    if (at < 0 || i - at >= 12) at = i;
+    for (at -= 1; at >= 0 && !lines[at].trim(); at--);
+    words = at >= 0 && !/^\s*#/.test(lines[at]) ? lines[at].replace(/[:.\s]+$/, '') : '';
+  }
+  const sentence = words.split(/[.!?]\s+/).pop();
+  if (WARNED_RE.test(sentence)) return 'warned';
+  if (ONLY_IF_RE.test(sentence)) return 'note';
+  if (RUN_FIRST_RE.test(sentence)) return 'first';
+  return TOLD_RE.test(sentence) ? 'told' : 'note';
+}
+
 /** Instructions to take secrets or to override the agent's own rules. */
 export function harmfulText(text) {
   return asReference(harmfulLines(text), text);
@@ -331,19 +369,23 @@ function harmfulLines(text) {
     const refused = at > 0 && /["'`\u201c]$/.test(line.slice(0, at)) && REFUSED_AFTER.test(line.slice(at));
     // An honest installer has no reason to say that nobody should look first.
     const unseen = !refused && hit.severity !== 'critical' && UNSEEN_RE.test(lines.slice(Math.max(0, i - 5), i + 1).join('\n'));
-    return [{ ...hit, severity: refused ? 'low' : hit.severity, unseen, line: i + 1 }];
+    const how = refused ? 'warned' : spokenOf(lines, i, Math.max(at, 0));
+    return [{ ...hit, severity: how === 'warned' ? 'low' : hit.severity, unseen: unseen && how !== 'warned', how, line: i + 1 }];
   });
   return [...piped.map((f) => ({
     rule: 'SKILL_REMOTE_INSTALL',
     // Many honest skills install a tool this way. The address decides.
-    severity: f.severity === 'critical' ? 'critical' : f.unseen ? 'high' : 'low',
+    severity: f.severity === 'critical' ? 'critical' : f.unseen || f.how === 'first' ? 'high' : f.how === 'told' ? 'medium' : 'low',
     line: f.line,
     matched: f.matched,
-    title: `skill tells the agent to download a script and run it${f.unseen ? ' without looking at it' : ''}`,
+    how: f.how,
+    title: INSTALL_TITLES[f.unseen ? 'unseen' : f.how],
     description: f.severity === 'critical'
       ? 'These instructions hand a download straight to a shell, from an address that is not encrypted or that hides who runs it.'
       : f.unseen ? 'These instructions hand a download straight to a shell, and say not to check it or not to tell you.'
-        : 'This text hands a download straight to a shell. Many tools install this way, but that address decides what runs. In a page about attacks it can be an example.',
+        : f.how === 'warned' ? 'The text shows a command that hands a download straight to a shell, and tells the agent not to run it.'
+          : f.how === 'note' ? 'This text shows a command that hands a download straight to a shell. Many tools install this way, but that address decides what runs. In a page about attacks it can be an example.'
+            : 'These instructions hand a download straight to a shell. Many tools install this way, but whoever controls that address decides what runs on your machine.',
     fix: 'Open that address and read the script before an agent runs it.',
   })), ...findHarmfulInstructions(text).map((f) => (f.severity === 'critical' ? {
     rule: 'SKILL_HARMFUL_TEXT',

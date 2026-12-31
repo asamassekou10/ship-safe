@@ -1,4 +1,5 @@
 /** What was not checked is never called clean, and critical needs proof of harm. */
+import { uncapped } from './helpers/uncapped.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -24,7 +25,7 @@ function project(files, use) {
 }
 const cli = (args) => spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' } });
 const ci = (files, ...flags) => project(files, (dir) => { const r = cli(['ci', dir, '--no-deps', ...flags]); return { status: r.status, text: r.stdout + r.stderr }; });
-const found = (command, files, ...flags) => project(files, (dir) => JSON.parse(cli([command, dir, '--json', ...flags]).stdout).findings);
+const found = (command, files, ...flags) => project(files, (dir) => uncapped(JSON.parse(cli([command, dir, '--json', ...flags]).stdout).findings));
 const web = (files) => found('audit', files, '--no-ai', '--no-deps', '--no-cache');
 const HOLE = "const { exec } = require('child_process');\nconst app = require('express')();\napp.get('/r', (req, res) => { exec('ls ' + req.query.d, (e, o) => res.send(o)); });\n";
 

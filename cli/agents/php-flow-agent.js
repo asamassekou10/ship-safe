@@ -259,11 +259,16 @@ export class PhpFlowAgent extends BaseAgent {
         // `"https://api.example.com/" . $id`: the server is already chosen.
         if (sink.picksHost && /^\s*(['"])(?:Location:\s*)?(?:https?:\/\/[^/'"$.{]+\.[^/'"${]+[/?#:]|\/(?!\/)[^'"]?)/i.test(after)) continue;
         if (!REQUEST.test(after) && ![...tainted.keys()].some((name) => names(after, name))) continue;
+        // `$scheme->column()` on an object made from the request: the text is
+        // whatever that method returns, and this has not read it.
+        const viaMethod = sink.rule === 'PHP_SQL_INJECTION' && !REQUEST.test(after)
+          && [...tainted].every(([name, { built }]) => !names(after, name) || built || onlyAsksFor(after, name));
         const finding = createFinding({
-          file, line: i + 1, severity: sink.severity, category: this.category, rule: sink.rule, title: sink.title,
+          file, line: i + 1, severity: viaMethod ? 'high' : sink.severity, category: this.category, rule: sink.rule, title: sink.title,
           description: `A request value read on line ${origin.line} ${sink.what} on line ${i + 1}, with no escaping in between.`,
           matched: (lines[i] === this._written[i] ? statement : this._written[i]).trim().slice(0, 160), confidence: 'high', cwe: sink.cwe, owasp: sink.owasp, fix: sink.fix,
         });
+        if (viaMethod) Object.assign(finding, { viaMethod, severityNote: 'High, not critical: the text comes from a method that Ship Safe did not read.' });
         finding.codeContext = this._written.slice(Math.max(0, i - 3), i + 4).map((text, k) => {
           const n = Math.max(0, i - 3) + k + 1;
           return { line: n, text, highlight: n === i + 1 };
@@ -283,7 +288,8 @@ export class PhpFlowAgent extends BaseAgent {
       const cleaned = new Set([...from.cleaned, ...reported]);
       if (append && tainted.has(name)) for (const rule of cleaned) if (!tainted.get(name).cleaned.has(rule) && !reported.has(rule)) cleaned.delete(rule);
       for (const sink of SINKS) if (sink.safe.test(value)) cleaned.add(sink.rule);
-      tainted.set(name, { line: from.line, cleaned });
+      const built = !append && !REQUEST.test(value) && [...tainted].every(([other, origin]) => !names(value, other) || origin.built || onlyAsksFor(value, other));
+      tainted.set(name, { line: from.line, cleaned, built });
     } else if (!append) {
       tainted.delete(name);
     }
@@ -296,6 +302,9 @@ export class PhpFlowAgent extends BaseAgent {
     return null;
   }
 }
+
+/** `$scheme->column()`: only a method of the project's own on this object, not one that hands back request text. */
+const onlyAsksFor = (text, name) => !names(text.replace(new RegExp(`\\${name}->(?!(?:input|get|query|post|string|str|all|only|route|header|cookie|validated|safe|json|user|find|first|value|toArray)\\b)\\w+\\(`, 'g'), ''), name);
 
 const FUNCTION = /^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?([A-Za-z_]\w*)\s*\(/;
 const VALUE = String.raw`(\$\w+(?:\[\s*(?:'[^']*'|"[^"]*"|\w+)\s*\])*)`;

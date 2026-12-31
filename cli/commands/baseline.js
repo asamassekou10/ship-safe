@@ -21,7 +21,7 @@ import { isSuppressible } from '../agents/base-agent.js';
 import { SECRET_PATTERNS, SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE } from '../utils/patterns.js';
 import { isHighEntropyMatch } from '../utils/entropy.js';
 import { findingFingerprint } from '../utils/finding-fingerprint.js';
-import { compareFindingSets, snapshotFinding } from '../utils/finding-delta.js';
+import { compareFindingSets, severityIncreased, snapshotFinding } from '../utils/finding-delta.js';
 import fg from '../utils/glob.js';
 import { writeFileNoFollow } from '../utils/fs-boundary.js';
 import { secretSeverity } from '../utils/content-scope.js';
@@ -122,16 +122,35 @@ function saveBaseline(rootPath, findings) {
 
 /**
  * Filter out baselined findings. Returns only new findings.
+ *
+ * Accepting a finding accepts it as it was. When a later change makes it more
+ * serious, or outside input starts to reach it, it is a new decision and comes
+ * back. So does a second copy of the same line.
  */
 export function filterBaseline(findings, rootPath) {
   const baseline = loadBaseline(rootPath);
   if (!baseline) return findings;
 
   const baseSet = new Set(baseline.fingerprints);
-  return findings.filter(f => (
-    !baseSet.has(findingFingerprint(f, rootPath))
-    && !baseSet.has(legacyFingerprint(f, rootPath))
-  ));
+  const accepted = new Map();
+  for (const snapshot of Array.isArray(baseline.findingSnapshots) ? baseline.findingSnapshots : []) {
+    if (!accepted.has(snapshot.fingerprint)) accepted.set(snapshot.fingerprint, []);
+    accepted.get(snapshot.fingerprint).push(snapshot);
+  }
+  return findings.filter(f => {
+    const id = findingFingerprint(f, rootPath);
+    const known = accepted.get(id);
+    if (known) {
+      const at = known.findIndex((snapshot) => !severityIncreased(snapshot, f));
+      if (at === -1) {
+        f.worseThanAccepted = known.length > 0;
+        return true;
+      }
+      known.splice(at, 1);
+      return false;
+    }
+    return !baseSet.has(id) && !baseSet.has(legacyFingerprint(f, rootPath));
+  });
 }
 
 /**

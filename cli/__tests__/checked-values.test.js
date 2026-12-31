@@ -6,6 +6,7 @@
  * wrong value, one that only logs, a pattern without `^`.
  */
 
+import { uncapped } from './helpers/uncapped.js';
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -37,7 +38,7 @@ async function serious(ext, code, more = {}) {
   const found = [];
   for (const Agent of [InjectionTester, PhpFlowAgent, SSRFProber]) found.push(...await new Agent().analyze(context));
   new DataflowInvestigator().investigate(found, { rootPath: dir, files });
-  return requireCriticalEvidence(found).filter((f) => ['critical', 'high'].includes(f.severity));
+  return uncapped(requireCriticalEvidence(found)).filter((f) => ['critical', 'high'].includes(f.severity));
 }
 
 const route = (body) => `const express = require('express');
@@ -222,7 +223,7 @@ describe('values that pass through the project\'s own functions', () => {
     try {
       for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
       const out = spawnSync(process.execPath, [BIN, 'audit', dir, '--json', '--no-ai', '--no-deps', '--no-cache'], { encoding: 'utf8', maxBuffer: 1 << 26 });
-      return JSON.parse(out.stdout).findings.filter((f) => f.file.endsWith(target) && /PATH_TRAVERSAL_FS/.test(f.rule)).map((f) => f.severity);
+      return uncapped(JSON.parse(out.stdout).findings).filter((f) => f.file.endsWith(target) && /PATH_TRAVERSAL_FS/.test(f.rule)).map((f) => f.severity);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   };
   const route = (line, extra = '') => `import fs from 'fs';\nimport path from 'path';\nimport { pick } from './lib.js';\n${extra}export function handler(req, res) {\n  ${line}\n  fs.readFile(file, (e, d) => res.send(d));\n}\n`;
@@ -247,7 +248,7 @@ describe('unsafe and safe pairs from an outside set', () => {
     try {
       fs.writeFileSync(path.join(dir, name), text);
       const out = spawnSync(process.execPath, [BIN, 'audit', dir, '--json', '--no-ai', '--no-deps', '--no-cache'], { encoding: 'utf8', maxBuffer: 1 << 26 });
-      return JSON.parse(out.stdout).findings.some((f) => rule.test(f.rule) && f.severity === 'critical');
+      return uncapped(JSON.parse(out.stdout).findings).some((f) => rule.test(f.rule) && f.severity === 'critical');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   };
   const pair = (title, name, rule, unsafe, safe) => it(title, () => {

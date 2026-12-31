@@ -200,7 +200,7 @@ const PATTERNS = [
   {
     rule: 'VIBE_PATH_TRAVERSAL',
     title: 'Vibe Code: User Input in File Path',
-    regex: /(?:readFile|writeFile|createReadStream|createWriteStream|open|access)\s*\(\s*(?:req\.|request\.|body\.|params\.|query\.|`[^`]*\$\{(?:req|request|params|query|body))/g,
+    regex: /(?:readFile|writeFile|createReadStream|createWriteStream|(?<!(?:window|indexedDB|xhr|dialog|modal)\.)\bopen|access)\s*\(\s*(?:req\.|request\.|body\.|params\.|query\.|`[^`]*\$\{(?:req|request|params|query|body))/g,
     // The upload middleware picks this path, not the person uploading.
     isCodeMatch: ({ line, match }) => !/^[^(]*\(\s*(?:req|request)\.files?\b[^,)]*\.path\s*[,)]/.test(line.slice(match.index)),
     severity: 'critical',

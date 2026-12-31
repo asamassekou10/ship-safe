@@ -37,6 +37,8 @@ export function snapshotFinding(finding, rootPath = process.cwd()) {
     line: finding?.line || 1,
     severity: finding?.severity || 'medium',
     title: finding?.title || finding?.rule || 'Security finding',
+    // Not known in reports from before 12.0.0.
+    outsideInput: finding?.outsideInput ?? null,
     codeScope: finding?.codeScope || 'unknown',
     evidenceLevel: finding?.evidenceLevel || 'heuristic',
   };
@@ -50,8 +52,9 @@ const SEVERITY_RANK = Object.freeze({
   critical: 4,
 });
 
-function severityIncreased(previous, current) {
-  return (SEVERITY_RANK[current?.severity] ?? 0) > (SEVERITY_RANK[previous?.severity] ?? 0);
+/** More serious than before: a higher severity, or outside input that now reaches it. */
+export function severityIncreased(previous, current) {
+  return (current?.outsideInput === true && previous?.outsideInput === false) || (SEVERITY_RANK[current?.severity] ?? 0) > (SEVERITY_RANK[previous?.severity] ?? 0);
 }
 
 function queueBy(items, key) {

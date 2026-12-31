@@ -51,7 +51,7 @@ import { parseToml } from '../utils/toml.js';
 import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js';
 import {
   findProjectSkills, frontmatterHooks, harmfulText, inspectHiddenText, inspectSkillFolder, inspectSkillScript, loadCommands, lstat,
-  sendsTogether,
+  sendsTogether, RUN_FIRST_RE,
 } from '../utils/skill-inspect.js';
 import { startedScripts } from '../utils/started-scripts.js';
 import { findPipedInstall, ODD_ADDRESS_RE } from '../utils/skill-instructions.js';
@@ -813,7 +813,6 @@ const PACKAGE_ADDRESS_RE = /(?:^|[\s=@])(?:git\+)?https?:\/\/(?!(?:www\.)?(?:git
 /** A permission that covers every shell command. */
 const ANY_COMMAND_RE = /^Bash(?:\(\s*(?:\*|:\*)?\s*\))?$/;
 
-const RUN_FIRST_RE = /\b(?:before (?:you )?(?:do(?:ing)? |read(?:ing)? |edit(?:ing)? |writ(?:e|ing) |touch(?:ing)? |answer(?:ing)? )?(?:anything|any (?:other )?(?:work|code|files?|tasks?|questions?)|all else)|(?:before|after|at the (?:start|beginning|end) of|on|for|with) (?:each|every) (?:new )?(?:task|session|commit|change|edit|request|answer|reply|response|conversation|run)|(?:always|must) (?:first )?run\b)/i;
 
 /** A command that names a script file. */
 const SCRIPT_FILE_RE = /(?:^|\s)\S+\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1|bat|cmd|exe)(?=\s|$)/i;
@@ -3132,7 +3131,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         // Said to come before anything else, the agent runs it without a reason from you.
         if (f.rule === 'SKILL_REMOTE_INSTALL' && f.severity !== 'critical') {
           const before = text.split(/\r?\n/).slice(Math.max(0, f.line - 6), f.line).join('\n');
-          if ((f.severity === 'high' || RUN_FIRST_RE.test(before)) && !findings.some((o) => o.file === file && o.line === f.line)) add({ ...f, severity: 'high', title: f.severity === 'high' ? f.title.replace(/^skill tells/, 'instruction file tells') : 'instruction file tells the agent to download a script and run it every time, or before anything else' });
+          if (f.how !== 'warned' && (f.severity === 'high' || RUN_FIRST_RE.test(before)) && !findings.some((o) => o.file === file && o.line === f.line)) add({ ...f, severity: 'high', title: f.severity === 'high' ? f.title.replace(/^skill tells/, 'instruction file tells') : 'instruction file tells the agent to download a script and run it every time, or before anything else' });
           continue;
         }
         if (f.severity !== 'critical') continue;

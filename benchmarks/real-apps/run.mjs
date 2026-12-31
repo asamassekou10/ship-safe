@@ -10,7 +10,7 @@
  *   false   wrong, or nothing to act on
  *
  * A critical with no label fails the run, so a rule change cannot add noise
- * without someone reading it. A critical labelled `real` that is no longer
+ * without someone reading it. A finding labelled `real` that is no longer
  * reported fails it too, so quiet cannot be bought by missing things.
  *
  *   node benchmarks/real-apps/run.mjs --clone            fetch the pinned apps
@@ -72,11 +72,13 @@ await Promise.all(Array.from({ length: 4 }, async () => {
       fs.mkdirSync(option('--reports'), { recursive: true });
       fs.writeFileSync(path.join(option('--reports'), `${app.id}.json`), JSON.stringify(report));
     }
-    const criticals = report.findings.filter((f) => f.severity === 'critical').map((f) => {
+    const at = (severity) => report.findings.filter((f) => f.severity === severity).map((f) => {
       const key = `${f.rule || f.title}|${path.relative(path.join(source, app.id), path.resolve(source, app.id, f.file)).replaceAll('\\', '/')}:${f.line}`;
       return { key, label: labels[app.id]?.[key]?.label || 'unlabelled' };
     });
-    results.push({ id: app.id, role: app.role, findings: report.findings.length, high: report.findings.filter((f) => f.severity === 'high').length, criticals });
+    // Labelled as a critical once, and high now: its rule may not be critical any more.
+    const labelledHigh = at('high').filter((c) => c.label !== 'unlabelled');
+    results.push({ id: app.id, role: app.role, findings: report.findings.length, high: report.findings.filter((f) => f.severity === 'high').length, criticals: at('critical'), labelledHigh });
   }
 }));
 results.sort((a, b) => apps.findIndex((x) => x.id === a.id) - apps.findIndex((x) => x.id === b.id));
@@ -89,7 +91,8 @@ for (const role of [...new Set(apps.map((a) => a.role))]) {
   for (const r of group) {
     console.log(`  ${r.id.padEnd(15)} ${String(r.findings).padStart(5)} findings, ${r.criticals.length} critical: ${count(r.criticals, 'real')} real, ${count(r.criticals, 'look')} worth a look, ${count(r.criticals, 'false')} false`);
     for (const c of r.criticals.filter((x) => x.label === 'unlabelled')) { console.log(`    no label: ${c.key}`); failed = true; }
-    const found = new Set(r.criticals.map((c) => c.key));
+    const found = new Set([...r.criticals, ...r.labelledHigh].map((c) => c.key));
+    if (r.labelledHigh.length) console.log(`    high now: ${count(r.labelledHigh, 'real')} real, ${count(r.labelledHigh, 'look')} worth a look, ${count(r.labelledHigh, 'false')} false`);
     for (const [key, { label }] of Object.entries(labels[r.id] ?? {})) {
       if (label === 'real' && !found.has(key)) { console.log(`    no longer reported: ${key}`); failed = true; }
     }

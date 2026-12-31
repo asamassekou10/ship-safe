@@ -207,10 +207,12 @@ export async function ciCommand(targetPath = '.', options = {}) {
 
   // Apply baseline filter
   let inBaseline = 0;
+  let worse = 0;
   if (options.baseline && !baselineChanged) {
     const before = allFindings.length;
     allFindings = filterBaseline(allFindings, absolutePath);
     inBaseline = before - allFindings.length;
+    worse = allFindings.filter((f) => f.worseThanAccepted).length;
   }
   allFindings = resolveCodeScopes(allFindings.map(normalizeFindingMetadata), absolutePath);
 
@@ -392,8 +394,9 @@ export async function ciCommand(targetPath = '.', options = {}) {
       if (blockingDeps.length > MAX_LISTED) console.log(`  and ${blockingDeps.length - MAX_LISTED} more. Run \`ship-safe deps\` for all of them.`);
     }
     if (!depsCompared) console.log(`[ship-safe] Not counted: ${depVulns.length} vulnerable package(s). ${options.baseline ? 'A baseline does not cover packages' : 'The base report has no packages to compare with, so make it without --no-deps'}.`);
-    const passed = failOn && !failOnVerdict ? postureFindings(introducedFindings, { includeNonProduction: options.includeTests }).filter((f) => f.severity === 'high' && !blocking.includes(f)).length : 0;
-    if (passed) console.log(`[ship-safe] ${passed} ${prDelta ? 'introduced ' : ''}high finding(s) do not fail this check. See them with \`ship-safe audit\`, or use --fail-on high.`);
+    const passed = failOn && !failOnVerdict ? postureFindings(introducedFindings, { includeNonProduction: options.includeTests }).filter((f) => f.severity === 'high' && !blocking.includes(f)) : [];
+    const reached = passed.filter((f) => f.outsideInput).length;
+    if (passed.length) console.log(`[ship-safe] ${passed.length} ${prDelta ? 'introduced ' : ''}high finding(s) do not fail this check${reached ? `, and outside input reaches ${reached} of them` : ''}. See them with \`ship-safe audit\`, or use --fail-on high.`);
     if (refusedMarks()) console.log(`[ship-safe] This change adds or edits ${refusedMarks()} line(s) with a ship-safe-ignore comment. Not used here: only comments on the base branch count.`);
     if (baselineChanged) console.log('[ship-safe] This change adds or edits the baseline file. Not used here, so every finding counts.');
 
@@ -402,6 +405,7 @@ export async function ciCommand(targetPath = '.', options = {}) {
     }
     if (rulesUnknown) console.log('[ship-safe] The base report does not say which ignore rules and comments the base branch has, so one that this change adds can hide findings. Make a new base report with this version.');
     if (unproven) console.log('[ship-safe] This is a pull request, and the base branch is not in this checkout. The ignore rules and comments used here can be ones this change adds, and those can hide findings. Check out with `fetch-depth: 2`, or use --base-report.');
+    if (worse) console.log(`[ship-safe] Counted again: ${worse} finding(s) you accepted in the baseline are more serious now`);
     if (inBaseline > 0) console.log(`[ship-safe] Not counted: ${inBaseline} finding(s) in the baseline`);
     if (prDelta?.counts.uncertain > 0) console.log(`[ship-safe] Not counted: ${prDelta.counts.uncertain} finding(s) that could not be matched to the base branch`);
     for (const line of [...describeCoverage(coverage), ...describeLeftOut(left)]) console.log(`[ship-safe] ${line}`);

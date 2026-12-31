@@ -13,10 +13,12 @@ to hide from the scanner are closed, and checks for a Hermes API that never
 existed are gone.
 
 ### Changed: this can change your CI result
-- **A critical finding needs something behind it:** outside input that reaches a
-  dangerous call, a secret in a known provider's format, something that runs or
-  hides text when an agent opens a folder, or a setting that is the exposure
-  itself. Without that, a finding is high at most and says why. `ci` fails on
+- **A critical finding needs proof, and a rule that has been right before:** outside
+  input that runs as a command, code or a query, a secret in a known provider's format,
+  a stranger's pull request that runs with your CI secrets, or something that runs or
+  hides text when an agent opens a folder. Everything else is high at most and says
+  why. **This includes real holes** such as a request value that picks a file or an
+  address, CORS settings and public buckets, because those rules were wrong too often. `ci` fails on
   critical by default, so some builds that failed will pass. Use
   `--fail-on high` to keep the stricter gate.
 - **Some findings go up.** `eval`, `shell=True`, joined SQL, `$where` and
@@ -69,7 +71,7 @@ existed are gone.
 - **`.txt` files count.** They were treated as documentation, so a key in
   `credentials.txt` or a problem in `requirements.txt` never failed `ci`.
 - An ignore comment no longer hides a critical that was lowered to high.
-- `rk_live_` Stripe keys are critical. `NODE_TLS_REJECT_UNAUTHORIZED=0` still is.
+- `rk_live_` Stripe keys are critical. `NODE_TLS_REJECT_UNAUTHORIZED=0` is high now.
 
 ### Added
 - **`trust` follows a script to the scripts it starts,** and to those they start, in shell,
@@ -169,6 +171,20 @@ existed are gone.
   itself, in CI.
 
 ### Fixed
+- **`ci --baseline` could pass a hole.** An accepted finding stayed accepted when a later
+  change let a request reach it. It counts again now, also with `--base-report`. Make a
+  new baseline with this version, because an old one does not hold enough to tell.
+- **Packages below the top folder were skipped without a word,** such as
+  `api/requirements.txt` beside a clean `package.json`. They are named now, and
+  `--fail-on-unchecked` fails on them.
+- **The reason a finding was lowered was never shown.** `audit` prints it, and it is in
+  the JSON (`severityNote`, `outsideInput`) and the HTML report.
+- **`scan-skill` and `trust` said the same about an order and a warning.** "Run this
+  download before working" is high, a plain order is medium, an install note is low, and
+  "never run this" is low and called a warning.
+- Wrong criticals: the secret key in AWS's manual, a cut-off private key in a form,
+  `from_string` of a class that is no template engine, `window.open`, a link to `.env`
+  inside the project, and SQL text from a method of the project's own.
 - **Attack examples in a security skill were critical.** Quoted text under a heading or a
   line that calls it an attack is medium, once per file. It stays critical when the page
   asks for it to be carried out, or hides it.

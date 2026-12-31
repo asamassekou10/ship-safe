@@ -4,6 +4,7 @@
  * passed between functions and files, and request values from more frameworks.
  */
 
+import { uncapped } from './helpers/uncapped.js';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
@@ -33,7 +34,7 @@ function folder(files) {
 const audit = (files) => {
   // It exits 1 when there is a critical finding, so the status is not checked here.
   const { stdout } = spawnSync(process.execPath, [CLI, 'audit', folder(files), '--json', '--no-ai', '--no-deps', '--no-cache'], { encoding: 'utf8', maxBuffer: 1e8 });
-  return JSON.parse(stdout).findings;
+  return uncapped(JSON.parse(stdout).findings);
 };
 const at = (findings, file, line) => findings.filter((f) => f.file === file && f.line === line).map((f) => f.severity);
 const trust = (files) => new WorkspaceTrustAgent().analyze({ rootPath: folder(files), files: [], recon: {}, options: { standalone: true } });

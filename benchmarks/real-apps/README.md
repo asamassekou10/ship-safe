@@ -16,15 +16,20 @@ A label is one of:
 - **false**: wrong, or nothing to act on
 
 A critical without a label fails the run, and so does a **real** one that is no
-longer reported. The labels, each with a reason, are in
+longer reported as critical or high. The labels, each with a reason, are in
 [`labels.json`](labels.json).
 
 ## Results for 12.0
 
 | Apps | Criticals | Real | Worth a look | False |
 | --- | ---: | ---: | ---: | ---: |
-| 20 maintained apps | 4 | 0 | 1 | 3 |
-| 2 apps built to be vulnerable | 29 | 15 | 10 | 4 |
+| 20 maintained apps | 1 | 0 | 0 | 1 |
+| 2 apps built to be vulnerable | 24 | 12 | 10 | 2 |
+
+Only rules that have been right before may be critical now. That lowered three real
+holes in the vulnerable apps to high: two server-side requests and one file path.
+They are under `labelledHigh` in [`results.json`](results.json), and the run fails
+if one of them disappears.
 
 These are the numbers after we learned from every one of these apps, so they
 show the rules fit, not how they do on code they have not met.
@@ -48,6 +53,13 @@ reported have a label in the repository. The rest are a count, not a list you ca
 check. (Round 1 first said 0. One of the 22, an open CORS setting in uptime-kuma, is now
 labelled "look".)
 
+After we limited which rules may be critical, we ran it once on ten more apps:
+panel, hoppscotch, zigbee2mqtt, shiori, snipe-it, dockge, InvoiceShelf, docs, cachet
+and grist-core. It raised 2 criticals. One is worth a look: a sort column in snipe-it
+that is checked in a way we do not follow. One is wrong: the placeholder of a key
+field in hoppscotch. We changed nothing after that run. These apps are not pinned
+here, and we did not look for holes it missed.
+
 We asked for 8 in 10 to be useful. **No round reached that.** What improved is how
 often a critical is wrong at all: 22, then 14, then 1 across five apps. With so
 few left on maintained apps, a percentage says little, so read the counts.
@@ -58,7 +70,7 @@ few left on maintained apps, a percentage says little, so read the counts.
   apps say something about that, and we missed several of their holes until we
   read them: values that are trimmed or decoded on the way, `shell=True` on its
   own line, quotes inside SQL strings, and PHP altogether.
-- Much about findings below critical. The 20 maintained apps get 306 high
+- Much about findings below critical. The 20 maintained apps get 309 high
   findings, down from 1,987 before three cold reviews made us narrow the rules. We
   read 40 of them, picked by a hash of each finding so that nobody chooses
   ([list with reasons](high-sample.json), [script](sample.mjs)): 5 deserved a look,

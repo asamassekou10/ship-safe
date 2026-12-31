@@ -2,6 +2,7 @@
  * A request value under another name, and request values that are made safe on
  * the line that uses them. Each case runs the real scan.
  */
+import { uncapped } from './helpers/uncapped.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,7 +15,7 @@ async function scan(name, code) {
   try {
     fs.writeFileSync(path.join(dir, name), code);
     const result = await buildOrchestrator(dir, {}).runAll(dir, { quiet: true });
-    return result.findings.map((f) => ({ ...f, dir: undefined }));
+    return uncapped(result.findings).map((f) => ({ ...f, dir: undefined }));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

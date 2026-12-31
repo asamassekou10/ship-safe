@@ -119,8 +119,10 @@ export class TrustBoundaryAgent extends BaseAgent {
     const shown = redactLinkTarget(target, root);
     const looksLikeConfig = /\.(json|ya?ml|toml|ini|env|config|conf|cfg|txt|md)$|settings|config|credentials/i.test(path.basename(linkPath));
 
-    // Sensitive target — the GhostApproval core.
-    if (SENSITIVE_TARGET.some((re) => re.test(target) || re.test(resolved))) {
+    // Sensitive target — the GhostApproval core. A link to the project's own
+    // file, such as `backend/.env` to `../.env`, leads nowhere new.
+    const own = !path.isAbsolute(target) && !path.relative(root, resolved).startsWith('..');
+    if (!own && SENSITIVE_TARGET.some((re) => re.test(target) || re.test(resolved))) {
       findings.push(createFinding({
         file: linkPath, line: 0, severity: 'critical', category: 'agentic',
         rule: 'SYMLINK_SENSITIVE_TARGET',

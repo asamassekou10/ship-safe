@@ -626,7 +626,8 @@ const PATTERNS = [
     rule: 'TEMPLATE_INJECTION',
     title: 'Server-Side Template Injection',
     langs: ['python'],
-    regex: /\b(?:render_template_string|from_string|(?:jinja2\.)?Template)\s*\(/g,
+    // Many classes have a `from_string`. Only a template engine's compiles it.
+    regex: /\b(?:render_template_string|(?:\w*env(?:ironment)?\w*|engines\[[^\]]*\]|engine|jinja\w*|Environment\([^()]*\))\.from_string|(?:jinja2\.)?Template)\s*\(/gi,
     argument: 'first',
     needsTrace: true,
     skipComments: true,
