@@ -65,6 +65,12 @@ const writtenByCode = (hole) => /^\s*(?:this\.|self\.)?_*\w*placeholders?\w*\s*(
 function bindsItsValues(before, template, source) {
   if (/\braw\s*\(/.test(template)) return false;
   if (/(?:\bPrisma\.sql|\$(?:query|execute)Raw)\s*(?:<[^`]*>)?\s*$/.test(before)) return true;
+  // `const pg = postgres(url)` and the `tx` of `pg.begin(async (tx) => ...)` bind as well, whatever their name.
+  const tag = /(?<![\w$.])([A-Za-z_$][\w$]*)(?:<[^<>`]{0,200}>)?$/.exec(before.trimEnd())?.[1]?.replaceAll('$', '\\$');
+  if (tag && /["'](?:postgres|@neondatabase\/serverless|@vercel\/postgres|slonik)["']/.test(source)
+    && (new RegExp(`(?<![\\w$.])${tag}\\s*(?::[^=\\n]{1,40})?=\\s*(?:postgres|neon|createPool)\\s*\\(`).test(source)
+      || new RegExp(`\\bsql\\s+as\\s+${tag}\\b`).test(source)
+      || !new RegExp(`\\b(?:const|let|var|function|import)\\s+(?:\\{[^}]*)?${tag}\\b`).test(source) && new RegExp(`\\.(?:begin|savepoint|reserve|transaction)\\s*\\((?:[^()\\n]{0,40},)?\\s*(?:async\\s*)?\\(?\\s*${tag}\\s*\\)?\\s*=>`).test(source))) return true;
   return /(?<![\w$.])sql\s*(?:<[^`]*>)?\s*$/.test(before)
     && (/\bimport\s*\{[^}]*(?<!\bas\s)\bsql\b[^}]*\}\s*from\s*['"][^.'"]/.test(source)
       || /\bsql\s*=\s*(?:postgres|neon|createPool)\s*\(/.test(source));
@@ -971,6 +977,23 @@ const PATTERNS = [
     regex: /\b(?:unserialize|deserialize)\s*\([^\n)]{0,80}?\b(?:req|request|ctx)\s*\.\s*(?:body|query|params|files?|cookies|headers|get)\b/g,
     langs: ['js'],
     isCodeMatch: ({ source }) => /["'](?:node-serialize|serialize-to-js|funcster|cryo|serialize-javascript)["']/.test(source),
+    severity: 'critical',
+    cwe: 'CWE-502',
+    owasp: 'A08:2021',
+    description: 'This library rebuilds functions from the text it is given, so whoever sends the request can run code on the server.',
+    fix: 'Use JSON.parse(), and check the shape of what comes out.',
+  },
+
+  {
+    rule: 'UNSAFE_DESERIALIZE_NODE',
+    title: 'Unsafe Deserialization: request value turned into objects that can hold code',
+    // The same, with the value read on an earlier line.
+    regex: /\b(?:unserialize|deserialize)\s*\((?=\s*[A-Za-z_$][\w$.]*\s*[,)])(?!\s*(?:req|request|ctx)\s*\.)/g,
+    langs: ['js'],
+    isCodeMatch: ({ source }) => /["'](?:node-serialize|serialize-to-js|funcster|cryo)["']/.test(source),
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
     severity: 'critical',
     cwe: 'CWE-502',
     owasp: 'A08:2021',

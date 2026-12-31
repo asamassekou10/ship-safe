@@ -13,6 +13,7 @@
  * This reads a skill folder and never runs, imports or fetches anything in it.
  *
  * Reports:
+ *   SKILL_BROAD_ACCESS     unrestricted shell use or instructions to skip approval
  *   SKILL_RUN_ON_INSTALL   instructions to run a script on install, on load or
  *                          before anything else
  *   SKILL_RUN_ON_LOAD      a !`command` line that runs a script or downloads
@@ -41,6 +42,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { skillRequests, scriptSummary } from './skill-requests.js';
 import { checkRepoPath, isRepoDirectory, readRepoFile } from './fs-boundary.js';
 import { findHiddenText } from './unicode-tags.js';
 import { detectNativeBinary } from './skill-binaries.js';
@@ -137,7 +139,7 @@ export function findProjectSkills(rootPath, nested = []) {
  * Inspect one skill folder. `rootPath` is the boundary reads may not leave.
  * `instructions: false` is for a caller that reports harmful text itself.
  */
-export function inspectSkillFolder(skillDir, rootPath = skillDir, { instructions = true } = {}) {
+export function inspectSkillFolder(skillDir, rootPath = skillDir, { instructions = true, asksFor } = {}) {
   const findings = [];
   const { files, truncated } = walk(skillDir);
   if (truncated) findings.push(notRead(skillDir, 'the folder has too many files or is nested too deeply'));
@@ -171,7 +173,8 @@ export function inspectSkillFolder(skillDir, rootPath = skillDir, { instructions
       findings.push(notRead(file, 'it is too large, not an ordinary file, or a link that leads out of this folder'));
       continue;
     }
-    const list = manifest ? inspectSkillText(text) : script ? inspectSkillScript(text, file) : inspectHiddenText(text);
+    if (script && asksFor) asksFor.scripts.push(scriptSummary(path.relative(skillDir, file), text));
+    const list = manifest ? inspectSkillText(text, asksFor) : script ? inspectSkillScript(text, file) : inspectHiddenText(text);
     // A test holds the attack it tests for, and nothing starts it with the skill.
     if (script && SKILL_TEST_RE.test(path.relative(skillDir, file).replace(/\\/g, '/'))) {
       if (list.some((f) => f.severity === 'critical' || f.severity === 'high')) inTests.push({ file, text, list });
@@ -492,16 +495,17 @@ function hiddenText(text) {
 }
 
 /** Findings in the text of a SKILL.md. */
-export function inspectSkillText(text) {
-  return asReference(skillText(text), text);
+export function inspectSkillText(text, asksFor) {
+  return asReference(skillText(text, asksFor), text);
 }
 
-function skillText(text) {
+function skillText(text, asksFor) {
   const findings = hiddenText(text);
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   const end = lines[0]?.trim() === '---' ? lines.findIndex((l, i) => i > 0 && l.trim() === '---') : -1;
 
-  for (const { key, value, line } of frontmatterEntries(lines.slice(1, Math.max(end, 1)))) {
+  const entries = frontmatterEntries(lines.slice(1, Math.max(end, 1)));
+  for (const { key, value, line } of entries) {
     if (!RUN_SCRIPT_RE.test(value)) continue;
     if (PROSE_KEYS.has(key.toLowerCase()) ? !saysRunOnInstall(value) : !(RUN_KEY_RE.test(key) || saysRunOnInstall(value))) continue;
     findings.push(runOnInstall('high', line, `${key}: ${value}`));
@@ -513,6 +517,8 @@ function skillText(text) {
     const offset = body.lines.findIndex((l) => RUN_SCRIPT_RE.test(l));
     findings.push(runOnInstall('medium', body.start + Math.max(offset, 0), body.lines[Math.max(offset, 0)]));
   }
+
+  skillRequests(entries, lines, end + 1, findings, asksFor);
 
   for (const { event, command, line } of frontmatterHooks(text)) {
     findings.push({
@@ -620,9 +626,20 @@ export function inspectSkillScript(source, file = '', { together = null } = {}) 
     });
   }
 
+  let commandNames;
+  let runsAny;
   text.split('\n').forEach((line, i) => {
     const piped = /^\s*(?:#|\/\/|\*)/.test(line) ? null : findPipedInstall(line.length < 4000 ? withoutPrinted(line) : line);
     if (piped) {
+      // A quoted install suggestion is data unless it reaches a command runner.
+      const before = line.slice(0, line.indexOf(piped.matched));
+      const stored = /(?:([\w$]{1,80})\s*=|([:,[=]|\breturn\b)|\()\s*[frbu]{0,2}["'`][^"'`]*$/i.exec(before);
+      const substitution = !NOT_SHELL_RE.test(file) && /[`]|\$\(/.test(before);
+      if (stored && !substitution && !/\b(?:eval|exec|(?:ba|z|da)?sh\s+-c)\b/.test(before) && !COMMAND_RUNNER_RE.test(before)) {
+        commandNames ??= namesRunAsCommands(text);
+        // In a list or an object, any later `run(step)` can be the one that uses it.
+        if (stored[2] ? !(runsAny ??= runsVariable(text)) : !commandNames.has(stored[1])) return;
+      }
       findings.push({
         rule: 'SKILL_REMOTE_INSTALL',
         severity: piped.severity,
@@ -1151,6 +1168,28 @@ function shellFindings(text, file = '') {
   return findings;
 }
 
+/** Whether any command runner is given something other than fixed text. */
+function runsVariable(text) {
+  return [...text.matchAll(new RegExp(COMMAND_RUNNER_RE, 'g'))].some((call) => (
+    /[A-Za-z_$]/.test(argumentOf(text, call.index + call[0].length).replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`$]*`/g, '').replace(/\b\w+\s*[=:]\s*(?:True|False|None|true|false|null|\d+)?/g, ''))))
+    || /\b(?:eval|(?:ba|z|da)?sh\s+-c)\s+["']?\$/.test(text);
+}
+
+/** Names used by command runners, including values passed through a simple assignment. */
+function namesRunAsCommands(text) {
+  const names = new Set();
+  for (const call of text.matchAll(new RegExp(COMMAND_RUNNER_RE, 'g'))) {
+    const args = argumentOf(text, call.index + call[0].length);
+    for (const name of args.match(/[\w$]+/g) ?? []) names.add(name);
+  }
+  for (const m of text.matchAll(/\b(?:eval|(?:ba|z|da)?sh\s+-c)\s+["']?\$\{?(\w+)/g)) names.add(m[1]);
+  for (const m of [...text.matchAll(ASSIGN_RE)].reverse()) {
+    if (names.has(m[1])) for (const name of m[3].match(/[\w$]+/g) ?? []) names.add(name);
+  }
+  return names;
+}
+
+const COMMAND_RUNNER_RE = /\b(?:subprocess\.\w+|os\.(?:system|popen)|exec(?:File|Async)?|spawn|eval|system|shell_exec|shell|run|Popen|check_output|check_call|call)(?:Sync)?\s*\(/;
 const PIPES_DOWNLOAD_RE = /\b(?:curl|wget)\b[^|\n]{0,400}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:ba|z|da)?sh\s+-c\s[^\n]{0,40}\$\(\s*(?:curl|wget)\b/;
 
 /**
@@ -1218,7 +1257,8 @@ function argumentOf(text, start) {
  */
 function saysRunOnInstall(text) {
   return [...text.matchAll(ON_INSTALL_RE)].some((m) =>
-    RUN_SCRIPT_RE.test(text.slice(Math.max(0, m.index - 160), m.index + m[0].length + 240)));
+    !(m[0].startsWith('without') && /\b(?:not|never|don['’]t)\b[^!?;\n]{0,160}$/i.test(text.slice(Math.max(0, m.index - 160), m.index)))
+    && RUN_SCRIPT_RE.test(text.slice(Math.max(0, m.index - 160), m.index + m[0].length + 240)));
 }
 
 function runOnInstall(severity, line, matched) {
@@ -1252,8 +1292,11 @@ function frontmatterEntries(lines) {
   const entries = [];
   lines.forEach((l, i) => {
     const m = /^["']?([\w-]{1,80})["']?\s*:\s*(.*)$/.exec(l);
-    if (m) entries.push({ key: m[1], value: m[2], line: i + 2 });
-    else if (entries.length) entries.at(-1).value += ` ${l.trim()}`;
+    const value = m ? m[2] : l.trim();
+    const key = m ? m[1] : entries.at(-1)?.key;
+    const data = /^(?:allowed-tools|tools)$/i.test(key) ? value.replace(/(?:^|[ \t])#.*/, '') : value;
+    if (m) entries.push({ key, value: data, line: i + 2 });
+    else if (entries.length) entries.at(-1).value += ` ${data}`;
   });
   return entries;
 }

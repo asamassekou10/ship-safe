@@ -74,6 +74,13 @@ existed are gone.
 - `rk_live_` Stripe keys are critical. `NODE_TLS_REJECT_UNAUTHORIZED=0` is high now.
 
 ### Added
+- **`scan-skill` shows what a skill asks for,** also when it finds nothing: its tools, any
+  shell command, editing files, acting without asking you, the files it tells the agent to
+  read, and the programs and web addresses in its scripts. In JSON this is `asksFor`.
+- **`scan-skill` and `trust` report a skill that asks for any shell command** (medium), and
+  one that also says to go ahead without your approval (high). `Bash(git diff:*)` is fine.
+- `trust` names the program a dev container starts from its Dockerfile when
+  `overrideCommand` is false.
 - **`trust` follows a script to the scripts it starts,** and to those they start, in shell,
   JavaScript, TypeScript, Python, Ruby and PHP. Before, a harmful second script passed. A
   finding names each step and the line. What could not be followed is listed.
@@ -171,6 +178,19 @@ existed are gone.
   itself, in CI.
 
 ### Fixed
+- **A check called inside the dangerous line was not read:** `popen("host " + clean(x))`.
+  Safe code was critical, and a pull request that took the check out of `clean` passed
+  `ci --base-report`. The function is read now. If we cannot judge its check, the finding is
+  high and says so.
+- **Request values that were lost:** aiohttp's `await request.post()`, a class method called
+  by its class name, and a value read one line before `node-serialize` gets it.
+- Wrong criticals: a `postgres` query tag that is not named `sql`, a PHP list looked up inside
+  `include`, and third-party browser code in folders like `static/js/libs` (high at most).
+- `trust` said a script runs an install command that it only prints as a tip, and that a VS
+  Code task or `initializeCommand` runs as soon as you open the folder. You have to trust
+  the folder or open it in the container first.
+- A bare `except:` in Python is medium. It is a style problem, not a hole.
+- JSON from `trust` and `scan-skill` has `schemaVersion: 1`, as the README said.
 - **`ci --baseline` could pass a hole.** An accepted finding stayed accepted when a later
   change let a request reach it. It counts again now, also with `--base-report`. Make a
   new baseline with this version, because an old one does not hold enough to tell.

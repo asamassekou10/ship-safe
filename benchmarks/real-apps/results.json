@@ -79,8 +79,8 @@
     {
       "id": "Flowise",
       "role": "round-1",
-      "findings": 534,
-      "high": 38,
+      "findings": 536,
+      "high": 40,
       "criticals": [],
       "labelledHigh": []
     },
@@ -159,7 +159,7 @@
     {
       "id": "documenso",
       "role": "round-3",
-      "findings": 314,
+      "findings": 315,
       "high": 11,
       "criticals": [],
       "labelledHigh": []
@@ -278,7 +278,7 @@
       "id": "pygoat",
       "role": "vulnerable",
       "findings": 165,
-      "high": 24,
+      "high": 15,
       "criticals": [
         {
           "key": "AWS Access Key ID|dockerized_labs/sec_misconfig/app.py:58",

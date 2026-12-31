@@ -221,6 +221,8 @@ export class PhpFlowAgent extends BaseAgent {
 
   _step(statement, { file, raw, i, lines, tainted, findings, checks, functions, calls }) {
     let line = carried(settledChoice(withoutPlainText(statement)));
+    // `$pages[$_GET['page'] ?? '']` is one of the values written in that list.
+    line = line.replace(/(\$(?!_)\w+)\[\s*\$\w+(?:\[\s*(?:'[^']*'|"[^"]*")\s*\])?\s*(?:\?\?\s*(?:'[^']*'|"[^"$]*"|\d+|null)\s*)?\]/g, (all, list) => (fixedList(list, lines) ? '0' : all));
     // `$file = $_FILES['f']; $file['tmp_name']`: PHP picks that name, not the sender.
     if (lines.some((l) => l.includes('$_FILES'))) line = line.replace(/\$(?!_)\w+\[\s*['"](?:tmp_name|size|error)['"]\s*\]/g, '0');
     for (const check of checks) if (/^\$_|\[/.test(check.value) && i >= check.from && i < check.to) line = line.replaceAll(check.value, '0');
@@ -427,6 +429,21 @@ function withoutPlainText(text) {
     out += quote === "'" && c === '$' ? '_' : c;
   }
   return quote === "'" ? out.slice(0, start) + text.slice(start) : out;
+}
+
+/** Whether `$pages` is only ever a list of values written in the code. */
+function fixedList(name, lines) {
+  const text = lines.join('\n');
+  const given = [...text.matchAll(new RegExp(`\\${name}\\s*(?:\\[(?:[^[\\]]|\\[[^\\]]*\\])*\\]\\s*)*(?:[.?+]{0,2})=(?![=>])\\s*`, 'g'))];
+  const literal = String.raw`(?:'[^']*'|"[^"$]*"|\d+)`;
+  const list = new RegExp(String.raw`^(?:\[|array\()\s*(?:${literal}\s*=>\s*)?${literal}(?:\s*,\s*(?:${literal}\s*=>\s*)?${literal})*\s*,?\s*(?:\]|\))\s*;`);
+  // Handed to a function by reference or filled by a loop, it can be anything.
+  if (new RegExp(`\\bas\\s+(?:\\$\\w+\\s*=>\\s*)?&?\\${name}\\b|&\\s*\\${name}\\b|\\b(?:extract|parse_str|array_push|array_unshift|array_splice)\\s*\\([^;]*\\${name}\\b|\\bfunction\\b[^{]*\\${name}\\b`).test(text)) return false;
+  // Any other function may take it by reference and fill it.
+  for (const [, callee] of text.matchAll(new RegExp(`(?<![\\w$])([A-Za-z_]\\w*)\\s*\\([^;(){}]*\\${name}\\b(?!\\s*\\[)`, 'g'))) {
+    if (!/^(?:in_array|array_key_exists|isset|empty|count|sizeof|array_keys|array_values|array_search|implode|join|json_encode|print_r|var_dump|if|foreach|while|switch|return|echo)$/i.test(callee)) return false;
+  }
+  return given.length > 0 && given.every((g) => list.test(text.slice(g.index + g[0].length, g.index + g[0].length + 4000)));
 }
 
 /** Split a line at `;`, `{` and `}` outside quoted text. */

@@ -53,7 +53,7 @@ const PATTERNS = [
     category: 'quality',   // maintainability, not a vulnerability — reported, not scored
     title: 'Exception: Python Bare except: (catches everything)',
     regex: /^(\s*)except\s*:\s*$/gm,
-    severity: 'high',
+    severity: 'medium',
     cwe: 'CWE-396',
     owasp: 'A10:2025',
     description: 'Bare except: catches all exceptions including SystemExit and KeyboardInterrupt. Use except Exception instead.',

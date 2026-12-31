@@ -146,6 +146,7 @@ function buildReport(rootPath, findings, table, reachability) {
   const age = tableAgeDays(table);
 
   return {
+    schemaVersion: 1,
     version: 1,
     command: 'trust',
     path: rootPath,
@@ -321,7 +322,7 @@ function wrap(text, indent = 2) {
 function fail(json, message, rootPath) {
   if (json) {
     process.stdout.write(
-      `${JSON.stringify(redactLocalPaths({ version: 1, command: 'trust', path: rootPath, error: message }, rootPath), null, 2)}\n`
+      `${JSON.stringify(redactLocalPaths({ schemaVersion: 1, version: 1, command: 'trust', path: rootPath, error: message }, rootPath), null, 2)}\n`
     );
   } else {
     process.stderr.write(`${chalk.red('Error:')} ${message}\n`);

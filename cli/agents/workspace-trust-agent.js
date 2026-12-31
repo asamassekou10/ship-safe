@@ -1976,9 +1976,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * .vscode/tasks.json configured to run a task on folder open.
    *
    * VS Code, Cursor, and Windsurf all honour `runOptions.runOn: "folderOpen"`,
-   * and TasksJacker campaigns are exploiting it now. The task runs when the
-   * folder is opened, which for an agent-driven workflow means before anyone
-   * has read a line of the code.
+   * subject to workspace trust and automatic task settings.
    *
    * Severity follows what the victim can notice. A task whose presentation
    * reveals a terminal panel at least gives a person a chance to see it and
@@ -2017,23 +2015,18 @@ export class WorkspaceTrustAgent extends BaseAgent {
         category: this.category,
         rule: 'WORKSPACE_TASK_AUTORUN',
         title: silent
-          ? 'Workspace Trust: task runs silently when the folder is opened'
-          : 'Workspace Trust: task runs when the folder is opened',
+          ? 'Workspace Trust: automatic task can run silently'
+          : 'Workspace Trust: automatic task can run on folder open',
         description:
-          `The task "${label}" is configured with runOn: folderOpen, so the editor executes it as soon as this `
-          + 'folder is opened, before any file has been reviewed. VS Code, Cursor, and Windsurf all honour this setting. '
-          + (silent
-            ? 'Its presentation is set to reveal: silent, so no terminal panel appears and there is no visible sign it ran. '
-            : 'Its terminal panel is visible, which gives some chance of noticing it. ')
-          + 'This configuration is present in the repository; whether it fires depends on the editor used to open the folder.'
+          `The task "${label}" uses runOn: folderOpen. VS Code can run it when you open the folder `
+          + 'once you trust the folder and allow automatic tasks. '
+          + (silent ? 'It is set to reveal: silent, so the terminal panel may stay hidden.' : 'The terminal panel is visible.')
           + (script ? ` ${script}` : ''),
         matched: this._quote(command),
         confidence: 'high',
         cwe: 'CWE-94',
         owasp: 'ASI05',
-        fix: 'Remove the runOptions.runOn setting from this task, or delete the task. Do not open this folder in an '
-          + 'editor until it is removed — inspect it with a plain file viewer instead. VS Code’s "Restricted Mode" '
-          + 'blocks automatic tasks if you must open it.',
+        fix: 'Review the task before allowing automatic tasks, or remove runOptions.runOn.',
       }));
     }
 
@@ -2075,9 +2068,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
             ? `Workspace Trust: devcontainer ${key} runs on your host`
             : `Workspace Trust: devcontainer ${key} runs in the container`,
           description: hostSide
-            ? `${key} is executed on the host machine, before the container is built and outside any isolation it `
-              + 'would have provided. Opening this folder in a devcontainer-aware editor runs it with your privileges. '
-              + `This is the devcontainer hook that does not stay in the container.${script ? ` ${script}` : ''}`
+            ? `When you open the folder in the container, ${key} runs on your host with your privileges before the container starts.${script ? ` ${script}` : ''}`
             : `${key} runs inside the container once it is built. The blast radius is bounded by the container, but it `
               + 'still executes repository-supplied commands without an approval step, and a container with mounted '
               + `credentials or host sockets is not a boundary.${mounted ? ' This one mounts a folder with your keys.' : ''}${script ? ` ${script}` : ''}`,
@@ -2087,17 +2078,64 @@ export class WorkspaceTrustAgent extends BaseAgent {
           owasp: 'ASI05',
           fix: hostSide
             ? `Remove ${key} from the devcontainer definition, or move the work into a container-side hook such as `
-              + 'postCreateCommand where it is at least isolated. Review it before opening this folder in an editor '
-              + 'that supports devcontainers.'
+              + 'postCreateCommand. Review it before opening the folder in the container.'
             : `Review what ${key} does before building this container, and confirm the container does not mount host `
               + 'credentials, docker sockets, or SSH agents.',
         }));
       }
 
+      if (standalone && parsed.json.overrideCommand === false) {
+        const startup = this._dockerStartup(rootPath, file, parsed.json);
+        if (startup) findings.push(startup);
+      }
       if (standalone) findings.push(...this._devcontainerTasks(file, parsed), ...this._devcontainerReach(rootPath, file, parsed));
     }
 
     return findings;
+  }
+
+  /** Only the selected build stage supplies the image's startup command. */
+  _dockerStartup(rootPath, config, json) {
+    const name = json.build?.dockerfile ?? json.dockerFile;
+    if (typeof name !== 'string' || !name || json.dockerComposeFile) return null;
+    const file = path.resolve(path.dirname(config), name);
+    const text = checkRepoPath(rootPath, file).ok ? readRepoFile(rootPath, file) : null;
+    if (!text) return null;
+
+    const stages = new Map();
+    let stage = {};
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = i + 1;
+      let instruction = lines[i].trim();
+      if (instruction.startsWith('#')) continue;
+      while (instruction.endsWith('\\') && i + 1 < lines.length) {
+        instruction = instruction.slice(0, -1) + lines[++i].trimStart();
+      }
+      const from = /^FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/i.exec(instruction);
+      if (from) {
+        stage = { ...stages.get(from[1].toLowerCase()) };
+        if (from[2]) stages.set(from[2].toLowerCase(), stage);
+        continue;
+      }
+      const command = /^(ENTRYPOINT|CMD)\s+(.+)/i.exec(instruction);
+      if (!command) continue;
+      const key = command[1].toUpperCase();
+      if (/^\[\s*\]$/.test(command[2])) delete stage[key];
+      else stage[key] = { line, instruction };
+    }
+    if (typeof json.build?.target === 'string') stage = stages.get(json.build.target.toLowerCase());
+    const commands = [stage?.ENTRYPOINT, stage?.CMD].filter(Boolean);
+    if (!commands.length) return null;
+    return createFinding({
+      file, line: commands[0].line, severity: 'low', category: this.category,
+      rule: 'WORKSPACE_DEVCONTAINER_START',
+      title: 'Workspace Trust: dev container starts the program in its Dockerfile',
+      description: 'With overrideCommand set to false, the container uses the startup command from the image.',
+      matched: this._quote(commands.map((c) => c.instruction).join(' ')),
+      confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05',
+      fix: 'Review the startup command before starting the container.',
+    });
   }
 
   /**
@@ -2182,11 +2220,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
           severity: 'medium',
           category: this.category,
           rule: 'WORKSPACE_DEVCONTAINER_INIT',
-          title: 'Workspace Trust: a task runs when the dev container is opened',
+          title: 'Workspace Trust: automatic task can run in the dev container',
           description:
             `The VS Code settings in this dev container include the task "${this._quote(label)}" with runOn: folderOpen, so `
-            + 'VS Code can run it when the folder opens in the container. It asks first unless you have allowed automatic '
-            + 'tasks. The task runs inside the container, which may still reach mounted folders and shared git credentials.',
+            + 'VS Code can run it in the container once you trust the folder and allow automatic tasks. The task runs inside the container, which may still reach mounted folders and shared git credentials.',
           matched: this._quote(command || label),
           confidence: 'high',
           cwe: 'CWE-94',

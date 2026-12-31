@@ -495,6 +495,9 @@ function runsBefore(lines, at, use, lang) {
   return true;
 }
 
+/** `h[0]`, `h[:1]`, `h.slice(0, 3)`, `len(h)`: less than the whole value. */
+export const ONLY_A_PIECE = /\[\s*-?\d*\s*:\s*-?\d*\s*\]|\[\s*-?\d+\s*\]|\.(?:slice|substr|substring|charAt|at|split|rsplit|partition|pop|length)\b|\blen\(/;
+
 /** A condition that only looks for `..` or a leading slash. */
 const ONLY_ABOUT_PATHS = /!?\s*[\w$.?]+\.(?:includes|indexOf|startsWith|find)\(\s*(['"])(?:\.\.?[/\\]*|[/\\]+)\1\s*\)|(['"])(?:\.\.?[/\\]*|[/\\]+)\2\s+(?:not\s+)?in\s+[\w.]+/g;
 
@@ -510,18 +513,26 @@ export function guardOn(subject, ctx, from, use, depth = 0) {
   const word = new RegExp(`(?<![\\w$.])${subject}(?![\\w$])`);
   // Names made from the value: `const parsed = new URL(url)`.
   const related = new Set();
+  // Names that hold a piece of it: `const first = host[0]`. A check on a piece
+  // says nothing certain about the rest.
+  const pieces = new Set();
   for (let i = Math.max(0, from); i < use; i++) {
     const made = /(?:^|\s|\()([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=(?![=>])\s*(.+)$/.exec(lines[i] ?? '');
-    if (made && (word.test(made[2]) || [...related].some((r) => new RegExp(`(?<![\\w$.])${escapeRe(r)}(?![\\w$])`).test(made[2])))) related.add(made[1]);
+    if (made && (word.test(made[2]) || [...related].some((r) => new RegExp(`(?<![\\w$.])${escapeRe(r)}(?![\\w$])`).test(made[2])))) (ONLY_A_PIECE.test(made[2]) ? pieces : related).add(made[1]);
   }
   const mentions = (text) => word.test(text) || [...related].some((r) => new RegExp(`(?<![\\w$.])${escapeRe(r)}(?![\\w$])`).test(text));
+
+  const aboutPiece = (text) => [...pieces].some((r) => new RegExp(`(?<![\\w$.])${escapeRe(r)}(?![\\w$])`).test(text));
 
   for (let i = Math.max(0, from); i < use; i++) {
     const line = lines[i] ?? '';
     if (/^\s*(?:\/\/|\*|\/\*|#)/.test(line)) continue;
     const check = /\b(?:el)?if\b/.test(line) ? readIf(lines, i, lang) : null;
     if (check) {
-      if (!mentions(check.condition)) continue;
+      if (!mentions(check.condition)) {
+        if (aboutPiece(check.condition) && check.exits && runsBefore(lines, i, use, lang)) unknown ??= { effect: 'unknown', line: i + 1 };
+        continue;
+      }
       // Refusing `..` keeps a path in its folder. It does nothing for a command or a query.
       if (!/^(?:PATH|API_PATH|SSRF|OPEN_REDIRECT)/.test(ctx.rule ?? '') && !mentions(check.condition.replace(ONLY_ABOUT_PATHS, ' '))) continue;
       const verdict = judgeCondition(check.condition, subject, ctx, i, depth);

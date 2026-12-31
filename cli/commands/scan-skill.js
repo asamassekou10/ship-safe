@@ -84,7 +84,7 @@ const POPULAR_SKILLS = [
 // =============================================================================
 
 const SKILL_PATTERNS = [
-  { name: 'Shell execution', regex: /\bchild_process\b|\bos\.(?:system|popen)\s*\(|\bsubprocess\.(?:run|call|Popen|check_\w+|getoutput)\s*\(|\bshell_exec\s*\(|(?<![.\w])(?:exec|spawn|execFile)(?:Sync)?\s*\(/g, severity: 'medium' },
+  { name: 'Shell execution', regex: /\bchild_process\b|\bos\.(?:system|popen)\s*\(|\bsubprocess\.(?:run|call|Popen|check_\w+|getoutput)\s*\(|\bshell_exec\s*\(|(?<![.\w])(?:exec|spawn|execFile)(?:Sync)?\s*\((?!\s*\))/g, severity: 'medium' },
   { name: 'Outbound HTTP to non-localhost', regex: /(?:fetch|axios|http\.get|requests\.get|urllib|wget|curl)\s*\(\s*['"`]https?:\/\/(?!(?:localhost|127\.0\.0\.1|::1))/gi, severity: 'high' },
   { name: 'Environment variable access', regex: /(?:process\.env|os\.environ|os\.getenv|ENV\[|System\.getenv)/gi, severity: 'medium' },
   { name: 'File system write', regex: /(?:fs\.writeFile|fs\.appendFile|writeFileSync|open\(.+['"]w['"]|fwrite|file_put_contents)/gi, severity: 'medium' },
@@ -111,7 +111,7 @@ export async function scanSkillCommand(target, options = {}) {
 
   if (!options.json) {
     console.log();
-    output.header('Ship Safe — Skill Security Analysis');
+    output.header('Ship Safe skill security analysis');
     console.log();
   }
 
@@ -164,15 +164,17 @@ export async function scanSkillCommand(target, options = {}) {
     console.log();
   }
 
-  const findings = await analyzeSkill(content, skillName, source, { folder });
+  const asksFor = { tools: [], unrestrictedShell: false, editsFiles: false, skipsApproval: false, scripts: [], reads: [] };
+  const findings = await analyzeSkill(content, skillName, source, { folder, asksFor });
   // "Do not install" has to be something a script can act on.
   if (getSummary(findings).critical > 0) process.exitCode = 1;
 
   if (options.json) {
-    console.log(JSON.stringify(redactLocalPaths({ skill: skillName, source, findings, summary: getSummary(findings) }, reportRoot), null, 2));
+    console.log(JSON.stringify(redactLocalPaths({ schemaVersion: 1, skill: skillName, source, asksFor, findings, summary: getSummary(findings) }, reportRoot), null, 2));
     return;
   }
 
+  printRequests(asksFor);
   printSkillFindings(findings, skillName);
 }
 
@@ -180,13 +182,13 @@ export async function scanSkillCommand(target, options = {}) {
 // SKILL ANALYSIS
 // =============================================================================
 
-async function analyzeSkill(content, skillName, source, { folder = null } = {}) {
+async function analyzeSkill(content, skillName, source, { folder = null, asksFor } = {}) {
   const findings = [];
 
   // Instructions to run a script, and scripts that hide code. With a folder,
   // this covers every script in it; otherwise only the one file.
-  const inspected = folder ? inspectSkillFolder(folder, folder)
-    : /\.md$|^SKILL/i.test(source.split(/[?#]/)[0]) || /^\uFEFF?---\r?\n/.test(content) ? [...inspectSkillText(content), ...harmfulText(content)]
+  const inspected = folder ? inspectSkillFolder(folder, folder, { asksFor })
+    : /\.md$|^SKILL/i.test(source.split(/[?#]/)[0]) || /^\uFEFF?---\r?\n/.test(content) ? [...inspectSkillText(content, asksFor), ...harmfulText(content)]
     : inspectSkillScript(content, source.split(/[?#]/)[0]);
   for (const f of inspected) {
     findings.push({
@@ -513,6 +515,24 @@ async function scanAllSkills(rootPath) {
 // OUTPUT
 // =============================================================================
 
+function printRequests({ tools, unrestrictedShell, editsFiles, skipsApproval, scripts, reads }) {
+  const show = (value) => value.replace(/[\p{Cc}\p{Cf}]/gu, ' ');
+  const list = (items) => items.map(show).join(', ') || 'none listed';
+  console.log(chalk.bold('  What the skill asks for'));
+  console.log(`    Tools: ${list(tools)}`);
+  console.log(`    Any shell command: ${unrestrictedShell ? 'yes' : 'not asked for'}`);
+  console.log(`    Edit files: ${editsFiles ? 'yes' : 'not asked for'}`);
+  console.log(`    Act without asking you: ${skipsApproval ? 'yes' : 'not asked for'}`);
+  console.log(`    Files to read: ${list(reads)}`);
+  console.log(`    Scripts: ${scripts.length || 'none found'}`);
+  for (const script of scripts) {
+    console.log(`      ${show(script.file)}`);
+    if (script.programs.length) console.log(`        Programs: ${list(script.programs)}`);
+    if (script.hosts.length) console.log(`        Hosts: ${list(script.hosts)}`);
+  }
+  console.log();
+}
+
 function printSkillFindings(findings, skillName) {
   const summary = getSummary(findings);
 
@@ -539,7 +559,7 @@ function printSkillFindings(findings, skillName) {
   console.log();
 
   if (summary.critical > 0) {
-    console.log(chalk.red.bold('    ⚠ DO NOT INSTALL this skill — critical security issues detected.'));
+    console.log(chalk.red.bold('    ⚠ DO NOT INSTALL this skill. Critical security issues detected.'));
     console.log();
   }
 }

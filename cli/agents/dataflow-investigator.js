@@ -41,7 +41,7 @@
 
 import { onlyForAdmins } from '../utils/admin-gate.js';
 import fs from 'fs';
-import { bodyEnd, guardOn, patternSettles, settledChoice, splitAt } from '../utils/value-guards.js';
+import { bodyEnd, guardOn, ONLY_A_PIECE, patternSettles, settledChoice, splitAt } from '../utils/value-guards.js';
 import path from 'path';
 import { attachEvidence, createClaim } from '../utils/evidence.js';
 import { isAbsenceRule } from './absence-investigator.js';
@@ -155,12 +155,13 @@ export const LANGUAGES = {
 
     sources: [
       { re: /\brequest\.(?:args|form|json|data|values|files|cookies|headers|get_json|get_data|query_string|view_args|stream|query_params|path_params)\b/, what: 'the Flask request' },
+      { re: /\brequest\.(?:match_info|rel_url|query)\b/,                                 what: 'the aiohttp request' },
       { re: /\brequest\.(?:GET|POST|FILES|COOKIES|META|body)\b/,                          what: 'the Django request' },
       { re: /\bsys\.argv\b/,              what: 'the command line', ceiling: 'likely', because: OPERATOR_CONTROLLED },
       { re: /\b(?:input|raw_input)\s*\(/,  what: 'standard input',   ceiling: 'likely', because: OPERATOR_CONTROLLED },
       { re: /\bos\.environ(?:\.get)?\b/,   what: 'the environment',  ceiling: 'likely', because: OPERATOR_CONTROLLED },
       { re: /\b(?:completion|response|message|choice)s?\.(?:content|text|message|output)\b/, what: 'model output' },
-      { re: /\bawait\s+request\.(?:json|body|form)\s*\(/,                                what: 'the HTTP request body' },
+      { re: /\bawait\s+request\.(?:json|body|form|post|text|read|multipart)\s*\(/,                                what: 'the HTTP request body' },
     ],
 
     sanitizers: [
@@ -286,6 +287,8 @@ export class DataflowInvestigator {
       if (!lines) continue;
 
       const trace = this._trace({ ...finding, line: stepOf(lines, finding) }, lines, languageFor(finding.file));
+      // What is left of the line once the project's own checks are read.
+      if (this._opened) finding.traceText = this._opened;
       if (!trace) continue;
       if (trace.check) finding.uncheckedGuard = { line: trace.check, through: trace.through ?? null };
       // Where the value comes in decides who can send it.
@@ -345,13 +348,14 @@ export class DataflowInvestigator {
 
   _trace(finding, lines, lang) {
     this._rule = finding.rule;
+    this._opened = null;
     if (lines[finding.line - 1] === undefined) return null;
     // Some rules name the one argument that matters. A request value in the
     // body of a `fetch` does not choose where it goes.
     const use = withoutFixedFields(finding.traceText ? this._carried(finding.traceText, lang) : lines[finding.line - 1], lines, finding.line - 1, lang);
     // `${ALLOWED.includes(sort) ? sort : 'name'}` written into the call.
     const context = { lines, lang: lang.id, rule: finding.rule };
-    const sinkLine = use.replace(/\$?\{([^{}]*(?:\?|\bif\b)[^{}]*)\}/g, (all, inner) => {
+    let sinkLine = use.replace(/\$?\{([^{}]*(?:\?|\bif\b)[^{}]*)\}/g, (all, inner) => {
       const kept = settledChoice(inner, context, finding.line - 1);
       return kept ? all.replace(inner, kept) : all;
     });
@@ -371,7 +375,13 @@ export class DataflowInvestigator {
 
     // A source written directly into the sink needs no walk, unless it is
     // cleaned on the way in: `LIMIT ${Number(req.query.limit)}` carries a number.
-    const live = liveInput(sinkLine, finding.file, finding.rule);
+    const written = liveInput(sinkLine, finding.file, finding.rule);
+    const { text: live, open } = this._openCalls(written, lines, lang, finding.file);
+    if (live !== written) {
+      // From here on only what those functions let through is on the line.
+      this._opened = live;
+      sinkLine = live;
+    }
     const direct = this._source(live, lang, lines);
     if (direct) {
       return this._checked({
@@ -398,6 +408,18 @@ export class DataflowInvestigator {
     const seeds = valueNames(sinkLine, lang)
       .filter((id) => !isSanitizerCallee(id, sinkLine, lang, escapers) && !isImported(lines, id, lang) && !isOwnObject(id, sinkLine))
       .slice(0, MAX_SEEDS);
+    const passed = open && {
+      verdict: 'likely', check: lines.origin?.[finding.line - 1] ?? finding.line, through: open.callee,
+      rationale: `The value passed to the sink comes from ${open.source.what} through ${open.callee}(). Ship Safe cannot tell from here what that lets through.${ceilingNote(open.source)}`,
+      hops,
+    };
+    if (!seeds.length && this._opened) {
+      return passed || {
+        verdict: 'refuted',
+        rationale: 'The request value goes through a function that only lets allowed values past before it reaches the sink.',
+        hops,
+      };
+    }
     if (!seeds.length) return null;
 
     const traces = seeds.map((seed) => {
@@ -428,6 +450,7 @@ export class DataflowInvestigator {
     // caller shaped, whatever else it also receives.
     const tainted = traces.find((t) => t && (t.verdict === 'confirmed' || t.verdict === 'likely'));
     if (tainted) return tainted;
+    if (passed) return passed;
 
     // Refutation is the opposite — it requires *every* value reaching the sink
     // to be accounted for. Returning on the first safe seed is how a tracer
@@ -772,6 +795,39 @@ export class DataflowInvestigator {
     return null;
   }
 
+  /**
+   * The sink with each call to one of the project's own functions read, when it
+   * is given a request value: `exec('host ' + clean(req.query.h))`. One that
+   * lets only allowed values past leaves nothing of the caller's. One that
+   * cannot be read, or whose check cannot be judged, is `open`.
+   */
+  _openCalls(text, lines, lang, file) {
+    let open = null;
+    let from = 0;
+    for (let n = 0; n < 20; n++) {
+      const call = /(?<![\w$.])(?:(?:this|self|[A-Za-z_$][\w$]*)\.)?([A-Za-z_$][\w$]*)\s*\(/g;
+      call.lastIndex = from;
+      const m = call.exec(text);
+      if (!m) break;
+      from = m.index + m[0].length;
+      const close = matchingParen(text, from - 1);
+      const source = close === -1 || SINK_NAME.test(m[1]) ? null : this._source(text.slice(from, close), lang, lines);
+      const own = source ? this._projectCall(text.slice(m.index, close + 1), lines, lang, file) : null;
+      if (!own || (!own.found && !this._fromProject(own.callee, lines, lang))) continue;
+      const fates = own.args.flatMap((argument, k) => {
+        if (!this._source(argument, lang, lines)) return [];
+        const keyword = lang.id === 'py' ? /^(\w+)\s*=(?!=)/.exec(argument)?.[1] : null;
+        const param = keyword ?? own.found?.params[k];
+        return [own.found && param ? this._fateOf(own.found, param) : 'unread'];
+      });
+      if (!fates.length || fates.includes('returned')) continue;
+      if (fates.some((fate) => fate !== 'settled')) open ??= { callee: own.callee, source };
+      text = `${text.slice(0, m.index)}0${text.slice(close + 1)}`;
+      from = m.index + 1;
+    }
+    return { text, open };
+  }
+
   /** Whether every use of `name` on this line goes into a function of the project that does not hand it back. */
   _stopsHere(name, line, lines, lang, file) {
     const uses = [...line.matchAll(new RegExp(`(?<![\\w$.])${name.replaceAll('$', '\\$')}(?![\\w$])`, 'g'))];
@@ -790,8 +846,21 @@ export class DataflowInvestigator {
 
   /** Whether a function hands the text of a parameter back to its caller. */
   _returnsParameter(fn, param) {
+    return this._fateOf(fn, param) === 'returned';
+  }
+
+  /**
+   * What a function does with the text of a parameter: `returned` as it came,
+   * `settled` by a check that lets only allowed values past, `checked` by one
+   * this cannot judge, or `unread` when no return of it was seen.
+   */
+  _fateOf(fn, param) {
+    let fate = 'unread';
     const lang = LANGUAGES[fn.lang];
     const carries = new Set([param]);
+    // A check on the first letter says nothing about the text that is returned.
+    const pieces = new Set();
+    const names = (expr, name) => new RegExp(`(?<![\\w$.])${name.replaceAll('$', '\\$')}(?![\\w$])`).test(expr);
     const context = { lines: fn.lines, lang: fn.lang, rule: this._rule };
     const reads = (expr) => {
       const text = withoutCleaned(carriedValue(expr, lang), lang, this._rule);
@@ -805,14 +874,19 @@ export class DataflowInvestigator {
       const line = fn.lines[i];
       if (lang.comment.test(line)) continue;
       const made = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?\+?=(?![=>])\s*(.+?);?\s*$/.exec(wholeStatement(fn.lines, i, lang));
-      if (made && i > fn.at && reads(made[2])) carries.add(made[1]);
+      if (made && i > fn.at && reads(made[2])) {
+        carries.add(made[1]);
+        if (ONLY_A_PIECE.test(made[2]) && !names(made[2], made[1])) pieces.add(made[1]);
+      }
       const value = /\breturn\s+(.+?);?\s*\}?\s*$/.exec(line)?.[1] ?? (i === fn.at ? /=>\s*(?!\{)(.+?);?\s*$/.exec(line)?.[1] : null);
       const choice = value && settledChoice(value, context, i);
       if (!value || !reads(choice ?? value)) continue;
-      const guards = [...carries].map((n) => guardOn(n.replaceAll('$', '\\$'), context, fn.at + 1, i + 1));
-      if (!guards.some(Boolean)) return true;
+      const guards = [...carries].filter((n) => !pieces.has(n) || names(value, n)).map((n) => guardOn(n.replaceAll('$', '\\$'), context, fn.at + 1, i + 1));
+      if (!guards.some(Boolean)) return 'returned';
+      if (!guards.some((g) => g?.effect === 'settles')) fate = 'checked';
+      else if (fate === 'unread') fate = 'settled';
     }
-    return false;
+    return fate;
   }
 
   /** `name` has no assignment above: a parameter, or something not visible. */
@@ -1006,6 +1080,13 @@ export class DataflowInvestigator {
       const lines = this._read(site.file, this._fileCache) ?? [];
       return !bare.test(lines[site.line - 1] ?? '') || !lines.some((l) => l.includes(name) && makes.test(l) && !/\b(?:require|import)\s*\(/.test(l));
     });
+    // `Student.create(...)` says which `create` it means, however common the name.
+    const owner = ownerClass(this._read(definedIn, this._fileCache) ?? [], name);
+    if (owner) {
+      const named = new RegExp(`(?<![\\w$.])${owner}\\.${name.replaceAll('$', '\\$')}\\s*\\(`);
+      const own = sites.filter((site) => named.test(this._read(site.file, this._fileCache)?.[site.line - 1] ?? ''));
+      if (own.length && own.length <= MAX_CALL_SITES) return own;
+    }
     if (!sites.length || sites.length > MAX_CALL_SITES) return [];
 
     // A common name matched by name alone says nothing about *this* function.
@@ -1020,6 +1101,19 @@ export class DataflowInvestigator {
 // =============================================================================
 // SYNTAX HELPERS
 // =============================================================================
+
+/** The class a static method belongs to, when the file defines that name once. */
+function ownerClass(lines, name) {
+  const n = name.replaceAll('$', '\\$');
+  const defined = new RegExp(`^\\s+(?:(?:public|private|protected|async)\\s+)*(?:static\\s+(?:async\\s+)?${n}\\s*[(<]|(?:async\\s+)?def\\s+${n}\\s*\\()`);
+  const at = lines.map((l, i) => (defined.test(l) ? i : -1)).filter((i) => i !== -1);
+  if (at.length !== 1 || (/\bdef\b/.test(lines[at[0]]) && !/^\s*@staticmethod\b/.test(lines[at[0] - 1] ?? ''))) return null;
+  for (let i = at[0]; i >= 0; i--) {
+    const made = /^(\s*)(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_]\w*)/.exec(lines[i]);
+    if (made && made[1].length < /^\s*/.exec(lines[at[0]])[0].length) return made[2];
+  }
+  return null;
+}
 
 /**
  * Whether the assignment on line index `at` may not have run by `useLine`: it
@@ -1815,7 +1909,7 @@ function sourceOnlyInsideOpaqueCall(rhs, sourceRe) {
 
   const callee = call[1];
   // The source is part of what is being called, not what is passed to it.
-  if (sourceRe.test(callee)) return false;
+  if (sourceRe.test(callee) || sourceRe.test(call[0])) return false;
   // A transform hands its argument back in another shape.
   if (PASSTHROUGH_CALL.test(callee)) return false;
 
@@ -1970,6 +2064,9 @@ function assignmentTo(name, line, lang = LANGUAGES.js) {
 // =============================================================================
 
 /** Statement keywords whose parenthesised head is not a parameter list. */
+/** Calls that run what they are given. A project may well name its own wrapper after one. */
+const SINK_NAME = /^(?:exec\w*|spawn\w*|query\w*|eval|system|popen|run|raw|fetch|axios|got|require|import)$/i;
+
 const CONTROL_FLOW = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'do', 'else']);
 
 /**

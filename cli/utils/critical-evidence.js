@@ -99,7 +99,8 @@ const MODEL_ANSWER_RE = /\b(?:completion\w*|(?:llm|gpt|claude|ai|model)_?(?:Outp
 
 /** Request data, by the names common frameworks give it. */
 const OUTSIDE_INPUT_RE = new RegExp([
-  String.raw`\b(?:req|request|ctx)\s*\.\s*(?:req\s*\.\s*)?(?:body|query|params?|headers?|cookies?|url|originalUrl|form|args|values|json|data|GET|POST|FILES|query_params|path_params|get_json|get_data)\b`,
+  String.raw`\b(?:req|request|ctx)\s*\.\s*(?:req\s*\.\s*)?(?:body|query|params?|headers?|cookies?|url|originalUrl|form|args|values|json|data|GET|POST|FILES|query_params|path_params|get_json|get_data|match_info|rel_url)\b`,
+  String.raw`\bawait\s+request\.(?:post|text|read|multipart)\s*\(`,
   String.raw`\b(?:req|request)\s*\[\s*['"](?:body|query|params|headers|cookies)['"]`,
   // The upload middleware chooses the path and size. The name is the caller's.
   String.raw`\b(?:req|request)\s*\.\s*files?\b(?!\S*\.(?:path|size|buffer|filename|destination)\b\s*[,)])`,
@@ -134,6 +135,9 @@ function evaluatesVariable(finding) {
   const line = finding.codeContext?.find((l) => l.highlight)?.text ?? finding.matched ?? '';
   return /(?<![\w$.])eval\(\s*[A-Za-z_$][\w$.]*\s*\)/.test(line.replace(/^\s*(?:\/\/|\*|#).*/, ''));
 }
+
+/** `static/js/libs/djvu/reader.js`: code for the browser, kept in a folder for copies. */
+const COPIED_BROWSER_CODE = /(?:^|\/)(?:static|public|assets|wwwroot|webroot|js)\/(?:[^/]+\/)*(?:libs?|vendors?|third[-_]?party|bower_components)\/(?:[^/]+\/)*[^/]+\.js$/i;
 
 /** A traced or visible value from outside the program. */
 function outsideValue(finding) {
@@ -229,6 +233,11 @@ export function requireCriticalEvidence(findings) {
     if (finding.severity === 'critical' && !MAY_BE_CRITICAL.has(finding.rule) && !RUNS_BY_ITSELF.test(finding.rule)) {
       finding.severity = 'high';
       finding.severityNote = `${finding.outsideInput ? 'Outside input reaches this line. ' : ''}High at most: this kind of finding has not been right often enough on real apps to be critical.`;
+    }
+    // A copy of somebody else's browser code is not where this app is broken into.
+    if (finding.severity === 'critical' && finding.linePattern && COPIED_BROWSER_CODE.test(finding.file.replaceAll('\\', '/'))) {
+      finding.severity = 'high';
+      finding.severityNote = 'High at most: this file is in a folder for third-party browser code. Update or remove the library if it is affected.';
     }
     // High means someone should look today. A pattern that depends on whose
     // value it is, or a rule that calls itself a guess, needs more than a match.
