@@ -26,6 +26,26 @@ const finding = (verdict, overrides = {}) => {
 const only = (result) => result.outcomes[0];
 
 describe('what counts as fixed', () => {
+  it('keeps a previously uncertain target inconclusive after refutation', () => {
+    const result = classifyFixOutcome([finding('unknown')], [finding('refuted')]);
+    assert.equal(result.summary.status, 'inconclusive');
+  });
+
+  it('does not transfer a static refutation to a different call at the same location', () => {
+    const result = classifyFixOutcome(
+      [finding('confirmed', { matched: 'db.raw(input)' })],
+      [finding('refuted', { matched: 'db.raw(constant)' })],
+    );
+    assert.equal(result.summary.status, 'inconclusive');
+    assert.equal(only(result).outcome, 'resolved');
+  });
+
+  it('does not count a rewritten call as existing repository debt', () => {
+    const before = finding('confirmed', { matched: 'db.raw(first)' });
+    const after = finding('confirmed', { matched: 'db.raw(second)' });
+    assert.equal(classifyFixOutcome([before], [after]).summary.status, 'regression_detected');
+  });
+
   it('calls a finding resolved when the detector stops firing', () => {
     const result = classifyFixOutcome([finding('confirmed')], []);
     assert.equal(only(result).outcome, 'resolved');

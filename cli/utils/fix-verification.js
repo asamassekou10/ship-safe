@@ -37,6 +37,7 @@ const verdictOf = (finding) => finding?.evidence?.verdict || 'unknown';
 function sameFinding(a, b) {
   return a.rule === b.rule
     && a.file === b.file
+    && (a.matched ?? '') === (b.matched ?? '')
     && Math.abs((a.line ?? 0) - (b.line ?? 0)) <= LINE_DRIFT;
 }
 
@@ -100,11 +101,10 @@ export function classifyFixOutcome(before = [], after = [], { baseline = before 
 
 function outcomeFor(before, after) {
   if (after === null) return 'resolved';
-  if (after === 'refuted') return before === 'refuted' ? 'unchanged' : 'neutralised';
-
   // Nothing was established before, so nothing can be said to have closed.
   if (!ESTABLISHED.has(before)) return 'unchanged';
 
+  if (after === 'refuted') return 'neutralised';
   if (!ESTABLISHED.has(after)) return 'weakened';
   return 'unchanged';
 }

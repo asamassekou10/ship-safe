@@ -141,15 +141,17 @@ describe('verification boundaries', () => {
     });
   }
 
-  it('rejects an unavailable sandbox before provider lookup or workspace access', () => {
-    const result = spawnSync(process.execPath, [
-      path.resolve('cli/bin/ship-safe.js'), 'agent', '/nonexistent/ship-safe-fixture',
-      '--sandbox', '--branch', '--allow-dirty',
-    ], { encoding: 'utf8', timeout: 15000 });
-    assert.equal(result.status, 1);
-    assert.match(result.stdout + result.stderr, /sandbox is unsupported/);
-    assert.doesNotMatch(result.stdout + result.stderr, /falling back|No LLM provider|Path does not exist/);
-  });
+  for (const flags of [[], ['--legacy']]) {
+    it(`rejects an unavailable sandbox before workspace access ${flags.join(' ')}`, () => {
+      const result = spawnSync(process.execPath, [
+        path.resolve('cli/bin/ship-safe.js'), 'agent', '/nonexistent/ship-safe-fixture',
+        '--sandbox', '--branch', '--allow-dirty', ...flags,
+      ], { encoding: 'utf8', timeout: 15000 });
+      assert.equal(result.status, 1);
+      assert.match(result.stdout + result.stderr, /sandbox is unsupported/);
+      assert.doesNotMatch(result.stdout + result.stderr, /falling back|No LLM provider|Path does not exist/);
+    });
+  }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
