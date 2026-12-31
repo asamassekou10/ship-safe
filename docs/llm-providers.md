@@ -13,7 +13,7 @@ Kimi defaults to `kimi-k3` through `MOONSHOT_API_KEY` or `KIMI_API_KEY`. Use `--
 For Kimi K3-specific long-context red teaming:
 
 ```bash
-npx ship-safe red-team . --gpt-red --provider kimi --model kimi-k3 --k3-long-context
+npx ship-safe@latest red-team . --gpt-red --provider kimi --model kimi-k3 --k3-long-context
 ```
 
 Ship Safe also checks Kimi K3 / OpenAI-compatible tool-call implementations for dynamic tool loading from prompt context, missing tool allowlists, forced tool calls on untrusted input, and replayed tool results without the original assistant tool-call message.
