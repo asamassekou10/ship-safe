@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [12.0.0] - 2026-12-30
+## [12.0.0] - 2026-12-31
 
 A release about being right. A critical finding now needs evidence, several ways
 to hide from the scanner are closed, and checks for a Hermes API that never
