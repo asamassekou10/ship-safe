@@ -28,6 +28,8 @@ import { execFileSync, execSync } from 'child_process';
 import chalk from 'chalk';
 import ora from 'ora';
 import * as output from '../utils/output.js';
+import { projectFiles } from '../utils/left-out.js';
+import { SKIP_DIRS, isExampleFile, isTestFile } from '../utils/patterns.js';
 import { fetchSafeUrl } from '../utils/remote-fetch.js';
 
 // =============================================================================
@@ -132,7 +134,16 @@ export async function depsCommand(targetPath = '.', options = {}) {
 // PACKAGE MANAGER DETECTION
 // =============================================================================
 
+/** The first package manager here, for the `deps` command. */
 function detectPackageManager(rootPath) {
+  return detectPackageManagers(rootPath)[0] ?? null;
+}
+
+function detectPackageManagers(rootPath) {
+  return [detectNode(rootPath), detectPython(rootPath), detectRuby(rootPath)].filter(Boolean);
+}
+
+function detectNode(rootPath) {
   // Node.js — detect specific lock file first for accuracy
   if (fs.existsSync(path.join(rootPath, 'pnpm-lock.yaml'))) {
     return {
@@ -164,7 +175,10 @@ function detectPackageManager(rootPath) {
     };
   }
 
-  // Python
+  return null;
+}
+
+function detectPython(rootPath) {
   if (fs.existsSync(path.join(rootPath, 'requirements.txt'))) {
     return {
       name: 'pip-audit',
@@ -182,7 +196,10 @@ function detectPackageManager(rootPath) {
     };
   }
 
-  // Ruby
+  return null;
+}
+
+function detectRuby(rootPath) {
   if (fs.existsSync(path.join(rootPath, 'Gemfile.lock'))) {
     return {
       name: 'bundler-audit',
@@ -312,7 +329,7 @@ function runAudit(pm, rootPath) {
       : execSync(pm.auditCommand, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 120_000 }).toString(); // ship-safe-ignore — command is a hardcoded package manager audit command, not user input
   } catch (err) {
     // npm/yarn/pnpm exit with code 1 when vulns found — that's expected
-    if (err.stdout) {
+    if (err.stdout?.length) {
       stdout = err.stdout.toString();
     } else {
       throw err;
@@ -345,8 +362,10 @@ function parseNpmAudit(jsonStr) {
   try {
     data = JSON.parse(jsonStr);
   } catch {
-    return [];
+    throw new Error('the answer was not JSON');
   }
+  // No lockfile, or no network. That is not the same as no problems.
+  if (data.error || (!data.vulnerabilities && !data.advisories)) throw new Error(`${data.error?.code ?? ''} ${data.error?.summary ?? 'no answer'}`);
 
   const vulns = [];
 
@@ -407,12 +426,14 @@ function parseNpmAudit(jsonStr) {
 function parseYarnAudit(ndjsonStr) {
   const vulns = [];
   const seen = new Set();
+  let answered = false;
 
   for (const line of ndjsonStr.split('\n')) {
     if (!line.trim()) continue;
     let obj;
     try { obj = JSON.parse(line); } catch { continue; }
 
+    if (obj.type === 'auditSummary') answered = true;
     if (obj.type !== 'auditAdvisory') continue;
     const adv = obj.data?.advisory;
     if (!adv) continue;
@@ -435,6 +456,7 @@ function parseYarnAudit(ndjsonStr) {
     });
   }
 
+  if (!answered && !vulns.length) throw new Error('no answer');
   return vulns;
 }
 
@@ -447,11 +469,12 @@ function parsePipAudit(jsonStr) {
   try {
     data = JSON.parse(jsonStr);
   } catch {
-    return [];
+    throw new Error('the answer was not JSON');
   }
 
   const vulns = [];
-  for (const pkg of (Array.isArray(data) ? data : [])) {
+  // Newer versions put the list under `dependencies`.
+  for (const pkg of (Array.isArray(data) ? data : data?.dependencies ?? [])) {
     for (const vuln of (pkg.vulns || [])) {
       const fixVersion = vuln.fix_versions?.[0];
       vulns.push({
@@ -474,6 +497,7 @@ function parsePipAudit(jsonStr) {
  * Parse bundler-audit text output (plain text format).
  */
 function parseBundlerAudit(text) {
+  if (!/^Name:|no vulnerabilities found/im.test(text)) throw new Error('no answer');
   const vulns = [];
   const blocks = text.split(/\n(?=Name:)/);
 
@@ -622,17 +646,96 @@ function printDepFindings(vulns, pm) {
 
 /**
  * Run the dependency audit for a given path and return normalized vulnerabilities.
- * Returns { pm, vulns } or { pm: null, vulns: [] } if no manifest found.
+ * Every package manager found is asked. `checked` names the manifests that were
+ * checked, and `notChecked` the ones that were not, with the reason: no known
+ * problem and no answer must not look the same.
  * Does not print anything — used programmatically by other commands.
  */
 export async function runDepsAudit(rootPath) {
-  const pm = detectPackageManager(rootPath);
-  if (!pm) return { pm: null, vulns: [] };
-
-  try {
-    const vulns = runAudit(pm, rootPath);
-    return { pm, vulns };
-  } catch {
-    return { pm, vulns: [] };
+  const managers = detectPackageManagers(rootPath);
+  const result = { pm: managers[0] ?? null, vulns: [], checked: [], notChecked: [...otherManifests(rootPath, managers), ...inSubfolders(rootPath)] };
+  for (const pm of managers) {
+    try {
+      result.vulns.push(...runAudit(pm, rootPath));
+      result.checked.push(pm.manifest);
+    } catch (error) {
+      result.notChecked.unshift({ manifest: pm.manifest, why: whyNot(pm, error) });
+    }
   }
+  return result;
+}
+
+function whyNot(pm, error) {
+  if (error?.code === 'ENOENT' || error?.status === 127 || /not found|not recognized/i.test(error?.message ?? '')) {
+    return `${pm.name} is not installed${pm.installHint ? `, run \`${pm.installHint}\`` : ''}`;
+  }
+  if (/ENOLOCK|lockfile/i.test(error?.message ?? '')) return 'there is no lockfile';
+  return `${pm.name} gave no answer${pm.type === 'pip' ? '. It needs a fixed version for every package' : ', is the network reachable?'}`;
+}
+
+/** Manifests this command has no checker for. */
+const NO_CHECKER = { 'composer.lock': 'PHP', 'composer.json': 'PHP', 'go.mod': 'Go', 'pom.xml': 'Java', 'build.gradle': 'Java', 'build.gradle.kts': 'Kotlin', 'Cargo.toml': 'Rust', 'pubspec.yaml': 'Dart', 'mix.exs': 'Elixir', 'Package.swift': 'Swift' };
+const PYTHON_MANIFESTS = ['uv.lock', 'poetry.lock', 'Pipfile.lock', 'Pipfile', 'pyproject.toml'];
+
+function otherManifests(rootPath, managers) {
+  const has = (name) => fs.existsSync(path.join(rootPath, name));
+  const found = [];
+  const languages = new Set();
+  for (const [manifest, language] of Object.entries(NO_CHECKER)) {
+    if (languages.has(language) || !has(manifest)) continue;
+    languages.add(language);
+    found.push({ manifest, why: `Ship Safe has no check for ${language} packages` });
+  }
+  if (!managers.some((m) => m.type === 'pip')) {
+    const manifest = PYTHON_MANIFESTS.find((name) => has(name) && (name !== 'pyproject.toml' || /^\s*dependencies\s*=|\.dependencies\]/m.test(readText(path.join(rootPath, name)))));
+    if (manifest) found.push({ manifest, why: 'only requirements.txt is read for Python' });
+  }
+  if (!has('Gemfile.lock') && has('Gemfile')) found.push({ manifest: 'Gemfile', why: 'there is no Gemfile.lock' });
+  try { if (fs.readdirSync(rootPath).some((n) => /\.(?:cs|fs|vb)proj$|\.sln$/.test(n))) found.push({ manifest: '.NET project', why: 'Ship Safe has no check for .NET packages' }); } catch { /* named as unread */ }
+  return found;
+}
+
+const LOCKED = {
+  'package-lock.json': 'JavaScript', 'npm-shrinkwrap.json': 'JavaScript', 'yarn.lock': 'JavaScript', 'pnpm-lock.yaml': 'JavaScript', 'bun.lock': 'JavaScript', 'bun.lockb': 'JavaScript',
+  'requirements.txt': 'Python', ...Object.fromEntries(PYTHON_MANIFESTS.map((name) => [name, 'Python'])), 'Gemfile.lock': 'Ruby', Gemfile: 'Ruby', ...NO_CHECKER,
+};
+
+/**
+ * Packages below the top folder, which the package managers were not asked
+ * about. `api/requirements.txt` next to a clean `package.json` is common, and
+ * saying nothing about it reads as "no known problems". A `package.json` with
+ * no lockfile of its own is part of the project above it, so it is not listed.
+ */
+function inSubfolders(rootPath) {
+  const folders = new Map();
+  for (const rel of projectFiles(rootPath)) {
+    const at = rel.lastIndexOf('/');
+    if (at === -1 || !Object.hasOwn(LOCKED, rel.slice(at + 1)) || rel.split('/').some((part) => SKIP_DIRS.has(part))) continue;
+    const file = path.join(rootPath, rel);
+    if (isTestFile(file, rootPath) || isExampleFile(file, rootPath)) continue;
+    if (!folders.has(rel.slice(0, at))) folders.set(rel.slice(0, at), new Set());
+    folders.get(rel.slice(0, at)).add(rel.slice(at + 1));
+  }
+  const found = new Map();
+  for (const [folder, names] of folders) {
+    const languages = new Set();
+    for (const [name, language] of Object.entries(LOCKED)) {
+      if (languages.has(language) || !names.has(name)) continue;
+      // A `pyproject.toml` is often only the settings of a formatter.
+      if (name === 'pyproject.toml' && !/^\s*dependencies\s*=|\.dependencies\]/m.test(readText(path.join(rootPath, folder, name)))) continue;
+      languages.add(language);
+      if (!found.has(language)) found.set(language, []);
+      found.get(language).push(`${folder}/${name}`);
+    }
+  }
+  return [...found].map(([language, files]) => ({
+    manifest: `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more ${language} ones` : ''}`,
+    why: NO_CHECKER_LANGUAGES.has(language) ? `Ship Safe has no check for ${language} packages` : 'only the top folder is checked, so run Ship Safe on that folder too',
+  }));
+}
+
+const NO_CHECKER_LANGUAGES = new Set(Object.values(NO_CHECKER));
+
+function readText(file) {
+  try { return fs.readFileSync(file, 'utf-8'); } catch { return ''; }
 }

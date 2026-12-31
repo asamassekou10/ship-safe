@@ -29,7 +29,9 @@ export const SECRET_PATTERNS = [
   // =========================================================================
   {
     name: 'AWS Access Key ID',
-    pattern: /AKIA[0-9A-Z]{16}/g,
+    // Not inside a run of base64 (a font, a wasm module). A slash beside it is
+    // fine, as in a URL, and so is the `n` of an escaped line break.
+    pattern: /(?<!(?<!\\)[A-Za-z0-9+])(?<![A-Za-z0-9+/]{20})AKIA(?![0-9A-Z]{9}EXAMPLE)[0-9A-Z]{16}(?![A-Za-z0-9+])(?!\/?[A-Za-z0-9+/]{20})/g,
     severity: 'critical',
     description: 'AWS Access Keys can access your entire AWS account. Rotate immediately if exposed.'
   },
@@ -71,7 +73,10 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Private Key Block',
-    pattern: /-----BEGIN\s+(RSA\s+|EC\s+|DSA\s+|OPENSSH\s+)?PRIVATE\s+KEY-----/g,
+    // The header with key material after it, on this line or the next, also as
+    // quoted lines joined by `+` or a list. The header alone is a form
+    // placeholder, or code that checks whether a string is a key.
+    pattern: /(?<=^\s*["'`])-----BEGIN\s(?:(?:RSA|EC|DSA|OPENSSH)\s)?PRIVATE\sKEY-----(?=(?:\\r|\\n)*["'`]\s*,\s*$)|-----BEGIN\s(?:(?:RSA|EC|DSA|OPENSSH)\s)?PRIVATE\sKEY-----(?=\s*$|(?:\\[rn]|\s)+(?:[A-Za-z0-9+/=]{16}|Proc-Type)|(?:\\r|\\n)*["'`]\s*\+|(?:\\r|\\n)+["'`]\s*,)/gm,
     severity: 'critical',
     description: 'Private keys enable impersonation and decryption. Never commit these.'
   },
@@ -107,13 +112,13 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Neon Database Connection String',
-    pattern: /postgres(ql)?:\/\/[^:]+:[^@]+@[^.]+\.neon\.tech/g,
+    pattern: /postgres(ql)?:\/\/[^:\s]+:(?!(?:<[^@\s]*>|\$\{[^@\s]*\}|\$[A-Z_]+|\*+|\{[^@\s]*\}|%s|%\([^@\s]*\)s|(?:your|my)?[-_]?(?:db|database|user)?[-_]?(?:pass(?:word|wd)?|pwd|secret)|x{3,}|user(?:name)?|example|changeme)@)[^@\s]+@[^\s/@]+\.neon\.tech/gi,
     severity: 'critical',
     description: 'Neon Postgres connection strings contain database credentials.'
   },
   {
     name: 'MongoDB Atlas Connection String',
-    pattern: /mongodb(\+srv)?:\/\/[^:]+:[^@]+@[^.]+\.mongodb\.net/g,
+    pattern: /mongodb(\+srv)?:\/\/[^:\s]+:(?!(?:<[^@\s]*>|\$\{[^@\s]*\}|\$[A-Z_]+|\*+|\{[^@\s]*\}|%s|%\([^@\s]*\)s|(?:your|my)?[-_]?(?:db|database|user)?[-_]?(?:pass(?:word|wd)?|pwd|secret)|x{3,}|user(?:name)?|example|changeme)@)[^@\s]+@[^\s/@]+\.mongodb\.net/gi,
     severity: 'critical',
     description: 'MongoDB Atlas connection strings contain database credentials.'
   },
@@ -239,7 +244,7 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Resend API Key',
-    pattern: /re_[a-zA-Z0-9]{32,}/g,
+    pattern: /(?<![a-zA-Z0-9_])re_[a-zA-Z0-9]{32,}/g,
     severity: 'high',
     description: 'Resend API keys can send emails from your account and access logs.'
   },
@@ -291,7 +296,7 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Upstash Redis REST Token',
-    pattern: /AX[a-zA-Z0-9]{34,}/g,
+    pattern: /(?<![A-Za-z0-9+/=_-])AX[a-zA-Z0-9]{34,}(?![A-Za-z0-9+/])/g,
     severity: 'high',
     description: 'Upstash Redis tokens grant access to your serverless Redis database.'
   },
@@ -390,7 +395,7 @@ export const SECRET_PATTERNS = [
   {
     name: 'Auth0 Domain with Credentials',
     pattern: /https:\/\/[^.]+\.auth0\.com.*client_secret/gi,
-    severity: 'critical',
+    severity: 'high',
     description: 'Auth0 URLs with embedded client secrets should never be in code.'
   },
   {
@@ -496,14 +501,17 @@ export const SECRET_PATTERNS = [
     description: 'xAI API keys grant access to Grok models and incur usage charges on your account.'
   },
   {
-    name: 'X API OAuth Client Secret',
+    name: 'OAuth Client Secret',
     pattern: /(?:client[_-]?secret|consumer[_-]?secret)["'\s]*[:=]["'\s]*([A-Za-z0-9_-]{40,60})["']?/gi,
-    severity: 'critical',
-    description: 'An X (Twitter) API OAuth 2.0 client secret. With the matching client ID it lets an attacker complete the OAuth flow as your app — used by the xurl skill to post, reply, and DM on the linked account.'
+    severity: 'high',
+    requiresEntropyCheck: true,
+    // Known by its name and length, not by a format one provider uses, so it
+    // is not enough for critical.
+    description: 'An OAuth client secret written into the code. With the matching client ID it lets someone act as your app.'
   },
   {
     name: 'X API v2 Bearer Token',
-    pattern: /AAAAAAAAAAAAAAAAAAAAA[A-Za-z0-9%]{60,}/g,
+    pattern: /(?<![A-Za-z0-9+/])AAAAAAAAAAAAAAAAAAAAA[A-Za-z0-9%]{60,200}(?![A-Za-z0-9+/%])/g,
     severity: 'critical',
     description: 'An X (Twitter) API v2 bearer token. Grants app-level read access to the X API; if scoped to a user context it also enables writes.'
   },
@@ -593,8 +601,8 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Stripe Restricted Key',
-    pattern: /rk_(?:live|test)_[a-zA-Z0-9]{24,}/g,
-    severity: 'high',
+    pattern: /rk_live_[a-zA-Z0-9]{24,}/g,
+    severity: 'critical',
     description: 'Stripe restricted keys have scoped permissions but still grant API access.'
   },
   {
@@ -733,7 +741,8 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Password Assignment',
-    pattern: /["']?password["']?\s*[:=]\s*["']([^"']{8,})["']/gi,
+    // Printable ASCII: `"password": "パスワード…"` is a translation.
+    pattern: /["']?password["']?\s*[:=]\s*["']([!#-&(-~]{8,})["']/gi,
     severity: 'medium',
     requiresEntropyCheck: true,
     description: 'Hardcoded passwords are a critical vulnerability.'
@@ -761,12 +770,43 @@ export const SECRET_PATTERNS = [
   },
   {
     name: 'Private Key in Environment Variable',
-    pattern: /PRIVATE[_-]?KEY["']?\s*[:=]\s*["']([^"']+)["']/gi,
+    // A key is a long run of plain characters. A label such as "Enter your
+    // private key" is not, in any language.
+    pattern: /PRIVATE[_-]?KEY["']?\s*[:=]\s*["']([!#-&(-~]{24,})["']/gi,
     severity: 'high',
     requiresEntropyCheck: true,
     description: 'Private keys should be loaded from files, not hardcoded.'
   }
 ];
+
+/** `sk_live_xxxxxxxxxxxx`, or the key AWS prints in its own manual. A real key does not hold eight of these in a row. */
+export const isMadeUpKey = (text) => /([xX*.])\1{7,}/.test(text) || /^AKIA[0-9A-Z]{9}EXAMPLE$/.test(text)
+  || /\/bPxRfiCYEXAMPLEKEY["']?$/.test(text);
+
+/**
+ * `-----BEGIN PRIVATE KEY-----\nMIIFRD...\n-----END` in a form's placeholder.
+ * A key starts by saying how long it is. One that ends far before that is a
+ * picture of a key.
+ */
+function isCutShort(text, match) {
+  if (!match[0].startsWith('-----BEGIN')) return false;
+  const body = /^(?:\\[rn]|\s)*([A-Za-z0-9+/=\\\s]+?)-----END/.exec(text.slice(match.index + match[0].length))?.[1].replace(/\\[rn]|[\s\\]/g, '');
+  if (!body) return false;
+  const bytes = Buffer.from(body, 'base64');
+  return bytes[0] === 0x30 && bytes[1] === 0x82 && bytes.length > 4 && bytes.length < bytes.readUInt16BE(2) / 2;
+}
+
+// Every command runs these patterns in a loop of its own. The check is here so
+// that none of them can forget it.
+for (const { pattern } of SECRET_PATTERNS) {
+  const search = pattern.exec.bind(pattern);   // one of them is not a RegExp
+  pattern.exec = (text) => {
+    for (;;) {
+      const match = search(text);
+      if (!match || !pattern.global || !(isMadeUpKey(match[0]) || isCutShort(text, match))) return match;
+    }
+  };
+}
 
 // =============================================================================
 // FILES AND DIRECTORIES TO SKIP
@@ -896,6 +936,23 @@ const SECURITY_SENSITIVE_PATTERNS = new Set([
   '.projects',
 ]);
 
+/** Lines a pull request added to an ignore file. They hide nothing in that run. */
+const distrusted = new Map();
+export function distrustRules(rules) {
+  distrusted.clear();
+  for (const [name, lines] of Object.entries(rules)) distrusted.set(name, new Set(lines));
+}
+/** Whether a line of this ignore file may be used. */
+export const isTrustedRule = (name, line) => !distrusted.get(name)?.has(line.trim());
+
+/** The rules in an ignore file, as written, without comments. */
+export function readIgnoreLines(rootPath, name) {
+  const file = name === '.ship-safeignore' ? findUpwards(rootPath, name) : path.join(rootPath, name);
+  const read = file ? readRegularFile(file) : null;
+  if (!read || read.error) return [];
+  return read.content.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && isTrustedRule(name, l));
+}
+
 /**
  * Load patterns from .gitignore file in the project root.
  * Returns an array of glob-compatible ignore patterns.
@@ -945,7 +1002,7 @@ export function loadShipSafeIgnorePatterns(rootPath) {
     const patterns = read.content
       .split('\n')
       .map(l => l.trim())
-      .filter(l => l && !l.startsWith('#'));
+      .filter(l => l && !l.startsWith('#') && isTrustedRule('.ship-safeignore', l));
     for (const p of patterns) {
       if (p.endsWith('/')) {
         globs.push(`**/${p}**`);
@@ -968,7 +1025,7 @@ export function loadGitignorePatterns(rootPath) {
     return text
       .split('\n')
       .map(l => l.trim())
-      .filter(l => l && !l.startsWith('#') && !l.startsWith('!'))
+      .filter(l => l && !l.startsWith('#') && !l.startsWith('!') && isTrustedRule('.gitignore', l))
       .filter(p => !isSecuritySensitive(p))
       .map(p => {
         // Convert .gitignore entries to scanner glob-ignore patterns
@@ -998,7 +1055,8 @@ export function loadGitignorePatterns(rootPath) {
  */
 function isSecuritySensitive(pattern) {
   const cleaned = pattern.replace(/^\//, '').replace(/\/$/, '');
-  if (SECURITY_SENSITIVE_PATTERNS.has(cleaned)) return true;
+  // `.env.*`, `.env*`: a file added by force is in the repository all the same.
+  if (SECURITY_SENSITIVE_PATTERNS.has(cleaned) || /(?:^|\/)(?:\*?\.env\b|\.env)[\w.*-]*$/.test(cleaned)) return true;
   // Check wildcard patterns like *.pem, *.key
   for (const sensitive of SECURITY_SENSITIVE_PATTERNS) {
     if (sensitive.startsWith('*') && cleaned.endsWith(sensitive.slice(1))) return true;
@@ -1050,7 +1108,8 @@ export const SECURITY_PATTERNS = [
   // =========================================================================
   {
     name: 'Code Injection: eval()',
-    pattern: /\beval\s*\(/g,
+    // Not `cdp.eval(...)` or `def eval(`: a method with that name is not eval.
+    pattern: /(?<![\w.$])(?<!\b(?:def|function)\s)eval\s*\(/g,
     severity: 'high',
     category: 'vulnerability',
     description: 'eval() executes arbitrary JavaScript and is a serious attack vector. Replace with JSON.parse(), Function calls, or safer alternatives.'
@@ -1069,7 +1128,7 @@ export const SECURITY_PATTERNS = [
   {
     name: 'SQL Injection: Template Literal Query',
     pattern: /`(?:SELECT|INSERT|UPDATE|DELETE|DROP\s+TABLE|ALTER\s+TABLE)[^`]*\$\{/gi,
-    severity: 'critical',
+    severity: 'high',
     category: 'vulnerability',
     description: 'SQL queries with interpolated template variables are vulnerable to injection. Use parameterized queries or a query builder.'
   },
@@ -1087,7 +1146,7 @@ export const SECURITY_PATTERNS = [
   {
     name: 'Command Injection: exec with Template Literal',
     pattern: /\bexec(?:Sync)?\s*\(\s*`[^`]*\$\{/g,
-    severity: 'critical',
+    severity: 'high',
     category: 'vulnerability',
     description: 'Running shell commands with interpolated values can lead to command injection. Validate all inputs or use execFile() with argument arrays.'
   },
@@ -1123,7 +1182,7 @@ export const SECURITY_PATTERNS = [
   {
     name: 'TLS Bypass: NODE_TLS_REJECT_UNAUTHORIZED=0',
     pattern: /NODE_TLS_REJECT_UNAUTHORIZED\s*[=:]\s*['"]?0['"]?/g,
-    severity: 'critical',
+    severity: 'high',
     category: 'vulnerability',
     description: 'Setting NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS certificate validation and exposes your app to MITM attacks. Never use in production.'
   },
@@ -1194,6 +1253,8 @@ export const TEST_FILE_PATTERNS = [
   /\.spec\.[jt]sx?$/,
   /\.test\.py$/,
   /test_[^/]+\.py$/,
+  /_test\.(?:go|rb|dart|exs)$/,
+  /_spec\.rb$/,
   /__tests__[/\\]/,
   /[/\\]tests?[/\\]/,
   /[/\\]test[/\\]/,
@@ -1224,7 +1285,23 @@ export const TEST_FILE_PATTERNS = [
  * and 2 in `lib/`. A test app that skips security headers is not a defect.
  */
 export function isTestFile(filePath, rootPath = null) {
+  const served = servedFrom(scanRelative(filePath, rootPath));
+  if (served !== null) return TEST_FILE_PATTERNS.some((pattern) => pattern.test(served));
   return TEST_FILE_PATTERNS.some((pattern) => pattern.test(scanRelative(filePath, rootPath)));
+}
+
+/**
+ * A framework serves these files by where they are, so `app/api/docs/route.js`
+ * is a live page about documents and not documentation. What counts is the part
+ * above the folder the framework reads: `examples/shop/app/page.js` stays an example.
+ *
+ * @returns {string|null} that part with the file name, or null for any other file
+ */
+const SERVED_RE = /^(.*[/\\]|)(?:app[/\\](?:[^/\\]+[/\\])*(?:route|page|layout|actions?)\.[cm]?[jt]sx?|pages[/\\]api[/\\].+\.[cm]?[jt]sx?|app[/\\](?:http|controllers|viewmodels|models|services|jobs|views|livewire)[/\\].+\.(?:php|rb|erb))$/i;
+
+export function servedFrom(relative) {
+  const match = SERVED_RE.exec(relative);
+  return match && `${match[1]}${relative.split(/[/\\]/).pop()}`;
 }
 
 /**
@@ -1267,5 +1344,7 @@ export const EXAMPLE_FILE_PATTERNS = [
 ];
 
 export function isExampleFile(filePath, rootPath = null) {
+  const served = servedFrom(scanRelative(filePath, rootPath));
+  if (served !== null) return EXAMPLE_FILE_PATTERNS.some((pattern) => pattern.test(served));
   return EXAMPLE_FILE_PATTERNS.some((pattern) => pattern.test(scanRelative(filePath, rootPath)));
 }

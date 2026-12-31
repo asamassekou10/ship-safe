@@ -32,6 +32,7 @@
  */
 
 import fs from 'fs';
+import { forkCheckout } from './fork-checkout.js';
 import path from 'path';
 import { checkRepoPath, isRepoDirectory, readRegularFile, readRepoFile } from './fs-boundary.js';
 import { MCP_CONFIG_FILES } from '../agents/mcp-security-agent.js';
@@ -305,10 +306,13 @@ function readWorkflows(graph, rootPath) {
     graph.sources.push(rel);
 
     const lines = text.split('\n');
+    // The trigger alone runs the base branch's own workflow. A fork's code runs
+    // only when a step checks it out.
+    const runsForkCode = forkCheckout(text) !== null;
     lines.forEach((lineText, index) => {
       const line = index + 1;
 
-      if (/^\s*(?:pull_request_target|workflow_run)\s*:/.test(lineText)) {
+      if (runsForkCode && /^\s*(?:pull_request_target|workflow_run)\s*:/.test(lineText)) {
         graph.surfaces.push({
           id: `surface:${rel}:${line}`,
           kind: 'privileged-trigger',
@@ -452,14 +456,20 @@ export function findAttackChains(graph) {
 
   // ── 4. Agent write access reaching workflow credentials ──────────────────
   const workflowCreds = graph.credentials.filter((c) => String(c.holder).startsWith('workflow:'));
-  if (writeCaps.length && workflowCreds.length) {
+  // A configured MCP server is a program that starts. Which files it can write
+  // is not something its config line says.
+  const canWrite = (g) => (g.access === 'write' || g.access === 'execute');
+  const granted = { ...graph, capabilities: graph.capabilities.filter((c) => c.granted !== 'mcp-server') };
+  if (writeCaps.some((c) => c.granted !== 'mcp-server') && workflowCreds.length) {
     chains.push({
       rule: 'CHAIN_AGENT_WRITE_REACHES_CI_CREDENTIALS',
       title: 'Agent write access reaches workflow credentials',
-      severity: triggers.length ? 'critical' : 'high',
+      // `workflow_run` starts the workflow as it is on the default branch, so
+      // by itself it does not let an outsider in.
+      severity: triggers.some((t) => t.trigger !== 'workflow_run') ? 'critical' : 'high',
       steps: [
-        ...summarizeCapabilities(graph)
-          .filter((g) => g.access === 'write' || g.access === 'execute')
+        ...summarizeCapabilities(granted)
+          .filter(canWrite)
           .map((g) => step(`${describeGroup(g)} — enough to modify repository contents`, g.examples[0].file, g.examples[0].line)),
         ...(triggers.length ? [step(`${triggers[0].trigger} runs repository-controlled code with repository credentials`, triggers[0].file, triggers[0].line)] : []),
         ...workflowCreds.slice(0, 3).map((c) => step(`${c.name} is exposed to that workflow`, c.file, c.line)),

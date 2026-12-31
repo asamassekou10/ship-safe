@@ -374,7 +374,7 @@ describe('Python', () => {
       '    query = "SELECT * FROM users WHERE meta = {}"',
       '    return db.execute(query)',
     ]);
-    assert.equal(trace(file, 3).claim, null, 'only an f-string interpolates');
+    assert.equal(trace(file, 3).claim.verdict, 'refuted', 'only an f-string interpolates, so the query is fixed text');
   });
 
   it('drops self so parameter indexes line up with call sites', () => {

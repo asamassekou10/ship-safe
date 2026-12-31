@@ -77,6 +77,20 @@ describe('canonical vulnerabilities are still detected', () => {
 });
 
 describe('the safe form of each stays quiet', () => {
+  for (const [label, filename, source, rule, unsafe] of [
+    ['fixed text in innerHTML', 'v.js', "el.innerHTML = '';\nb.innerHTML = 'Copy';\n", 'XSS_INNERHTML', 'el.innerHTML = "<b>" + name;\n'],
+    ['js-yaml', 'v.js', 'const c = yaml.load(text);\n', 'UNSAFE_DESERIALIZE_YAML', null],
+    ['a repeat with a separator', 'v.js', 'const r = /^[a-z0-9]+(-[a-z0-9]+)*$/;\n', 'REDOS_NESTED_QUANTIFIER', 'const r = /^([a-z]+)+$/;\n'],
+    ['the browser XML parser', 'v.js', "const d = new DOMParser().parseFromString(x, 'text/html');\n", 'XXE_PARSER', 'xml2js.parseString(x);\n'],
+    ['a function about passwords', 'v.js', 'export function isValidPassword(password) {}\n', 'AGENT_CREDENTIAL_FORWARDING', 'tool.run(apiKey, { forward: true });\n'],
+    ['reading a config file', 'v.js', 'const c = loadConfig();\n', 'AGENT_MANIFEST_NO_SIGNATURE', 'const m = loadManifest(url);\n'],
+  ]) {
+    it(`${label} is fine`, async () => {
+      assert.equal((await detects(filename, source)).filter((f) => f.rule === rule).length, 0);
+      if (unsafe) assert.ok((await detects(filename, unsafe)).some((f) => f.rule === rule), `${rule} no longer finds the unsafe form`);
+    });
+  }
+
   it('specific CORS origin with credentials is fine', async () => {
     const findings = await detects('s.js',
       'res.setHeader("Access-Control-Allow-Origin", "https://app.example.com");\n' +

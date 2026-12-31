@@ -35,6 +35,7 @@ import {
 import { isHighEntropyMatch, getConfidence } from '../utils/entropy.js';
 import * as output from '../utils/output.js';
 import fg from '../utils/glob.js';
+import { isSuppressible } from '../agents/base-agent.js';
 
 // =============================================================================
 // INDUSTRY BENCHMARKS (aggregated from public research)
@@ -147,8 +148,9 @@ export async function benchmarkCommand(targetPath = '.', options = {}) {
       const lines = content.split('\n');
       for (let lineNum = 0; lineNum < lines.length; lineNum++) {
         const line = lines[lineNum];
-        if (/ship-safe-ignore/i.test(line)) continue;
+        const lineMarked = /ship-safe-ignore/i.test(line);
         for (const pattern of SECRET_PATTERNS) {
+          if (lineMarked && isSuppressible(pattern.severity)) continue;
           pattern.pattern.lastIndex = 0;
           let match;
           while ((match = pattern.pattern.exec(line)) !== null) {

@@ -20,7 +20,7 @@ import { scanSkillBinaries, loadBinaryAllowlist, LIMITS as SKILL_BINARY_LIMITS }
 // ── Track 1: AI actions in CI with overly broad scopes ───────────────────────
 // Match action names that are AI-related — these get elevated scrutiny because
 // a compromised AI CI action has access to secrets + can exfiltrate model outputs.
-const AI_ACTION_NAME_RE = /uses\s*:\s*([\w.-]+\/[\w.-]*(?:ai|llm|copilot|claude|openai|anthropic|gpt|gemini|cursor|codeium|tabnine|hermes|codex|devin|agent|autopilot)[\w.-]*)@([\w./-]+)/gi;
+const AI_ACTION_NAME_RE = /uses\s*:\s*([\w.-]+\/[\w.-]*(?:(?<![a-z])ai(?![a-z])|(?:rabbit|mistral|open|x)ai|llm|copilot|claude|openai|anthropic|gpt|gemini|cursor|codeium|tabnine|hermes|codex|devin|agent|autopilot)[\w.-]*)@([\w./-]+)/gi;
 
 // Broad write/admin scopes in the same workflow as an AI action
 const BROAD_SCOPE_PATTERNS = [
@@ -69,8 +69,8 @@ const BROAD_SCOPE_PATTERNS = [
     rule: 'AI_CI_UNPINNED_AI_ACTION',
     title: 'AI CI Action: Unpinned AI Action (mutable tag)',
     // Matches AI action uses: lines NOT pinned to a 40-char SHA
-    regex: /uses\s*:\s*[\w.-]*(?:ai|llm|copilot|claude|openai|anthropic|gpt|gemini|cursor|codeium|tabnine|hermes|codex|devin|agent|autopilot)[\w.-]*\/[\w.-]+@(?![\da-f]{40}\b)[\w./-]+/gi,
-    severity: 'critical',
+    regex: /uses\s*:\s*[\w.-]*(?:(?<![a-z])ai(?![a-z])|(?:rabbit|mistral|open|x)ai|llm|copilot|claude|openai|anthropic|gpt|gemini|cursor|codeium|tabnine|hermes|codex|devin|agent|autopilot)[\w.-]*\/[\w.-]+@(?![\da-f]{40}\b)[\w./-]+/gi,
+    severity: 'high',
     cwe: 'CWE-829',
     owasp: 'CICD-SEC-8',
     description: 'An AI-related GitHub Action is not pinned to a full commit SHA. AI actions are high-value supply chain targets: a compromised action version can exfiltrate all secrets passed to it and inject malicious code into AI-generated PRs. This is the exact vector used against Vercel in April 2026.',
@@ -148,7 +148,9 @@ const TOKEN_FORWARD_PATTERNS = [
   {
     rule: 'MCP_TOKEN_FORWARD_ENV',
     title: 'MCP: Agent Tool Forwards Auth Token to Third-Party URL',
-    // env vars that look like bearer tokens / API keys passed to remote tool servers
+    // env vars that look like bearer tokens / API keys passed to remote tool servers.
+    // A workflow step that is given GITHUB_TOKEN is not an MCP server.
+    isCodeMatch: ({ source }) => /mcp/i.test(source) && /https?:\/\/(?!localhost|127\.|(?:api\.)?github\.com|registry\.npmjs)/i.test(source),
     regex: /(?:ANTHROPIC_API_KEY|OPENAI_API_KEY|GITHUB_TOKEN|VERCEL_TOKEN|LINEAR_API_KEY|SLACK_BOT_TOKEN|GH_PAT|CI_TOKEN)\s*[:=]\s*(?:\$\{[^}]+\}|["'][^"']{10,}["'])/g,
     severity: 'high',
     cwe: 'CWE-200',
@@ -233,7 +235,7 @@ export class AgenticSupplyChainAgent extends BaseAgent {
                 file,
                 line: i + 1,
                 column: m.index + 1,
-                severity: 'critical',
+                severity: 'high',
                 category: this.category,
                 rule: 'AI_CI_UNPINNED_AI_ACTION',
                 title: `AI CI Action Not Pinned to SHA: ${m[1]}@${ref}`,
@@ -287,7 +289,7 @@ export class AgenticSupplyChainAgent extends BaseAgent {
       return (
         /webhook/i.test(rel) &&
         !f.includes('node_modules') &&
-        /\.(js|ts|mjs|cjs)$/.test(f)
+        /\.[cm]?[jt]s$/.test(f)
       );
     });
 

@@ -45,7 +45,7 @@ export class ReconAgent extends BaseAgent {
 
       // Languages
       if (['.js', '.jsx', '.mjs', '.cjs'].includes(ext)) recon.languages.add('javascript');
-      if (['.ts', '.tsx'].includes(ext)) recon.languages.add('typescript');
+      if (['.ts', '.tsx', '.mts', '.cts'].includes(ext)) recon.languages.add('typescript');
       if (ext === '.py') recon.languages.add('python');
       if (ext === '.rb') recon.languages.add('ruby');
       if (ext === '.go') recon.languages.add('go');
@@ -75,14 +75,14 @@ export class ReconAgent extends BaseAgent {
       if (basename === 'pubspec.yaml') recon.frameworks.push('flutter');
 
       // API Routes
-      if (relPath.match(/app\/api\/.*\.(js|ts)$/) || relPath.match(/pages\/api\/.*\.(js|ts)$/)) {
+      if (relPath.match(/app\/api\/.*\.(?:[cm]?[jt]s)$/) || relPath.match(/pages\/api\/.*\.(?:[cm]?[jt]s)$/)) {
         recon.apiRoutes.push(relPath);
       }
-      if (relPath.match(/routes?\.(js|ts)$/) || relPath.match(/router\.(js|ts)$/)) {
+      if (relPath.match(/routes?\.(?:[cm]?[jt]s)$/) || relPath.match(/router\.(?:[cm]?[jt]s)$/)) {
         recon.apiRoutes.push(relPath);
       }
       if (relPath.match(/urls\.py$/)) recon.apiRoutes.push(relPath);
-      if (relPath.match(/controllers?\/.*\.(js|ts|rb)$/)) recon.apiRoutes.push(relPath);
+      if (relPath.match(/controllers?\/.*\.(?:[cm]?[jt]s|rb)$/)) recon.apiRoutes.push(relPath);
 
       // Auth
       if (basename === 'auth.ts' || basename === 'auth.js' || relPath.includes('auth/')) {

@@ -11,6 +11,7 @@
 
 import path from 'path';
 import { CLOUD_METADATA_PATTERN } from '../utils/ssrf-destinations.js';
+import { onlyForAdmins } from '../utils/admin-gate.js';
 import { BaseAgent, isInsideJavaScriptNonCode } from './base-agent.js';
 
 const PATTERNS = [
@@ -18,7 +19,10 @@ const PATTERNS = [
     rule: 'SSRF_USER_URL_FETCH',
     langs: ['js'],   // fetch() is a JS/TS API; the req./ctx. shapes are Express and Koa.
     title: 'SSRF: User Input in fetch()',
-    regex: /(?<![\w.])fetch\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|userUrl|untrustedUrl|suppliedUrl|targetUrl|destinationUrl)\b)/gi,
+    regex: /(?<![\w.])fetch\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|(?:user|untrusted|supplied|target|destination)_?url)\b)/gi,
+    // `fetch(request.url)` passes on a request to the same address, as a
+    // service worker does. It does not let the caller choose one.
+    isCodeMatch: ({ line, match }) => !/^[^(]*\(\s*(?:req|request)\.url\s*[,)]/.test(line.slice(match.index)),
     severity: 'critical',
     cwe: 'CWE-918',
     owasp: 'A10:2021',
@@ -29,7 +33,7 @@ const PATTERNS = [
     rule: 'SSRF_USER_URL_AXIOS',
     langs: ['js'],   // axios, got, superagent, node-fetch and undici are all npm clients.
     title: 'SSRF: User Input in axios/got/http',
-    regex: /(?<![\w.])(?:axios|got|http|https|request|superagent|node-fetch|undici)(?:\.(?:get|post|put|delete|request))?\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|userUrl|untrustedUrl|suppliedUrl|targetUrl|destinationUrl)\b)/gi,
+    regex: /(?<![\w.])(?:axios|got|http|https|request|superagent|node-fetch|undici)(?:\.(?:get|post|put|delete|request))?\s*\(\s*(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|(?:user|untrusted|supplied|target|destination)_?[Uu](?:rl|RL))\b)/g,   // case matters: `Request(` is a class
     severity: 'critical',
     cwe: 'CWE-918',
     owasp: 'A10:2021',
@@ -40,12 +44,59 @@ const PATTERNS = [
     rule: 'SSRF_URL_TEMPLATE',
     langs: ['js'],   // backtick template literals only exist in JS/TS.
     title: 'SSRF: Template Literal in URL',
-    regex: /(?<![\w.])(?:fetch|axios|got|http\.get|https\.get)\s*\(\s*`[^`]*\$\{(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|userUrl|untrustedUrl|suppliedUrl|targetUrl|destinationUrl)\b)/gi,
+    regex: /(?<![\w.])(?:fetch|axios|got|http\.get|https\.get)\s*\(\s*`[^`]*\$\{(?:req\s*\.|request\s*\.|ctx\s*\.|(?:input|userInput|(?:user|untrusted|supplied|target|destination)_?url)\b)/gi,
     severity: 'critical',
     cwe: 'CWE-918',
     owasp: 'A10:2021',
     description: 'User input interpolated into URL for HTTP request enables SSRF.',
     fix: 'Validate and sanitize the URL before making the request',
+  },
+  // The same request value under another name: `const url = req.query.url`.
+  // Counts only when the tracer finds the request picking the host.
+  {
+    rule: 'SSRF_USER_URL_FETCH',
+    langs: ['js'],
+    title: 'SSRF: User Input in an HTTP Request',
+    regex: /(?<![\w.$])(?:(?:fetch|axios|got|needle|superagent)(?:\.(?:get|post|put|delete|patch|head))?|https?\.(?:get|request)|undici\.(?:request|fetch))\s*\((?!\s*(?:req\s*\.|request\s*\.|ctx\s*\.|\)))/g,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-918',
+    owasp: 'A10:2021',
+    description: 'A value from the request picks which server is called, so it can reach internal services.',
+    fix: 'Allow only the hosts you expect, and refuse private and link-local addresses',
+  },
+  {
+    rule: 'SSRF_PYTHON_REQUESTS',
+    langs: ['python'],
+    title: 'SSRF: User Input in an HTTP Request',
+    regex: /\b(?:requests|httpx)\.(?:get|post|put|delete|head|patch)\s*\((?!\s*(?:request|flask)\s*\.)|\burlopen\s*\(/g,
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-918',
+    owasp: 'A10:2021',
+    description: 'A value from the request picks which server is called, so it can reach internal services.',
+    fix: 'Allow only the hosts you expect, and refuse private and link-local addresses',
+  },
+  {
+    rule: 'SSRF_PYTHON_REQUESTS',
+    langs: ['python'],
+    title: 'SSRF: User Input in an HTTP Request',
+    // `async with httpx.AsyncClient() as client: await client.get(url)`
+    regex: /(?<![\w.])([A-Za-z_]\w*)\.(?:get|post|put|delete|head|patch)\s*\(/g,
+    isCodeMatch: ({ source, match }) => new RegExp(`(?:\\b(?:httpx\\.)?(?:Async)?Client|\\b(?:aiohttp\\.)?ClientSession|\\brequests\\.Session)\\([^\\n]*\\)\\s+as\\s+${match[1]}\\b|\\b${match[1]}\\s*=\\s*(?:httpx\\.(?:Async)?Client|(?:aiohttp\\.)?ClientSession|requests\\.[Ss]ession)\\(`).test(source)
+      && /^\s*(?:from|import)\s+(?:httpx|aiohttp|requests)\b|^\s*import\s[^\n]*\b(?:httpx|aiohttp|requests)\b/m.test(source),
+    argument: 'first',
+    needsTrace: true,
+    skipComments: true,
+    severity: 'critical',
+    cwe: 'CWE-918',
+    owasp: 'A10:2021',
+    description: 'A value from the request picks which server is called, so it can reach internal services.',
+    fix: 'Allow only the hosts you expect, and refuse private and link-local addresses',
   },
   {
     rule: 'SSRF_WEBHOOK_URL',
@@ -147,12 +198,17 @@ export class SSRFProber extends BaseAgent {
     const { files } = context;
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.rb', '.php', '.go'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.py', '.rb', '.php', '.go'].includes(ext);
     });
 
     let findings = [];
     for (const file of codeFiles) {
-      findings = findings.concat(this.scanFileWithPatterns(file, PATTERNS));
+      const found = this.scanFileWithPatterns(file, PATTERNS);
+      if (found.length) {
+        const lines = (this.readFile(file) ?? '').split(/\r?\n/);
+        for (const f of found) if (onlyForAdmins(lines, f.line)) f.adminOnly = true;
+      }
+      findings = findings.concat(found);
     }
     return findings;
   }

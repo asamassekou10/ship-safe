@@ -27,7 +27,8 @@ import { RedosReproducer } from './redos-reproducer.js';
 import { DeepAnalyzer } from './deep-analyzer.js';
 import { isTestFile, isExampleFile } from '../utils/patterns.js';
 import { buildCapabilityGraph, findAttackChains, chainFindings } from '../utils/capability-graph.js';
-import { resolveCodeScopes } from './base-agent.js';
+import { AGENT_READ_RULES, resolveCodeScopes } from './base-agent.js';
+import { requireCriticalEvidence } from '../utils/critical-evidence.js';
 import { redactErrorText } from '../utils/finding-redaction.js';
 
 // =============================================================================
@@ -79,12 +80,14 @@ export class Orchestrator {
     // helpers. This keeps doc-example opt-in consistent for agents whose
     // existing helpers do not otherwise need the full context object.
     agent.scanOptions = context.options || {};
+    // Cleared when the agent answers, or the process waits out every timer.
+    let timer;
     return Promise.race([
       agent.analyze(context),
       new Promise((_, reject) => {
-        setTimeout(() => reject(new Error(`timed out after ${timeout / 1000}s`)), timeout);
+        timer = setTimeout(() => reject(new Error(`timed out after ${timeout / 1000}s`)), timeout);
       }),
-    ]);
+    ]).finally(() => clearTimeout(timer));
   }
 
   /**
@@ -313,6 +316,9 @@ export class Orchestrator {
       }
     }
 
+    // ── 7c. "Critical" has to be earned ──────────────────────────────────────
+    allFindings = requireCriticalEvidence(allFindings);
+
     // Deterministic verification and path-aware tuning define the posture
     // score. Preserve that evidence before optional model analysis annotates
     // the findings for human triage.
@@ -410,7 +416,7 @@ export class Orchestrator {
       }
 
       // Findings in documentation files
-      if (DOC_EXT.has(ext)) {
+      if (DOC_EXT.has(ext) && !AGENT_READ_RULES.has(f.rule)) {
         f.confidence = 'low';
       } else if (TEST_PATH.test(f.file || '')) {
         // Findings in test files
@@ -439,7 +445,24 @@ export class Orchestrator {
    */
   deduplicate(findings) {
     const seen = new Set();
+    // The VIBE_ rules restate injection rules for quick scans. One line with one
+    // weakness is one finding, so the specific rule speaks for both.
+    const weakness = (f) => `${f.file}:${f.line}:${f.cwe === 'CWE-95' ? 'CWE-94' : f.cwe}`;
+    const covered = new Map();
+    for (const f of findings) if (f.cwe && !/^VIBE_/.test(f.rule) && !covered.has(weakness(f))) covered.set(weakness(f), f);
+    // Two rules that see one fault from two sides: keep the one that is traced.
+    const at = (f, re) => findings.find((o) => o.file === f.file && o.line === f.line && re.test(o.rule));
+    const SAME = [[/^API_PATH_IN_FILENAME$/, /^(?:PATH_TRAVERSAL_|PHP_UPLOAD_NAME$)/], [/^UNSAFE_DESERIALIZE/, /^PHP_CODE_EXECUTION$/],
+      [/^(?:DEBUG_MODE_PRODUCTION|VIBE_DEBUG_PRODUCTION)$/, /^(?:DJANGO_DEBUG_TRUE|APP_DEBUG_ON)$/], [/^APP_DEBUG_ON$/, /^DJANGO_DEBUG_TRUE$/]];
+    const rank = ['critical', 'high', 'medium', 'low', 'info'];
     return findings.filter(f => {
+      const pair = SAME.find(([own]) => own.test(f.rule));
+      const specific = (pair && at(f, pair[1])) || (/^VIBE_/.test(f.rule) && f.cwe ? covered.get(weakness(f)) : null);
+      if (specific) {
+        // Merging two findings must not lose the more serious rating.
+        if (rank.indexOf(f.severity) < rank.indexOf(specific.severity)) specific.severity = f.severity;
+        return false;
+      }
       const key = `${f.file}:${f.line}:${f.rule}`;
       if (seen.has(key)) return false;
       seen.add(key);

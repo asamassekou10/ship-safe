@@ -17,31 +17,47 @@
 
 import fs from 'fs';
 import path from 'path';
+import { isMarked } from '../utils/inline-ignore.js';
 import { commentMask } from '../utils/source-context.js';
 import fg from '../utils/glob.js';
-import { SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE, loadGitignorePatterns } from '../utils/patterns.js';
+import { SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE, isTrustedRule, servedFrom, loadGitignorePatterns } from '../utils/patterns.js';
 import {
   censusSymlinks, recordSkipped, readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory,
 } from '../utils/fs-boundary.js';
 import { isDocumentationFile, markdownCodeLines } from '../utils/content-scope.js';
 import { emptyEvidence } from '../utils/evidence.js';
 
-const DOC_EXTENSIONS = new Set(['.md', '.mdx', '.txt', '.rst', '.adoc', '.rdoc']);
+const DOC_EXTENSIONS = new Set(['.md', '.mdx', '.rst', '.adoc', '.rdoc']);
+/** Text files that are prose. `requirements.txt` and `credentials.txt` are not. */
+const DOC_TEXT_RE = /(?:^|\/)(?:readme|licen[cs]e|copying|notice|authors|contributors|changelog|changes|history|news|third[-_]?party[-_\w]*|llms(?:-full)?)[-_.\w]*\.txt$/;
 
 /**
  * Classify where code lives without changing the existing project/environment
  * meaning of `scope`. Unknown paths stay in posture scoring for compatibility.
  */
 export function inferCodeScope(file = '') {
-  const normalized = String(file).replace(/\\/g, '/').toLowerCase();
+  const whole = String(file).replace(/\\/g, '/').toLowerCase();
+  const normalized = servedFrom(whole) ?? whole;
   const ext = path.extname(normalized);
 
-  if (DOC_EXTENSIONS.has(ext) || /(?:^|\/)docs?(?:\/|$)/.test(normalized)) return 'docs';
+  if (DOC_EXTENSIONS.has(ext) || DOC_TEXT_RE.test(normalized) || /(?:^|\/)docs?(?:\/|$)/.test(normalized)) return 'docs';
   if (/(?:^|\/)(?:fixtures?|testdata|malicious-fixtures?|examples?|samples?|demos?|mocks?)(?:\/|$)/.test(normalized)) return 'fixture';
   if (/(?:^|\/)benchmarks?(?:\/|$)/.test(normalized)) return 'benchmark';
-  if (/(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[^./]+$/.test(normalized)) return 'test';
+  if (/(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[^./]+$|_test\.(?:go|rb|dart|exs)$|_spec\.rb$/.test(normalized)) return 'test';
   if (/(?:^|\/)(?:dist|build|coverage|generated)(?:\/|$)|\.(?:min\.js|map)$/.test(normalized)) return 'generated';
   return normalized ? 'production' : 'unknown';
+}
+
+/**
+ * Rules whose finding matters because an agent reads the file, not because the
+ * file is deployed. Markdown is "docs" for a code rule. For these it is the
+ * attack surface, so they are never dropped from the score or the CI gate.
+ */
+export const AGENT_READ_RULES = new Set(['AGENT_CFG_UNICODE_TAGS', 'AGENT_CFG_HIDDEN_INSTRUCTION', 'HERMES_SKILL_UNICODE_TAGS']);
+
+function codeScopeFor(rule, file) {
+  const scope = inferCodeScope(file);
+  return scope === 'docs' && AGENT_READ_RULES.has(rule) ? 'agent-context' : scope;
 }
 
 /**
@@ -65,7 +81,7 @@ export function resolveCodeScopes(findings, rootPath) {
     // A finding outside the scanned tree keeps whatever it was born with:
     // there is no project-relative path to judge it by.
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue;
-    finding.codeScope = inferCodeScope(relative);
+    finding.codeScope = codeScopeFor(finding.rule, relative);
   }
 
   return findings;
@@ -82,7 +98,7 @@ export function normalizeFindingMetadata(finding) {
   const confidence = finding.deterministicConfidence || finding.confidence || 'high';
   return {
     ...finding,
-    codeScope: finding.codeScope || inferCodeScope(finding.file),
+    codeScope: finding.codeScope || codeScopeFor(finding.rule, finding.file),
     evidenceLevel: finding.evidenceLevel || evidenceLevelForConfidence(confidence),
     reachability: finding.reachability || 'unknown',
     exposure: finding.exposure || 'unknown',
@@ -126,7 +142,7 @@ export function createFinding({
   owasp = null,
   fix = null,
   scope = 'project',
-  codeScope = inferCodeScope(file),
+  codeScope = codeScopeFor(rule, file),
   evidenceLevel = evidenceLevelForConfidence(confidence),
   reachability = 'unknown',
   exposure = 'unknown',
@@ -332,6 +348,31 @@ export function postureFindings(findings, { includeNonProduction = false } = {})
   });
 }
 
+/** The code from one point on, with the next lines when the call goes on there. */
+function argumentFrom(line, lines, at, from) {
+  const rest = line.slice(from, from + 2000);
+  if (/[)\]]/.test(rest) && (rest.split('`').length % 2)) return rest;
+  if (!/^\s*$|`[^`]*$|"{3}|'{3}|[+(,]\s*$/.test(rest)) return rest;
+  return [rest, ...lines.slice(at + 1, at + 30)].join(' ').slice(0, 4000);
+}
+
+/** Text up to the comma or bracket that ends the argument it starts with. */
+function firstArgument(line) {
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+    } else if (`"'\``.includes(c)) quote = c;
+    else if ('([{'.includes(c)) depth++;
+    else if (c === ',' && depth === 0) return line.slice(0, i);
+    else if (')]}'.includes(c) && --depth < 0) return line.slice(0, i);
+  }
+  return line;
+}
+
 /** Whether a finding of this severity may be silenced by an inline comment. */
 export function isSuppressible(severity) {
   return !SUPPRESSION_FLOOR_SEVERITIES.has(String(severity || '').toLowerCase());
@@ -452,7 +493,7 @@ export class BaseAgent {
       return text
         .split('\n')
         .map(l => l.trim())
-        .filter(l => l && !l.startsWith('#'));
+        .filter(l => l && !l.startsWith('#') && isTrustedRule('.ship-safeignore', l));
     } catch {
       return [];
     }
@@ -541,7 +582,7 @@ export class BaseAgent {
    * asked not to say.
    */
   isSuppressed(line, severity = null) {
-    if (!/ship-safe-ignore/i.test(line)) return false;
+    if (!isMarked(line)) return false;
 
     if (severity !== null && !isSuppressible(severity)) {
       this.floorSuppressionAttempts++;
@@ -586,7 +627,7 @@ export class BaseAgent {
       // Suppression is decided per pattern, not per line: the floor depends on
       // the severity of the specific finding, which isn't known until we know
       // which pattern matched.
-      const lineMarked = /ship-safe-ignore/i.test(line);
+      const lineMarked = isMarked(line);
 
       // Some rules describe code and nothing else. A comment explaining why a
       // codebase *avoids* the cloud metadata endpoint is not a finding about
@@ -654,6 +695,16 @@ export class BaseAgent {
             owasp: p.owasp || null,
             fix: p.fix || null,
           });
+          if (p.needsTrace || match.needsTrace) finding.needsTrace = true;
+          // The one argument that decides whether the call is dangerous.
+          if (p.argument) {
+            const from = p.argument === 'first' ? match.index + match[0].length : match.index;
+            finding.traceText = p.argument === 'match' ? match[0] : firstArgument(argumentFrom(line, lines, i, from));
+          }
+          // One line of code, and nothing about who can reach it. See
+          // utils/critical-evidence.js for what that is allowed to claim.
+          if (scope === 'code') finding.linePattern = true;
+          if (lineMarked) finding.ignoreRequested = true;
           // Attach surrounding code context (3 lines before/after)
           const start = Math.max(0, i - 3);
           const end = Math.min(lines.length, i + 4);

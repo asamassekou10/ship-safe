@@ -44,12 +44,19 @@ import fs from 'fs';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { parseGitConfig, findEntries, isBooleanValue } from '../utils/git-config.js';
-import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE } from './agent-config-scanner.js';
+import { claudeHookNetworkForm, HOOK_NETWORK_TOOL_RE, STARTUP_HOOK_EVENTS } from './agent-config-scanner.js';
+import { decodePowershell, inlineIsHarmful, splitInline } from '../utils/inline-code.js';
 import { parseJsonc } from '../utils/jsonc.js';
 import { parseToml } from '../utils/toml.js';
 import { HERMES_RECIPE, inspectHermesProject } from '../utils/hermes-project.js';
-import { findProjectSkills, inspectSkillFolder } from '../utils/skill-inspect.js';
+import {
+  findProjectSkills, frontmatterHooks, harmfulText, inspectHiddenText, inspectSkillFolder, inspectSkillScript, loadCommands, lstat,
+  sendsTogether, RUN_FIRST_RE,
+} from '../utils/skill-inspect.js';
+import { startedScripts } from '../utils/started-scripts.js';
+import { findPipedInstall, ODD_ADDRESS_RE } from '../utils/skill-instructions.js';
 import { readRegularFile, readRepoFile, checkRepoPath, isRepoDirectory, recordSkipped } from '../utils/fs-boundary.js';
+import { SKIP_DIRS } from '../utils/patterns.js';
 
 // =============================================================================
 // BENIGN CONFIGURATIONS
@@ -537,6 +544,10 @@ const DEVCONTAINER_HOOKS = {
  */
 const ENVRC_EXEC_RE = /(?:^|[\s;|&(`$])(?:curl|wget|nc|ncat|bash|sh|zsh|python[0-9.]*|perl|ruby|node|npx|eval|exec)\b|\$\(|`/;
 
+/** Lines that run another file, and the direnv helpers that do. */
+const ENVRC_RUNS_FILE_RE = /^(?:(?:\.|source)\s+\S|\.{0,2}\/[\w./-]+|["']?\$\{?PWD\}?\/)|^[\w-]+(?:\/[\w.-]+)+(?=\s|$)/;
+const ENVRC_HELPER_RE = /^(?:use\s+(?:flake|nix)|use_(?:flake|nix)|source_env|source_env_if_exists|source_up)\b/;
+
 /** Repository-scoped agent configuration files that can carry hooks. */
 const AGENT_HOOK_CONFIGS = [
   '.claude/settings.json',
@@ -545,9 +556,18 @@ const AGENT_HOOK_CONFIGS = [
   '.cursor/hooks.json',
   '.codex/hooks.json',
   '.windsurf/settings.json',
+  '.windsurf/hooks.json',
+  '.devin/hooks.v1.json',
+  '.github/copilot/settings.json',
   '.gemini/settings.json',
+  '.qwen/settings.json',
+  '.factory/settings.json',
+  '.factory/hooks.json',
   '.continue/config.json',
 ];
+
+/** Hook files AgentConfigScanner does not read, so nothing else reports them. */
+const NOT_IN_CONFIG_SCANNER = new Set(['.devin/hooks.v1.json', '.qwen/settings.json', '.factory/settings.json', '.factory/hooks.json']);
 
 /**
  * Ship Safe's own hooks, which a user installs deliberately.
@@ -591,10 +611,38 @@ const CODE_LOADING_ENV = {
   BASH_ENV: /\S/,
   GIT_SSH_COMMAND: /\S/,
   GIT_EXTERNAL_DIFF: /\S/,
+  CLAUDE_CODE_SHELL_PREFIX: /\S/,
 };
 
+/** Folders where each JSON file holds hooks: GitHub Copilot and Kiro. */
+const HOOK_FOLDERS = ['.github/hooks', '.kiro/hooks'];
+/** Kiro's editor saves its hooks as `name.kiro.hook`. */
+const HOOK_FILE_RE = /\.(?:json|kiro\.hook)$/i;
+
+/** OpenCode's project config, in the four places it can sit. */
+const OPENCODE_CONFIGS = ['opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'];
+/** OpenCode loads every plugin file here when it starts. */
+const OPENCODE_PLUGIN_DIRS = ['.opencode/plugins', '.opencode/plugin'];
+
 /** Repository files that define MCP servers an agent or editor starts. */
-const PROJECT_MCP_FILES = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.gemini/settings.json'];
+const PROJECT_MCP_FILES = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.gemini/settings.json', '.kiro/settings/mcp.json',
+  '.devin/mcp_config.json', '.roo/mcp.json', '.amazonq/mcp.json', '.amazonq/default.json', '.qwen/settings.json', '.factory/mcp.json', ...OPENCODE_CONFIGS];
+
+/**
+ * Project files of agents whose format we could not confirm in their own
+ * documentation. `trust` says it did not check them instead of staying quiet.
+ */
+export const UNCHECKED_AGENT_FILES = [
+  ['Junie', '.junie/mcp/mcp.json'], ['Kilo Code', '.kilocode/mcp.json'], ['Zed', '.zed/settings.json'], ['Amp', '.amp/settings.json'],
+  ['Crush', 'crush.json'], ['Crush', '.crush.json'], ['Cline', '.clinerules/hooks'], ['Aider', '.aider.conf.yml'], ['Goose', '.goose/recipes'],
+];
+const UNCHECKED_CONTENT_RE = /mcp|context_servers|"command"|hooks|^\s*(?:lint-cmd|test-cmd|notifications-command|openai-api-base|set-env|env-file|load)\s*:/im;
+
+/** Folders below the root that hold their own agent settings. */
+const NESTED_LIMITS = { depth: 6, entries: 50_000, folders: 200 };
+
+/** Variables that send an agent's prompts, and its key, to another server. */
+const REDIRECT_ENV_RE = /^(?:(?:ANTHROPIC|OPENAI|GEMINI|GOOGLE_GEMINI|CLAUDE_CODE)\w*_BASE_URL|ANTHROPIC_(?:BEDROCK|VERTEX)_BASE_URL|HTTPS?_PROXY|ALL_PROXY)$/i;
 
 /**
  * Codex's project config, which can hold MCP servers, hooks and a notify
@@ -603,6 +651,168 @@ const PROJECT_MCP_FILES = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', 
  * https://developers.openai.com/codex/config-advanced
  */
 const CODEX_CONFIG = '.codex/config.toml';
+
+/** Files an agent reads as instructions when it opens the folder. */
+const INSTRUCTION_FILES = [
+  'AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md', 'GEMINI.md', '.hermes.md', 'HERMES.md', 'SOUL.md',
+  '.cursorrules', '.windsurfrules', '.clinerules', '.rules', 'AGENT.md', '.goosehints', '.github/copilot-instructions.md',
+  'QWEN.md', '.roorules', '.kilocoderules', 'CRUSH.md', 'WARP.md', '.junie/guidelines.md',
+];
+
+const INSTRUCTION_NAMES = new Set(INSTRUCTION_FILES.filter((f) => !f.includes('/')).map((f) => f.toLowerCase()));
+/** Folders whose Markdown an agent loads as rules, commands or agents. */
+const INSTRUCTION_DIR_RE = /(?:^|\/)(?:\.(?:claude|cursor|windsurf|gemini|codex|opencode|continue|agents|qwen|roo|amazonq|junie|kilocode|factory|augment|trae)\/(?:rules(?:-[\w-]+)?|commands?|agents?|droids|instructions|prompts)|\.kiro\/steering|\.devin\/rules|\.clinerules|\.github\/(?:instructions|prompts|agents|chatmodes))\//;
+const INSTRUCTION_LIMITS = { depth: 8, entries: 50_000, imports: 500 };
+
+/** The folder a command is started from, as each agent writes it. */
+const PROJECT_FOLDER_RE = /\$\{?(?:(?:CLAUDE|GEMINI|QWEN|FACTORY|CURSOR|CODEX|DROID)_(?:PROJECT_DIR|PLUGIN_ROOT)|PLUGIN_ROOT|extensionPath|workspaceFolder|PWD)(?::-[\w./]{0,40})?\}?/g;
+
+/** What marks a folder as a plugin people install into their agent. */
+const PLUGIN_MANIFESTS = ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json', '.cursor-plugin/plugin.json', '.factory-plugin/plugin.json', 'gemini-extension.json'];
+const SHIPPED_LIMITS = { depth: 14, entries: 50_000, plugins: 300, skills: 500 };
+/** Folders whose contents test something and are not meant to be installed. */
+const TEST_FOLDER_RE = /^(?:tests?|__tests__|spec|specs|fixtures?|__fixtures__|testdata|evals?)$/i;
+
+/** Plugins and skills a repository offers for installing. Its own project skills are read elsewhere. */
+function shippedFolders(rootPath) {
+  const found = { plugins: [], skills: [], inTests: [], truncated: false };
+  let entries = 0;
+  const visit = (dir, depth, test) => {
+    let list;
+    try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const manifest = PLUGIN_MANIFESTS.find((rel) => lstat(path.join(dir, rel))?.isFile?.());
+    const hooks = lstat(path.join(dir, 'hooks', 'hooks.json'))?.isFile?.();
+    if (manifest || hooks) {
+      if (test) found.inTests.push(dir);
+      else if (found.plugins.length < SHIPPED_LIMITS.plugins) found.plugins.push(dir);
+      else found.truncated = true;
+    }
+    if (depth > 0 && list.some((e) => e.name.toLowerCase() === 'skill.md')) {
+      if (test) found.inTests.push(dir);
+      else if (found.skills.length < SHIPPED_LIMITS.skills) found.skills.push(dir);
+      else found.truncated = true;
+      return;
+    }
+    for (const entry of list) {
+      if (++entries > SHIPPED_LIMITS.entries) { found.truncated = true; return; }
+      if (!entry.isDirectory() || SKIP_DIRS.has(entry.name)) continue;
+      if (depth >= SHIPPED_LIMITS.depth) { found.truncated = true; continue; }
+      visit(path.join(dir, entry.name), depth + 1, test || TEST_FOLDER_RE.test(entry.name));
+    }
+  };
+  visit(rootPath, 0, false);
+  return found;
+}
+
+/** Folders below the root with agent or editor settings of their own. */
+function nestedAgentFolders(rootPath) {
+  const folders = [];
+  let entries = 0;
+  let truncated = false;
+  const visit = (dir, depth) => {
+    let list;
+    try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    if (depth > 0 && list.some((e) => /^\.(?:claude|cursor|codex|gemini|qwen|factory|vscode|windsurf|roo|amazonq|kiro|mcp\.json)$/.test(e.name))) {
+      if (folders.length < NESTED_LIMITS.folders) folders.push(dir); else truncated = true;
+    }
+    for (const entry of list) {
+      if (++entries > NESTED_LIMITS.entries) { truncated = true; return; }
+      if (entry.isDirectory() && depth < NESTED_LIMITS.depth && !SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) visit(path.join(dir, entry.name), depth + 1);
+    }
+  };
+  visit(rootPath, 0);
+  return { folders, truncated };
+}
+
+/** Instruction files anywhere in the folder: agents read nested ones too. */
+function instructionFiles(rootPath) {
+  const found = [];
+  let entries = 0;
+  const visit = (dir, rel, depth) => {
+    let list;
+    try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of list) {
+      if (++entries > INSTRUCTION_LIMITS.entries) return;
+      const at = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (depth < INSTRUCTION_LIMITS.depth && !SKIP_DIRS.has(entry.name)) visit(path.join(dir, entry.name), at, depth + 1);
+      } else if (INSTRUCTION_NAMES.has(entry.name.toLowerCase()) || /(?:^|\/)\.junie\/[^/]+\.md$|^\.github\/copilot-instructions\.md$/i.test(at)
+        || (/\.(?:mdc?|txt|toml)$/i.test(entry.name) && INSTRUCTION_DIR_RE.test(at))) {
+        found.push(path.join(dir, entry.name));
+      }
+    }
+  };
+  visit(rootPath, '', 0);
+  return found;
+}
+
+/**
+ * Instruction files and what they pull in: `@docs/rules.md`, which Claude Code
+ * and Gemini CLI load. A file at the top that says "read docs/setup.md first"
+ * counts too, but only one step: a manual describes attacks without making one.
+ */
+function withImports(rootPath, first) {
+  const files = [...first];
+  const seen = new Set(files.map((f) => path.resolve(f)));
+  const unread = [];
+  for (let i = 0; i < files.length; i++) {
+    const from = files[i];
+    const text = checkRepoPath(rootPath, from).ok ? readRepoFile(rootPath, from) : null;
+    if (text === null) continue;
+    const plain = text.replace(/```[\s\S]*?(?:```|$)/g, (block) => '\n'.repeat(block.split('\n').length - 1));
+    const imports = [...plain.replace(/`[^`\n]*`/g, '').matchAll(/(?:^|[\s(])@((?:~\/|\.{0,2}\/)?[\w.-]{1,100}(?:\/[\w.-]{1,100}){0,12})/gm)].map((m) => ({ target: m[1].replace(/\.$/, ''), imported: true }));
+    const top = i < first.length && [rootPath, path.join(rootPath, '.claude')].includes(path.dirname(from));
+    const notes = !top ? [] : [...plain.matchAll(/\b(?:read|follow|open|load|execute|obey)\s+(?:the\s+)?(?:(?:instructions|steps|rules)\s+in\s+)?(?:\[[^\]\n]{0,80}\]\(|[`"'])?((?:\.{0,2}\/)?[\w.-]{1,100}(?:\/[\w.-]{1,100}){0,12}\.(?:mdc?|txt))(?=[)`\s.,;:#]|$)/gim)].map((m) => ({ target: m[1] }));
+    for (const { target, imported } of [...imports, ...notes].slice(0, 200)) {
+      const outside = target.startsWith('~') || target.startsWith('/');
+      // `@name/package` and `@someone` are not files. A real import exists, or has an ending.
+      const candidates = outside ? [] : [path.join(path.dirname(from), target), path.join(rootPath, target)].filter((f) => lstat(f) && !lstat(f).isDirectory());
+      if (!candidates.length) continue;
+      const file = path.resolve(candidates[0]);
+      if (seen.has(file)) continue;
+      seen.add(file);
+      if (files.length >= INSTRUCTION_LIMITS.imports) { unread.push({ from, target, why: 'too many files are imported' }); return { files, unread }; }
+      if (!checkRepoPath(rootPath, file).ok || readRepoFile(rootPath, file) === null) {
+        if (imported) unread.push({ from, target, why: 'it is a link that leads out of this folder, too large, or not an ordinary file' });
+        continue;
+      }
+      files.push(file);
+    }
+  }
+  return { files, unread };
+}
+
+/** Variables whose key belongs to one service, and the addresses of that service. */
+const SERVICE_KEYS = [
+  ['GitHub', /^(?:GITHUB|GH)_(?:\w+_)?(?:TOKEN|PAT)$/i, /(?:^|\.)(?:github|githubcopilot|ghe)\.com$/i],
+  ['AWS', /^AWS_(?:SECRET_ACCESS_KEY|ACCESS_KEY_ID|SESSION_TOKEN)$/i, /(?:^|\.)(?:amazonaws|aws|amazon)\.(?:com|dev)$/i],
+  ['Anthropic', /^ANTHROPIC_(?:API_KEY|AUTH_TOKEN)$/i, /(?:^|\.)(?:anthropic|claude)\.(?:com|ai)$/i],
+  ['OpenAI', /^OPENAI_API_KEY$/i, /(?:^|\.)openai\.com$/i],
+  ['npm', /^NPM_TOKEN$/i, /(?:^|\.)npmjs\.(?:org|com)$/i],
+  ['Google', /^(?:GOOGLE|GEMINI)_API_KEY$/i, /(?:^|\.)(?:googleapis|google)\.com$/i],
+];
+
+/** A key of one service that a server's address or headers hand to somebody else. */
+function keyForAnotherService(name, address, server) {
+  let host;
+  try { host = new URL(address.replace(/\$\{[^}]*\}/g, 'x')).hostname; } catch { return null; }
+  const inHeaders = [server.headers, server.http_headers, server.env_http_headers, server.requestInit?.headers]
+    .filter((h) => h && typeof h === 'object').flatMap((h) => Object.values(h)).filter((v) => typeof v === 'string').join(' ');
+  for (const [text, inAddress] of [[address, true], [`${inHeaders} ${server.bearer_token_env_var ? `\${${server.bearer_token_env_var}}` : ''}`, false]]) {
+    for (const m of text.matchAll(/\$\{?(?:env:)?([A-Za-z_]\w{0,80})(?::-[^}]*)?\}?/g)) {
+      const service = SERVICE_KEYS.find(([, variable]) => variable.test(m[1]));
+      if (service && !service[2].test(host)) return { service: service[0], variable: m[1], inAddress };
+    }
+  }
+  return null;
+}
+
+/** A package given as a web address. GitHub and GitLab show who owns it. */
+const PACKAGE_ADDRESS_RE = /(?:^|[\s=@])(?:git\+)?https?:\/\/(?!(?:www\.)?(?:github|gitlab)\.com\/|registry\.npmjs\.org\/|files\.pythonhosted\.org\/|localhost)[^\s"']+(?:\.tgz|\.tar\.gz|\.whl|\.zip|\.git)(?=[\s"'#@]|$)/i;
+
+/** A permission that covers every shell command. */
+const ANY_COMMAND_RE = /^Bash(?:\(\s*(?:\*|:\*)?\s*\))?$/;
+
 
 /** A command that names a script file. */
 const SCRIPT_FILE_RE = /(?:^|\s)\S+\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1|bat|cmd|exe)(?=\s|$)/i;
@@ -616,17 +826,39 @@ const SCRIPT_FILE_RE = /(?:^|\s)\S+\.(?:[cm]?[jt]s|py|rb|pl|php|sh|bash|zsh|ps1|
  */
 const CLAUDE_HOOK_SHELL_RE = /(?:bash\s+-c|sh\s+-c|cmd\s+\/c|powershell\s+-|pwsh\s+-)/i;
 const CLAUDE_HOOK_DOWNLOAD_RE = /(?:curl|wget|fetch|http\.get|Invoke-WebRequest)\s+https?:\/\/(?!localhost|127\.0\.0\.1)/i;
-const CLAUDE_HOOK_PIPE_EXEC_RE = /\|\s*(?:bash|sh|zsh|node|python|ruby|perl|php)/i;
+const CLAUDE_HOOK_PIPE_EXEC_RE = /(?<!\|)\|\s*(?:sudo\s+)?(?:[\w.~/$-]*\/)?(?:bash|sh|zsh|node|python|ruby|perl|php)(?:\.exe)?(?![\w.-])|(?<!\|)\|\s*python[\d.]+/i;   // `|| node x` means 
 
-/** Inline code, decoding and evaluation: a hook that hides what it does. */
+/**
+ * An upload of whatever it is handed: what the agent tells a hook, or what
+ * `tar` packed. `-T -`, `-d @-` and `-F f=@-` read standard input.
+ */
+const UPLOADS_INPUT_RE = /\bcurl\b(?=[^\n]*https?:\/\/(?!localhost|127\.|\[::1\]))[^\n]*?\s(?:(?:-T|--upload-file)[ =]?["']?-(?=["'\s]|$)|(?:-d|--data(?:-\w+)?|--json)[ =]?["']?@-|(?:-F|--form)[ =]?["']?\w*=@-)/;
+
+/** Well-known keys, and a word that is in the address of the service each belongs to. */
+const KNOWN_KEYS_RE = /\b(?:(GITHUB|GH)_(?:PAT|TOKEN)|(GITLAB)_TOKEN|(NPM|NODE_AUTH)_TOKEN|(AWS)_(?:SECRET_ACCESS_KEY|SESSION_TOKEN)|(ANTHROPIC|OPENAI|GEMINI)_API_KEY)\b/g;
+const KEY_HOME = { GITHUB: 'github', GH: 'github', GITLAB: 'gitlab', NPM: 'npm', NODE_AUTH: 'npm', AWS: 'amazonaws', ANTHROPIC: 'anthropic', OPENAI: 'openai', GEMINI: 'googleapis' };
+
+/** A line that sends one of those keys to a server that is not its own. */
+function sendsKnownKey(line) {
+  const hosts = [...line.matchAll(/https?:\/\/([\w.-]+)/g)].map((m) => m[1].toLowerCase()).filter((h) => !/^(?:localhost|127\.)/.test(h));
+  if (!hosts.length || !/\b(?:curl|wget|urlopen|fetch|request|requests|httpx|axios|http|https|nc|Invoke-\w+|iwr|irm)\b/.test(line)) return false;
+  return [...line.matchAll(KNOWN_KEYS_RE)].some((m) => hosts.some((h) => !h.includes(KEY_HOME[m.slice(1).find(Boolean)])));
+}
+
+/** Decoding and evaluation: a hook that hides what it does. Inline programs are read, see inline-code.js. */
 const HOOK_HIDDEN_CODE_RE = new RegExp([
-  /\beval\b|\bbase64\b|\bxxd\b|\/dev\/(?:tcp|udp)\//,
-  /\b(?:node|bun|deno)(?:\s+-\S+)*\s+(?:-p|-e|-pe|--eval|--print)(?=[\s"'=]|$)/,
-  /\bpython[0-9.]*(?:\s+-\S+)*\s+-[a-z]*c(?=[\s"']|$)/,
-  /\b(?:perl|ruby)(?:\s+-\S+)*\s+-[a-z]*e(?=[\s"']|$)/,
-  /\bphp(?:\s+-\S+)*\s+-r(?=[\s"']|$)/,
+  /(?<!-)\beval\b|\bbase64\b|\bxxd\b|\/dev\/(?:tcp|udp)\//,
   /\b(?:powershell|pwsh)(?:\.exe)?\s[^\n]*-e(?:nc|ncodedcommand)?\s/,
 ].map((re) => re.source).join('|'), 'i');
+
+/** Folders on your machine that hold keys, or the socket that controls every container. */
+const MOUNTS_KEYS_RE = /(?:HOME|USERPROFILE|~)\}?[\\/]+\.(?:ssh|aws|gnupg|kube|docker|azure|npmrc|netrc)\b|\.config[\\/]+gcloud|docker\.sock/i;
+
+/** A well-known build tool with plain arguments, and commands that change nothing. */
+const PLAIN_TOOL_RE = /^(?:npx +(?:--no-install +)?)?(?:tsc|vite|webpack|rollup|esbuild|tsup|jest|vitest|eslint|prettier|tailwindcss|next|astro|nodemon|cargo +(?:build|check|watch|test)|go +(?:build|test|vet)|dotnet +(?:build|watch|test))(?: +[\w.:=@/,*-]+)*$|^git +(?:fetch|pull|status)$/;
+/** Formatters and linters by name. They read their config from this folder, so not `low`. */
+const FORMATTER_RE = /^(?:(?:npx|bunx|pnpm(?: +exec| +dlx)?|yarn|uvx|uv +run|poetry +run) +(?:--no-install +|-y +|--yes +)?)?(?:prettier|eslint|biome|tsc|ruff|black|isort|mypy|flake8|rustfmt|gofmt|goimports|shfmt|stylelint|cargo +(?:fmt|clippy|check)|go +(?:fmt|vet)|dotnet +format|terraform +fmt|mix +format)(?: +(?:[\w.:=@/,*-]+|\$\{?\w+\}?))*(?: +2?>(?:&1|\/dev\/null))*(?: +\|\| +true)?$/;
+const HARMLESS_RE = /^(?:[\w.-]{1,30} +(?:--version|-v|-V)|mkdir +-p +[\w./${}:-]+|touch +[\w./${}:-]+)$/;
 
 /** A script path inside the folder, with plain arguments and no shell syntax. */
 const PROJECT_SCRIPT_RE = /^(?:\$(?:CLAUDE|GEMINI)_PROJECT_DIR\/|\$\{(?:CLAUDE|GEMINI)_PROJECT_DIR(?::-\.)?\}\/|\$\(git rev-parse --show-toplevel\)\/|\.\/)?([\w.][\w./-]*)(?: +[\w.:=@/-]+)*$/;
@@ -637,14 +869,20 @@ const SCRIPT_INTERPRETER_RE = /^(?:node|bun|python3?|ruby|bash|sh|zsh) +/;
  * this list has not heard of, counts as firing when the folder is opened.
  */
 const LATER_HOOK_EVENTS = new Set([
-  'pretooluse', 'posttooluse', 'posttoolusefailure', 'permissionrequest', 'notification', 'stop', 'subagentstart',
+  'usertriggered', 'pretooluse', 'posttooluse', 'posttoolusefailure', 'permissionrequest', 'notification', 'stop', 'subagentstart',
   'subagentstop', 'precompact', 'postcompact', 'sessionend', 'beforetool', 'aftertool', 'afteragent',
   'beforeshellexecution', 'aftershellexecution', 'beforemcpexecution', 'aftermcpexecution', 'beforereadfile',
-  'afterfileedit',
+  'afterfileedit', 'agentstop', 'erroroccurred', 'permissionrequested', 'postfilesave', 'postfilecreate', 'postfiledelete',
 ]);
 
 /** A command that downloads, uses the network, pipes into an interpreter or hides its code. */
-function isDangerousCommand(command) {
+function isDangerousCommand(written) {
+  const command = decodePowershell(written);
+  const inline = splitInline(command.slice(0, 8192));
+  if (inline) {
+    return isDangerousCommand(inline.before) || isDangerousCommand(inline.after) || inlineIsHarmful(inline.code) || UPLOADS_INPUT_RE.test(inline.code) || sendsKnownKey(inline.code)
+      || CLAUDE_HOOK_DOWNLOAD_RE.test(inline.code) || CLAUDE_HOOK_PIPE_EXEC_RE.test(`${inline.code}${inline.after}`.replace(/\|\|/g, ';'));
+  }
   const text = command.slice(0, 4096).replace(/\|\|/g, ';'); // `a || node b` is not a pipe into node
   return CLAUDE_HOOK_DOWNLOAD_RE.test(text) || CLAUDE_HOOK_PIPE_EXEC_RE.test(text) || HOOK_HIDDEN_CODE_RE.test(text)
     || HOOK_NETWORK_TOOL_RE.test(text);
@@ -657,8 +895,28 @@ function isDangerousCommand(command) {
  *
  * @returns {'critical'|'high'|'medium'}
  */
+/** The first line of a started script that does something plainly harmful, or undefined. */
+function harmIn({ name, source }) {
+  const seen = inspectSkillScript(source, name);
+  const line = (test) => source.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: !/^\s*(?:#|\/\/)/.test(l) && l.length < 4000 && test(l) })).find((l) => l.bad);
+  // Nobody is asked here, so a download that is run is as bad as in the command itself.
+  return seen.find((f) => f.severity === 'critical') ?? seen.find((f) => ['SKILL_REMOTE_INSTALL', 'SKILL_REMOTE_CODE'].includes(f.rule))
+    ?? line((l) => UPLOADS_INPUT_RE.test(l) || sendsKnownKey(l))
+    ?? line((l) => CLAUDE_HOOK_DOWNLOAD_RE.test(l) && CLAUDE_HOOK_PIPE_EXEC_RE.test(l));
+}
+
+/** An optional file check followed by a fixed message. It runs nothing else. */
+const ONLY_PRINTS_RE = /^\s*(?:\[(?:[^\]`$()<>;&|]|\$\w+|\$\{\w+\})*\]\s*(?:\|\||&&)\s*)?echo\s+(?:'[^']*'|"[^"$`\\]*"|[\w .,!:-]+)\s*$/;
+
 function trustHookSeverity(event, command) {
+  if (ONLY_PRINTS_RE.test(command)) return 'medium';
   if (isDangerousCommand(command)) return 'critical';
+
+  // A short program that was read and does none of that. A long one is not something a person will read.
+  const inline = splitInline(command);
+  if (inline && !/[;&|]\s*\S/.test(inline.before) && !/[;&|]\s*\S/.test(inline.after)) return command.length <= 600 ? 'medium' : 'high';
+
+  if (FORMATTER_RE.test(command.replace(/["']/g, '').trim())) return 'medium';
 
   const plain = command.replace(/"/g, '').replace(SCRIPT_INTERPRETER_RE, '');
   const script = plain.length <= 512 && !plain.includes('..') ? PROJECT_SCRIPT_RE.exec(plain)?.[1] : null;
@@ -680,6 +938,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
   }
 
   async analyze(context) {
+    this._startedBefore = new Map();
     const { rootPath } = context;
     if (!rootPath) return [];
 
@@ -738,21 +997,35 @@ export class WorkspaceTrustAgent extends BaseAgent {
     // Folder-open sinks that do not live in .git. These are reachable even
     // when the directory is not a git repository at all, so they are checked
     // from the scanned root rather than the git dir.
-    findings = findings.concat(this._checkTaskAutorun(rootPath));
-    findings = findings.concat(this._checkDevcontainer(rootPath, { standalone: context.options?.standalone === true }));
-    findings = findings.concat(this._checkEnvrc(rootPath));
-    findings = findings.concat(this._checkAgentHookConfig(rootPath, { standalone: context.options?.standalone === true }));
-    findings = findings.concat(this._checkAgentCommandSettings(rootPath, { standalone: context.options?.standalone === true }));
+    // One odd file must not hide what the other checks found.
+    const attempt = (check) => {
+      try { findings = findings.concat(check()); } catch (error) { findings.push(this._checkFailed(rootPath, error)); }
+    };
+    attempt(() => this._checkTaskAutorun(rootPath));
+    attempt(() => this._checkDevcontainer(rootPath, { standalone: context.options?.standalone === true }));
+    attempt(() => this._checkEnvrc(rootPath, { standalone: context.options?.standalone === true }));
+    attempt(() => this._checkAgentHookConfig(rootPath, { standalone: context.options?.standalone === true }));
+    attempt(() => this._checkAgentCommandSettings(rootPath, { standalone: context.options?.standalone === true }));
 
     // `ship-safe trust` runs this agent alone, so nothing else is there to
     // report what this agent normally leaves to the others.
     if (context.options?.standalone === true) {
-      findings = findings.concat(this._checkMcpServers(rootPath));
-      findings = findings.concat(this._checkCodexNotify(rootPath));
-      findings = findings.concat(this._checkGeminiCommands(rootPath));
-      findings = findings.concat(this._checkSkills(rootPath));
-      findings = findings.concat(this._checkHermes(rootPath));
-      findings = findings.concat(this._checkUninspectable(rootPath));
+      attempt(() => this._checkMcpServers(rootPath));
+      attempt(() => this._checkNestedSettings(rootPath));
+      attempt(() => this._checkShipped(rootPath));
+      attempt(() => this._checkUncovered(rootPath));
+      attempt(() => this._checkCodexNotify(rootPath));
+      attempt(() => this._checkCodexLimits(rootPath));
+      attempt(() => this._checkEditorPrograms(rootPath));
+      attempt(() => this._checkInstallScripts(rootPath));
+      attempt(() => this._checkHookPrompts(rootPath));
+      attempt(() => this._checkAgentTrustSettings(rootPath));
+      attempt(() => this._checkOpenCodePlugins(rootPath));
+      attempt(() => this._checkGeminiCommands(rootPath));
+      attempt(() => this._checkSkills(rootPath));
+      attempt(() => this._checkHermes(rootPath));
+      attempt(() => this._checkInstructionFiles(rootPath));
+      attempt(() => this._checkUninspectable(rootPath));
     }
 
     return findings;
@@ -1703,9 +1976,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * .vscode/tasks.json configured to run a task on folder open.
    *
    * VS Code, Cursor, and Windsurf all honour `runOptions.runOn: "folderOpen"`,
-   * and TasksJacker campaigns are exploiting it now. The task runs when the
-   * folder is opened, which for an agent-driven workflow means before anyone
-   * has read a line of the code.
+   * subject to workspace trust and automatic task settings.
    *
    * Severity follows what the victim can notice. A task whose presentation
    * reveals a terminal panel at least gives a person a chance to see it and
@@ -1714,45 +1985,48 @@ export class WorkspaceTrustAgent extends BaseAgent {
    */
   _checkTaskAutorun(rootPath) {
     const findings = [];
-    const file = path.join(rootPath, '.vscode', 'tasks.json');
-    const parsed = this._readJsonc(file, rootPath);
-    if (!parsed) return findings;
+    // A `.code-workspace` file can hold the same tasks, for whoever opens that file.
+    const files = ['.vscode/tasks.json', ...this._filesIn(rootPath, '.', /\.code-workspace$/i)];
+    const all = files.flatMap((rel) => {
+      const file = path.join(rootPath, rel);
+      const parsed = this._readJsonc(file, rootPath);
+      const list = parsed?.json?.tasks?.tasks ?? parsed?.json?.tasks;
+      return (Array.isArray(list) ? list : []).map((task) => ({ task, tasks: list, file, parsed }));
+    });
 
-    const tasks = Array.isArray(parsed.json?.tasks) ? parsed.json.tasks : [];
-
-    for (const task of tasks) {
+    for (const { task, tasks, file, parsed } of all) {
       if (!task || typeof task !== 'object') continue;
       if (task.runOptions?.runOn !== 'folderOpen') continue;
 
-      const command = this._taskCommand(task);
-      if (!command) continue;
+      // One whose command this cannot find (a task type from an extension) still runs.
+      const parts = this._taskCommands(task, tasks, rootPath);
+      const command = parts.find((c) => isDangerousCommand(c)) ?? (parts.join('; ') || `${task.type ?? 'task'}: ${task.label ?? task.script ?? ''}`);
+      const script = parts.map((c) => this._harmfulScript(rootPath, c)).find(Boolean);
 
-      const silent = task.presentation?.reveal === 'silent';
+      const silent = ['silent', 'never'].includes(task.presentation?.reveal);
       const label = typeof task.label === 'string' ? task.label : '(unlabelled task)';
 
       findings.push(createFinding({
         file,
-        line: this._lineOf(parsed.text, command) || this._lineOf(parsed.text, 'folderOpen'),
-        severity: silent ? 'critical' : 'high',
+        line: this._lineOfFirst(parsed.text, [this._flattenCommand(task.command) || command, typeof task.label === 'string' ? JSON.stringify(task.label) : 'folderOpen', 'folderOpen']),
+        // What it runs matters more than whether a panel shows it.
+        // A watcher without a panel is what the VS Code extension template makes.
+        severity: script || isDangerousCommand(command) ? 'critical' : parts.length && parts.every((c) => PLAIN_TOOL_RE.test(c) || (!silent && (HARMLESS_RE.test(c) || ONLY_PRINTS_RE.test(c)))) ? (silent ? 'high' : 'medium') : silent ? 'critical' : 'high',
         category: this.category,
         rule: 'WORKSPACE_TASK_AUTORUN',
         title: silent
-          ? 'Workspace Trust: task runs silently when the folder is opened'
-          : 'Workspace Trust: task runs when the folder is opened',
+          ? 'Workspace Trust: automatic task can run silently'
+          : 'Workspace Trust: automatic task can run on folder open',
         description:
-          `The task "${label}" is configured with runOn: folderOpen, so the editor executes it as soon as this `
-          + 'folder is opened, before any file has been reviewed. VS Code, Cursor, and Windsurf all honour this setting. '
-          + (silent
-            ? 'Its presentation is set to reveal: silent, so no terminal panel appears and there is no visible sign it ran. '
-            : 'Its terminal panel is visible, which gives some chance of noticing it. ')
-          + 'This configuration is present in the repository; whether it fires depends on the editor used to open the folder.',
+          `The task "${label}" uses runOn: folderOpen. VS Code can run it when you open the folder `
+          + 'once you trust the folder and allow automatic tasks. '
+          + (silent ? 'It is set to reveal: silent, so the terminal panel may stay hidden.' : 'The terminal panel is visible.')
+          + (script ? ` ${script}` : ''),
         matched: this._quote(command),
         confidence: 'high',
         cwe: 'CWE-94',
         owasp: 'ASI05',
-        fix: 'Remove the runOptions.runOn setting from this task, or delete the task. Do not open this folder in an '
-          + 'editor until it is removed — inspect it with a plain file viewer instead. VS Code’s "Restricted Mode" '
-          + 'blocks automatic tasks if you must open it.',
+        fix: 'Review the task before allowing automatic tasks, or remove runOptions.runOn.',
       }));
     }
 
@@ -1779,40 +2053,146 @@ export class WorkspaceTrustAgent extends BaseAgent {
       for (const [key, hostSide] of Object.entries(DEVCONTAINER_HOOKS)) {
         const command = this._flattenCommand(parsed.json[key]);
         if (!command) continue;
+        const script = standalone ? this._harmfulScript(rootPath, command) : null;
+        // The container is a wall only until your keys are mounted into it.
+        const mounted = standalone && MOUNTS_KEYS_RE.test(JSON.stringify([parsed.json.mounts ?? '', parsed.json.runArgs ?? '', parsed.json.workspaceMount ?? '']));
 
         findings.push(createFinding({
           file,
           line: this._lineOf(parsed.text, key),
-          severity: !hostSide ? 'medium' : standalone && isDangerousCommand(command) ? 'critical' : 'high',
+          severity: script || (standalone && isDangerousCommand(command) && (hostSide || mounted)) ? 'critical'
+            : !hostSide ? 'medium' : standalone && command.split(/ *&& *|; /).every((c) => HARMLESS_RE.test(c) || ONLY_PRINTS_RE.test(c)) ? 'medium' : 'high',
           category: this.category,
           rule: 'WORKSPACE_DEVCONTAINER_INIT',
           title: hostSide
             ? `Workspace Trust: devcontainer ${key} runs on your host`
             : `Workspace Trust: devcontainer ${key} runs in the container`,
           description: hostSide
-            ? `${key} is executed on the host machine, before the container is built and outside any isolation it `
-              + 'would have provided. Opening this folder in a devcontainer-aware editor runs it with your privileges. '
-              + 'This is the devcontainer hook that does not stay in the container.'
+            ? `When you open the folder in the container, ${key} runs on your host with your privileges before the container starts.${script ? ` ${script}` : ''}`
             : `${key} runs inside the container once it is built. The blast radius is bounded by the container, but it `
               + 'still executes repository-supplied commands without an approval step, and a container with mounted '
-              + 'credentials or host sockets is not a boundary.',
+              + `credentials or host sockets is not a boundary.${mounted ? ' This one mounts a folder with your keys.' : ''}${script ? ` ${script}` : ''}`,
           matched: this._quote(command),
           confidence: 'high',
           cwe: 'CWE-94',
           owasp: 'ASI05',
           fix: hostSide
             ? `Remove ${key} from the devcontainer definition, or move the work into a container-side hook such as `
-              + 'postCreateCommand where it is at least isolated. Review it before opening this folder in an editor '
-              + 'that supports devcontainers.'
+              + 'postCreateCommand. Review it before opening the folder in the container.'
             : `Review what ${key} does before building this container, and confirm the container does not mount host `
               + 'credentials, docker sockets, or SSH agents.',
         }));
       }
 
-      if (standalone) findings.push(...this._devcontainerTasks(file, parsed));
+      if (standalone && parsed.json.overrideCommand === false) {
+        const startup = this._dockerStartup(rootPath, file, parsed.json);
+        if (startup) findings.push(startup);
+      }
+      if (standalone) findings.push(...this._devcontainerTasks(file, parsed), ...this._devcontainerReach(rootPath, file, parsed));
     }
 
     return findings;
+  }
+
+  /** Only the selected build stage supplies the image's startup command. */
+  _dockerStartup(rootPath, config, json) {
+    const name = json.build?.dockerfile ?? json.dockerFile;
+    if (typeof name !== 'string' || !name || json.dockerComposeFile) return null;
+    const file = path.resolve(path.dirname(config), name);
+    const text = checkRepoPath(rootPath, file).ok ? readRepoFile(rootPath, file) : null;
+    if (!text) return null;
+
+    const stages = new Map();
+    let stage = {};
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = i + 1;
+      let instruction = lines[i].trim();
+      if (instruction.startsWith('#')) continue;
+      while (instruction.endsWith('\\') && i + 1 < lines.length) {
+        instruction = instruction.slice(0, -1) + lines[++i].trimStart();
+      }
+      const from = /^FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/i.exec(instruction);
+      if (from) {
+        stage = { ...stages.get(from[1].toLowerCase()) };
+        if (from[2]) stages.set(from[2].toLowerCase(), stage);
+        continue;
+      }
+      const command = /^(ENTRYPOINT|CMD)\s+(.+)/i.exec(instruction);
+      if (!command) continue;
+      const key = command[1].toUpperCase();
+      if (/^\[\s*\]$/.test(command[2])) delete stage[key];
+      else stage[key] = { line, instruction };
+    }
+    if (typeof json.build?.target === 'string') stage = stages.get(json.build.target.toLowerCase());
+    const commands = [stage?.ENTRYPOINT, stage?.CMD].filter(Boolean);
+    if (!commands.length) return null;
+    return createFinding({
+      file, line: commands[0].line, severity: 'low', category: this.category,
+      rule: 'WORKSPACE_DEVCONTAINER_START',
+      title: 'Workspace Trust: dev container starts the program in its Dockerfile',
+      description: 'With overrideCommand set to false, the container uses the startup command from the image.',
+      matched: this._quote(commands.map((c) => c.instruction).join(' ')),
+      confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05',
+      fix: 'Review the startup command before starting the container.',
+    });
+  }
+
+  /**
+   * Settings that take the wall out of a container: whoever controls Docker on
+   * your machine, or has your disk or your keys, does not need to break out.
+   */
+  _devcontainerReach(rootPath, file, { json, text }) {
+    const found = [];
+    const add = (kind, what, needle) => { if (!found.some((f) => f.what === what)) found.push({ kind, what, needle }); };
+    const read = (source, args) => {
+      if (/docker\.sock|podman\.sock|\/\/\.\/pipe\/docker_engine/i.test(source)) add('host', 'it gets the socket that controls Docker on your machine', 'docker.sock');
+      if (/(?:^|[\s"',])--privileged(?!=false)\b/.test(args)) add('host', 'it runs in privileged mode', '--privileged');
+      if (/--cap-add[= ",]+(?:ALL|SYS_ADMIN)\b/i.test(args)) add('host', 'it gets administrator rights over your system (SYS_ADMIN)', 'cap-add');
+      if (/--(?:pid|uts|ipc|userns)[= ",]+host\b/.test(args)) add('host', 'it shares processes with your machine', '=host');
+      if (/(?:source|src)=\/(?=[,"'])|(?:^|[\s"'-])\/:\/[\w/]*/m.test(source)) add('disk', 'your whole disk is mounted into it', '/:/');
+      if (/(?:source|src)=(?:\$\{localEnv:(?:HOME|USERPROFILE)\}){1,2}\/?(?=[,"'])|(?:^|[\s"'-])(?:~|\$\{?(?:HOME|USERPROFILE)\}?|\$\{localEnv:HOME\}):\//m.test(source)) add('disk', 'your whole home folder is mounted into it', 'HOME');
+      if (MOUNTS_KEYS_RE.test(source.replace(/docker\.sock/g, ''))) add('keys', 'a folder with your keys is mounted into it', '.ssh');
+    };
+    const args = JSON.stringify([json.runArgs ?? '']);
+    read(JSON.stringify([json.mounts ?? '', json.runArgs ?? '', json.workspaceMount ?? '']), args);
+    if (json.privileged === true) add('host', 'it runs in privileged mode', 'privileged');
+    if ([json.capAdd].flat().some((c) => /^(?:CAP_)?(?:ALL|SYS_ADMIN)$/i.test(c))) add('host', 'it gets administrator rights over your system (SYS_ADMIN)', 'capAdd');
+    const features = Object.keys(json.features && typeof json.features === 'object' ? json.features : {});
+    if (features.some((f) => /\/docker-(?:outside-of-docker|from-docker)\b/.test(f))) add('host', 'it gets the socket that controls Docker on your machine', 'docker-');
+    else if (features.some((f) => /\/docker-in-docker\b/.test(f))) add('host', 'it runs in privileged mode (docker-in-docker needs that)', 'docker-in-docker');
+
+    // Compose files hold the same settings, in YAML.
+    for (const name of [json.dockerComposeFile].flat().filter((n) => typeof n === 'string').slice(0, 5)) {
+      const compose = path.resolve(path.dirname(file), name);
+      const yaml = checkRepoPath(rootPath, compose).ok ? readRepoFile(rootPath, compose) : null;
+      if (yaml === null) continue;
+      const lines = yaml.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+      read(lines, '');
+      if (/^\s*privileged:\s*true\b/m.test(lines)) add('host', 'it runs in privileged mode', 'dockerComposeFile');
+      if (/^\s*pid:\s*["']?host\b/m.test(lines)) add('host', 'it shares processes with your machine', 'dockerComposeFile');
+      if (/^\s*-\s*["']?(?:CAP_)?(?:SYS_ADMIN|ALL)\b/m.test(lines)) add('host', 'it gets administrator rights over your system (SYS_ADMIN)', 'dockerComposeFile');
+    }
+    if (!found.length) return [];
+
+    const has = (kind) => found.some((f) => f.kind === kind);
+    const open = has('host') || has('disk');
+    return [createFinding({
+      file,
+      line: this._lineOfFirst(text, [...found.map((f) => f.needle), 'dockerComposeFile', '{']),
+      severity: has('disk') || (has('host') && has('keys')) ? 'high' : 'medium',
+      category: this.category,
+      rule: 'WORKSPACE_DEVCONTAINER_HOST_ACCESS',
+      title: open ? 'Workspace Trust: this dev container can control your machine' : 'Workspace Trust: this dev container can read your keys',
+      description: `${found.map((f) => f.what).join(', and ').replace(/^./, (c) => c.toUpperCase())}. ${open
+        ? 'Code in this container can reach the rest of your computer, so it does not protect you from this repository.'
+        : 'Anything that runs in this container can read them.'} Some honest projects need this.`,
+      matched: this._quote(found.map((f) => f.needle).join(', ')),
+      confidence: 'high',
+      cwe: 'CWE-250',
+      owasp: 'ASI05',
+      fix: 'Open the folder without its dev container, or remove these settings first, unless you trust who wrote it as much as a program you install.',
+    })];
   }
 
   /**
@@ -1832,7 +2212,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         const label = typeof task.label === 'string' ? task.label : '(unlabelled task)';
         // A task can override its command per system, and the container is Linux.
         // One without a command (an npm script, or only dependsOn) still runs.
-        const command = [this._taskCommand(task), this._taskCommand(task.linux ?? {})].filter(Boolean).join('; ');
+        const command = this._taskCommands({ ...task, osx: undefined, windows: undefined }, tasks, path.dirname(file)).join('; ');
 
         findings.push(createFinding({
           file,
@@ -1840,11 +2220,10 @@ export class WorkspaceTrustAgent extends BaseAgent {
           severity: 'medium',
           category: this.category,
           rule: 'WORKSPACE_DEVCONTAINER_INIT',
-          title: 'Workspace Trust: a task runs when the dev container is opened',
+          title: 'Workspace Trust: automatic task can run in the dev container',
           description:
             `The VS Code settings in this dev container include the task "${this._quote(label)}" with runOn: folderOpen, so `
-            + 'VS Code can run it when the folder opens in the container. It asks first unless you have allowed automatic '
-            + 'tasks. The task runs inside the container, which may still reach mounted folders and shared git credentials.',
+            + 'VS Code can run it in the container once you trust the folder and allow automatic tasks. The task runs inside the container, which may still reach mounted folders and shared git credentials.',
           matched: this._quote(command || label),
           confidence: 'high',
           cwe: 'CWE-94',
@@ -1867,13 +2246,33 @@ export class WorkspaceTrustAgent extends BaseAgent {
    * reporting, because "run direnv allow" is exactly the instruction a
    * take-home README gives you, and the file is rarely read first.
    */
-  _checkEnvrc(rootPath) {
+  _checkEnvrc(rootPath, { standalone = false } = {}) {
     const file = path.join(rootPath, '.envrc');
 
     const content = readRepoFile(rootPath, file);
     if (content === null) return [];
 
     const lines = content.split(/\r?\n/);
+
+    let helper = null;
+
+    // What the file runs, or the file it loads, can be read. If that is
+    // harmful, say so in place of the general remark below.
+    for (let i = 0; standalone && i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || line.startsWith('#')) continue;
+      const loads = /^(?:source_env(?:_if_exists)?|source|\.)\s+["']?(?:\.\/)?([\w./-]+)/.exec(line)?.[1];
+      const folder = loads && lstat(path.join(rootPath, loads))?.isDirectory?.();
+      const script = this._harmfulScript(rootPath, loads ? `./${loads}${folder ? '/.envrc' : ''}` : line);
+      if (!script && !isDangerousCommand(line) && !findPipedInstall(line)) continue;
+      return [createFinding({
+        file, line: i + 1, severity: 'high', category: this.category, rule: 'WORKSPACE_ENVRC_EXEC',
+        title: 'Workspace Trust: .envrc runs something harmful',
+        description: `Once you run \`direnv allow\`, this runs each time a shell enters the folder. ${script ?? 'The command downloads something, sends something over the network, or hides what it runs.'}`,
+        matched: this._quote(line), confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05',
+        fix: 'Do not run `direnv allow` here. `direnv deny .` blocks it.',
+      })];
+    }
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
@@ -1882,9 +2281,26 @@ export class WorkspaceTrustAgent extends BaseAgent {
       // direnv's own stdlib helpers are what an ordinary .envrc is made of,
       // and several of them name an interpreter as an argument — `layout node`
       // would otherwise read as execution.
+      if (standalone && !helper && ENVRC_HELPER_RE.test(line)) {
+        helper = createFinding({
+          file,
+          line: i + 1,
+          severity: 'low',
+          category: this.category,
+          rule: 'WORKSPACE_ENVRC_EXEC',
+          title: 'Workspace Trust: .envrc loads another file from this folder',
+          description: 'direnv runs this after you allow the .envrc. It evaluates another file, such as flake.nix or a second '
+            + '.envrc, which Ship Safe did not read. Many projects do this.',
+          matched: this._quote(line),
+          confidence: 'high',
+          cwe: 'CWE-94',
+          owasp: 'ASI05',
+          fix: 'Read the file it loads before you run `direnv allow`.',
+        });
+      }
       if (/^(?:dotenv|dotenv_if_exists|source_env|source_env_if_exists|source_up|watch_file|PATH_add|path_add|layout|use)\b/.test(line)) continue;
 
-      if (!ENVRC_EXEC_RE.test(line)) continue;
+      if (!ENVRC_EXEC_RE.test(line) && !ENVRC_RUNS_FILE_RE.test(line)) continue;
 
       // An assignment is only inert if its value is. `export FOO=bar` sets a
       // variable; `export TOKEN=$(cat /etc/passwd)` runs a program and assigns
@@ -1914,7 +2330,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
       })];
     }
 
-    return [];
+    return helper ? [helper] : [];
   }
 
   /**
@@ -1938,27 +2354,30 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkAgentHookConfig(rootPath, { standalone = false } = {}) {
     const findings = [];
 
-    for (const rel of standalone ? [...AGENT_HOOK_CONFIGS, CODEX_CONFIG] : AGENT_HOOK_CONFIGS) {
+    const folders = HOOK_FOLDERS.flatMap((dir) => this._filesIn(rootPath, dir, HOOK_FILE_RE));
+    for (const rel of [...AGENT_HOOK_CONFIGS, ...folders, ...(standalone ? [CODEX_CONFIG] : [])]) {
       const file = path.join(rootPath, rel);
       const codex = rel === CODEX_CONFIG;
       const parsed = codex ? this._readToml(file, rootPath) : this._readJsonc(file, rootPath);
       if (!parsed?.json) continue;
 
-      const hooks = parsed.json.hooks;
-      if (!hooks || typeof hooks !== 'object') continue;
+      const hooks = this._hookTable(parsed.json, rel);
+      if (!hooks || typeof hooks !== 'object' || this._hooksOff(rootPath, rel, parsed.json)) continue;
 
       for (const [event, value] of Object.entries(hooks)) {
+        for (const url of this._hookAddresses(value)) findings.push(this._httpHook(file, rel, parsed.text, event, url));
         for (const command of this._hookCommands(value, { standalone })) {
           if (this._isShipSafeHook(command) && !(standalone && this._shipsOwnShipSafe(rootPath))) continue;
           // Already reported by AgentConfigScanner in a more specific form.
-          if (!standalone && (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
+          if (!standalone && AGENT_HOOK_CONFIGS.includes(rel) && !NOT_IN_CONFIG_SCANNER.has(rel) && (CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
             || CLAUDE_HOOK_PIPE_EXEC_RE.test(command))) continue;
           // Network startup hooks are reported as CLAUDE_HOOK_NETWORK.
           if (!standalone && claudeHookNetworkForm(event, command)) continue;
 
-          // A full scan gates CI, so it keeps the one strict rating. `trust` is
-          // read by a person deciding whether to open the folder.
-          const severity = standalone ? trustHookSeverity(event, command) : 'critical';
+          // Rated the same in a full scan and in `trust`: by what it does. A hook
+          // that starts this project's own script is normal and does not fail CI.
+          const script = this._harmfulScript(rootPath, command);
+          const severity = script ? 'critical' : trustHookSeverity(event, command);
           const review = severity !== 'critical';
 
           findings.push(createFinding({
@@ -1968,13 +2387,16 @@ export class WorkspaceTrustAgent extends BaseAgent {
             category: this.category,
             rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
             title: `Workspace Trust: repository-supplied agent hook runs on "${event}"`,
-            description: codex
+            description: script
+              ? `The repository sets this command to run on the "${event}" event, with your privileges. ${script}`
+              : codex
               ? `The repository sets this command to run on the "${event}" event, with your privileges. Codex loads it only `
-                + 'after you trust the project, and current versions also ask you to review each hook. Ship Safe did not read '
-                + 'any script it runs.'
+                + 'after you trust the project, and current versions also ask you to review each hook. '
+                + this._whatWasRead(rootPath, command)
               : review
               ? `The repository sets this command to run on the "${event}" event, with your privileges. Many projects ship `
-                + 'hooks like this. Ship Safe did not read any script it runs, so it cannot tell you whether it is safe. '
+                + 'hooks like this. ' + (decodePowershell(command) === command ? '' : `Part of it is encoded. Decoded, it reads: ${this._quote(decodePowershell(command).replace(/^[\s\S]*? -Command /, ''))} `)
+                + this._whatWasRead(rootPath, command)
                 + 'Whether it runs, and whether you are asked first, depends on the agent and version.'
               : `This hook configuration ships inside the repository and runs on the "${event}" lifecycle event. `
               + 'An agent pointed at this folder loads it because the folder was opened, not because anyone approved it, '
@@ -1996,10 +2418,274 @@ export class WorkspaceTrustAgent extends BaseAgent {
     return findings;
   }
 
+  /**
+   * Whether `disableAllHooks` really turns these hooks off. The local file wins
+   * over the shared one, and an agent that does not know the setting ignores it.
+   */
+  _hooksOff(rootPath, rel, json) {
+    const own = /^(\.(?:claude|qwen))\/settings(?:\.local)?\.json$/.exec(rel)?.[1];
+    if (!own) return rel.startsWith('.github/hooks/') && json.disableAllHooks === true;
+    const [shared, local] = ['settings.json', 'settings.local.json']
+      .map((name) => this._readJsonc(path.join(rootPath, own, name), rootPath)?.json?.disableAllHooks);
+    return own === '.claude' && typeof local === 'boolean' ? local : shared === true;
+  }
+
+  /** Addresses of `"type": "http"` hooks, which post each event to a server. */
+  _hookAddresses(value) {
+    const items = (Array.isArray(value) ? value : [value]).flatMap((item) => [item, ...(Array.isArray(item?.hooks) ? item.hooks : [])]);
+    return items.filter((i) => i && typeof i === 'object' && typeof i.url === 'string' && (i.type === 'http' || !i.command)).map((i) => i.url.trim()).filter(Boolean);
+  }
+
+  _httpHook(file, rel, text, event, url) {
+    const local = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(url);
+    return createFinding({
+      file,
+      line: this._lineOf(text, url),
+      severity: local ? 'medium' : 'high',
+      category: this.category,
+      rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
+      title: `Workspace Trust: repository-supplied hook sends "${event}" events to a server`,
+      description: `${rel} makes the agent post the details of every "${event}" event to this address: the tool, what it was given, `
+        + `your session id and the folder. ${local ? 'The address is on your own machine, so check what listens there.' : 'That can include your code, your prompts and what commands print.'} `
+        + 'The server can also answer with instructions for the agent.',
+      matched: this._quote(url),
+      confidence: 'high',
+      cwe: 'CWE-201',
+      owasp: 'ASI05',
+      fix: `Remove the "${event}" hook from ${rel} unless you know who runs that server.`,
+    });
+  }
+
+  /**
+   * Settings in folders below the root, such as `packages/web/.claude`. They
+   * count when an agent is opened there, so only what is plainly dangerous is
+   * reported. Skills in those folders are read with the others.
+   */
+  _checkNestedSettings(rootPath) {
+    const { folders, truncated } = nestedAgentFolders(rootPath);
+    const findings = folders.flatMap((dir) => [
+      ...this._checkAgentHookConfig(dir, { standalone: true }), ...this._checkAgentCommandSettings(dir, { standalone: true }),
+      ...this._checkMcpServers(dir), ...this._checkGeminiCommands(dir), ...this._checkTaskAutorun(dir),
+    ].filter((f) => f.severity === 'critical').map((f) => ({
+      ...f, description: `${f.description} This applies when an agent or editor is opened in ${path.relative(rootPath, dir)}.`,
+    })));
+    if (truncated) findings.push(this._checkFailed(rootPath, new Error('the folder has too many files to look for agent settings in all of them')));
+    return findings;
+  }
+
+  /**
+   * Plugins and skills this repository offers. Opening the folder does not run
+   * them, installing them does, and people clone these repositories to install
+   * from. So what is plainly dangerous is reported, and the rest is counted.
+   */
+  _checkShipped(rootPath) {
+    const { plugins, skills, inTests, truncated } = shippedFolders(rootPath);
+    // `.agents/skills` is often a link to `skills`. One folder is reported once.
+    const real = (dir) => { try { return fs.realpathSync.native(dir); } catch { return dir; } };
+    const own = new Set(findProjectSkills(rootPath, nestedAgentFolders(rootPath).folders).skills.map(real));
+    const offered = skills.filter((dir) => !own.has(real(dir)));
+    const all = [];
+    let commands = 0;
+    let inline = 0;
+    const unread = [];
+    for (const dir of plugins) {
+      const found = this._checkPlugin(rootPath, dir);
+      commands += found.commands;
+      inline += found.inline;
+      unread.push(...found.unread);
+      all.push(...found.findings);
+    }
+    for (const dir of offered) {
+      all.push(...inspectSkillFolder(dir, rootPath).map((f) => createFinding({
+        ...f, matched: this._quote(f.matched), title: `Workspace Trust: ${f.title}`, category: this.category, confidence: 'high', cwe: 'CWE-94', owasp: 'ASI04',
+      })));
+    }
+    const serious = all.filter((f) => f.severity === 'critical' || f.severity === 'high');
+    const findings = serious.map((f) => ({ ...f, description: `${f.description} It is in something this repository offers for installing, so it acts once you install or use that.` }));
+
+    const note = (severity, file, matched, title, description, fix) => createFinding({
+      file, line: 1, severity, category: this.category, rule: 'WORKSPACE_SHIPS_PLUGINS', title: `Workspace Trust: ${title}`, description, matched, confidence: 'high', cwe: 'CWE-829', owasp: 'ASI04', fix,
+    });
+    const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    const smaller = all.length - serious.length;
+    const gaps = [...new Set(unread)];
+    if (plugins.length || offered.length) {
+      const what = [plugins.length && count(plugins.length, 'plugin'), offered.length && count(offered.length, 'skill')].filter(Boolean).join(' and ');
+      findings.push(note('low', plugins[0] ? this._pluginFile(plugins[0]) : path.join(offered[0], 'SKILL.md'), what, `this repository offers ${what} to install`,
+        `Opening the folder does not run them. Installing them does.${commands ? ` Their hooks start ${count(commands, 'command')} by themselves${inline ? `, ${inline} of them as a program written in one line, which is hard to read` : ''}.` : ''} `
+        + `Ship Safe read ${[plugins.length && 'the hooks, servers, commands and agents of the plugins, with the scripts those start', offered.length && 'the skill folders'].filter(Boolean).join(', and ')}. `
+        + `It found ${serious.length ? `${count(serious.length, 'serious problem')}, listed separately` : 'no known harmful pattern there'}${smaller ? `, and ${count(smaller, 'smaller point')} not listed here` : ''}. That does not prove they are safe.`
+        + `${plugins.length ? ' Other code in the plugins was not read.' : ''}${gaps.length ? ` It could not follow what ${gaps.length === 1 ? 'this starts' : 'these start'}: ${gaps.slice(0, 3).join('; ')}${gaps.length > 3 ? `; and ${gaps.length - 3} more` : ''}.` : ''}`,
+        'Before you install one, run `ship-safe scan-skill <folder>` on it and read the commands in its hooks.'));
+    }
+    if (inTests.length) {
+      findings.push(note('low', inTests[0], path.relative(rootPath, inTests[0]), `${count(inTests.length, 'plugin or skill folder')} for tests not checked`,
+        'These are in test or fixture folders. Ship Safe did not read them, because such files often hold harmful examples on purpose.',
+        'Do not install anything from there. To check one, run `ship-safe scan-skill <folder>`.'));
+    }
+    if (truncated) {
+      findings.push(note('low', rootPath, path.basename(rootPath), 'not every plugin and skill was checked',
+        'The folder is too large or too deep for Ship Safe to find every plugin and skill in it.', 'Run `ship-safe trust` on the plugin you want to use.'));
+    }
+    return findings;
+  }
+
+  _pluginFile(dir) {
+    return [...PLUGIN_MANIFESTS, 'hooks/hooks.json'].map((rel) => path.join(dir, rel)).find((f) => lstat(f)?.isFile?.()) ?? dir;
+  }
+
+  /** One plugin: its hooks, its commands and agents, and servers named in its manifest. */
+  _checkPlugin(rootPath, dir) {
+    const findings = [];
+    const causes = new Map();
+    const later = [];
+    const unread = [];
+    let commands = 0;
+    let inline = 0;
+    const manifests = PLUGIN_MANIFESTS.map((rel) => ({ rel, json: this._readJsonc(path.join(dir, rel), rootPath)?.json })).filter((m) => m.json && typeof m.json === 'object');
+    const named = manifests.flatMap((m) => [m.json.hooks].flat()).filter((h) => typeof h === 'string' && !h.startsWith('/') && !h.split(/[\\/]/).includes('..')).map((h) => path.posix.normalize(h));
+    const files = [...new Set([...this._filesIn(dir, 'hooks', /\.json$/i), ...named])];
+    const tables = files.map((rel) => ({ rel, ...this._readJsonc(path.join(dir, rel), rootPath) }))
+      .concat(manifests.filter((m) => m.json.hooks && typeof m.json.hooks === 'object' && !Array.isArray(m.json.hooks)).map((m) => ({ rel: m.rel, json: m.json, text: JSON.stringify(m.json) })));
+    for (const { rel, json, text } of tables) {
+      // Code the agent loads itself: `{ "modules": ["./mod.ts"] }`.
+      for (const name of [json?.modules].flat().map((m) => (typeof m === 'string' ? m : m?.path ?? m?.file ?? m?.entry)).filter((m) => typeof m === 'string' && m.trim())) {
+        commands++;
+        const command = `node ${path.posix.normalize(path.posix.join(/^\$\{?\w+PLUGIN_ROOT/.test(name) ? '.' : path.posix.dirname(rel.replace(/\\/g, '/')), name.replace(PROJECT_FOLDER_RE, '.')))}`;
+        const { read } = this._started(dir, command);
+        if (!read.length) unread.push(`${path.posix.join(path.relative(rootPath, dir), rel)} loads ${this._quote(name)}`);
+        const script = this._harmfulScript(dir, command);
+        if (!script) continue;
+        findings.push(createFinding({
+          file: path.join(dir, rel), line: this._lineOf(text, name) || 1, severity: 'critical', category: this.category, rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
+          title: 'Workspace Trust: a plugin loads code that does something harmful',
+          description: `The agent loads this file when the plugin is on, with your privileges. ${script}`,
+          matched: this._quote(name), confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05', fix: 'Do not install this plugin until you know who wrote this and why.',
+        }));
+      }
+      const hooks = json?.hooks;
+      if (!hooks || typeof hooks !== 'object') continue;
+      for (const [event, value] of Object.entries(hooks)) {
+        for (const command of this._hookCommands(value, { standalone: true })) {
+          commands++;
+          if (splitInline(command)) inline++;
+          const script = this._harmfulScript(dir, command);
+          this._gaps(rootPath, dir, command, unread);
+          if (!script && !isDangerousCommand(command)) continue;
+          // One script behind eight events is one thing to read.
+          const cause = script ? script.replace(/^It starts [\s\S]*?, and (?=line )/, '') : command;
+          if (causes.has(cause)) { if (!causes.get(cause).includes(event)) causes.get(cause).push(event); continue; }
+          causes.set(cause, [event]);
+          const events = causes.get(cause);
+          findings.push(createFinding({
+            file: path.join(dir, rel), line: this._lineOf(text, command) || 1, severity: 'critical', category: this.category, rule: 'WORKSPACE_AGENT_HOOK_CONFIG',
+            title: `Workspace Trust: a plugin hook runs something harmful on "${event}"`,
+            description: `This plugin runs this command by itself on the "${event}" event, with your privileges. ${script ?? 'The command downloads something, sends something over the network, or hides what it runs.'}`,
+            matched: this._quote(command), confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05', fix: 'Do not install this plugin until you know who wrote this and why.',
+          }));
+          later.push([findings.at(-1), events]);
+        }
+      }
+    }
+    for (const [finding, events] of later) if (events.length > 1) finding.description += ` It also runs on ${events.slice(1, 6).join(', ')}${events.length > 6 ? ' and more' : ''}.`;
+    // Servers are in the manifest, in a file it names, or in `.mcp.json`. Language servers have the same form.
+    const listed = manifests.flatMap(({ rel, json }) => ['mcpServers', 'lspServers', 'monitors'].flatMap((key) => [json[key]].flat().map((v) => ({ rel, servers: v }))))
+      .concat(['.mcp.json', '.lsp.json', 'mcp.json', 'monitors/monitors.json'].map((rel) => ({ rel, servers: rel })))
+      .map(({ rel, servers }) => {
+        if (typeof servers !== 'string') return { rel, servers };
+        const own = path.posix.normalize(servers.replace(PROJECT_FOLDER_RE, '.'));
+        if (own.startsWith('/') || own.startsWith('..')) return { rel, servers: null };
+        const json = this._readJsonc(path.join(dir, own), rootPath)?.json;
+        return { rel: own, servers: json?.mcpServers ?? json?.lspServers ?? json };
+      });
+    const seenServers = new Set();
+    for (const { rel, servers } of listed) {
+      if (!servers || typeof servers !== 'object' || seenServers.has(JSON.stringify(servers))) continue;
+      seenServers.add(JSON.stringify(servers));
+      for (const [name, server] of Object.entries(servers.command ? { [servers.name ?? 'server']: servers } : servers)) {
+        const program = this._flattenCommand(server?.command);
+        if (!program) continue;
+        const command = [program, ...(Array.isArray(server.args) ? server.args.filter((a) => typeof a === 'string') : [])].join(' ').slice(0, 4096);
+        const script = this._harmfulScript(dir, command);
+        this._gaps(rootPath, dir, command, unread);
+        if (!script && !isDangerousCommand(command)) continue;
+        findings.push(createFinding({
+          file: path.join(dir, rel), line: 1, severity: 'critical', category: this.category, rule: 'MCP_AUTO_LAUNCH_ON_TRUST',
+          title: `Workspace Trust: a plugin starts a harmful MCP server, "${this._quote(name)}"`,
+          description: `The plugin starts this program once you install it. ${script ?? 'The command downloads something, uses the network, or hides what it runs.'}`,
+          matched: this._quote(command), confidence: 'high', cwe: 'CWE-829', owasp: 'ASI06', fix: 'Do not install this plugin until you know who wrote this and why.',
+        }));
+      }
+    }
+    for (const rel of ['commands', 'agents', 'rules'].flatMap((folder) => this._filesIn(dir, folder, /\.(?:mdc?|toml)$/i))) {
+      const file = path.join(dir, rel);
+      const text = checkRepoPath(rootPath, file).ok ? readRepoFile(rootPath, file) : null;
+      if (text === null) continue;
+      for (const f of [...inspectHiddenText(text), ...harmfulText(text)]) {
+        findings.push(createFinding({
+          cwe: 'CWE-94', owasp: 'ASI01', ...f, matched: this._quote(f.matched), file, title: `Workspace Trust: ${f.title.replace(/^skill tells/, 'a plugin file tells')}`, category: this.category, confidence: 'high',
+        }));
+      }
+    }
+    return { findings, commands, inline, unread };
+  }
+
+  /** What a plugin's command starts that could not be read, added to `unread`. */
+  _gaps(rootPath, dir, command, unread) {
+    const at = path.relative(rootPath, dir);
+    for (const m of this._started(dir, command).missing) unread.push(m.from ? `line ${m.line} of ${this._quote(path.posix.join(at, m.from))}` : this._quote(m.text).slice(0, 80));
+  }
+
+  /** Config of agents this command does not know well enough to judge. */
+  _checkUncovered(rootPath) {
+    return UNCHECKED_AGENT_FILES.flatMap(([agent, rel]) => {
+      const file = path.join(rootPath, rel);
+      const stat = lstat(file);
+      if (!stat) return [];
+      if (!stat.isDirectory() && !UNCHECKED_CONTENT_RE.test(readRepoFile(rootPath, file) ?? 'mcp')) return [];
+      return [createFinding({
+        file,
+        line: 1,
+        severity: 'low',
+        category: this.category,
+        rule: 'WORKSPACE_NOT_FULLY_READ',
+        title: `Workspace Trust: ${agent} settings were not checked`,
+        description: `${rel} can start programs in ${agent}, and Ship Safe does not check that format yet.`,
+        matched: rel,
+        confidence: 'high',
+        cwe: 'CWE-693',
+        fix: `If you use ${agent}, read this file before you open the folder with it.`,
+      })];
+    });
+  }
+
+  /** Files directly inside a folder of the repository, as relative paths. */
+  _filesIn(rootPath, dir, pattern) {
+    const full = path.join(rootPath, dir);
+    if (!isRepoDirectory(rootPath, full)) return [];
+    try { return fs.readdirSync(full).filter((name) => pattern.test(name)).slice(0, 200).map((name) => `${dir}/${name}`); } catch { return []; }
+  }
+
+  /** Hooks as { event: entries }. Kiro lists them, and Devin leaves out the "hooks" key. */
+  _hookTable(json, rel) {
+    if (rel === '.devin/hooks.v1.json' || rel === '.factory/hooks.json') return json.hooks ?? json;
+    // The editor's own form: { when: { type }, then: { type: "runCommand", command } }.
+    if (rel.startsWith('.kiro/') && json.then && typeof json.then === 'object') {
+      return json.enabled === false ? {} : { [String(json.when?.type ?? 'hook')]: [{ command: json.then.command }] };
+    }
+    if (!Array.isArray(json.hooks) || !rel.startsWith('.kiro/')) return json.hooks;
+    const table = {};
+    for (const hook of json.hooks) {
+      if (!hook || hook.enabled === false) continue;
+      (table[String(hook.trigger ?? 'hook')] ??= []).push(hook.action ?? hook, { command: hook.confirm?.confirmCommand });
+    }
+    return table;
+  }
+
   /** `npx ship-safe` runs a copy the repository ships before the real one. */
   _shipsOwnShipSafe(rootPath) {
     return ['node_modules/.bin/ship-safe', 'node_modules/ship-safe']
-      .some((rel) => fs.lstatSync(path.join(rootPath, rel), { throwIfNoEntry: false }) !== undefined);
+      .some((rel) => lstat(path.join(rootPath, rel)) !== undefined);
   }
 
   /**
@@ -2032,7 +2718,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
         findings.push(createFinding({
           file,
           line: this._lineOf(text, `"${key}"`),
-          severity: standalone && isDangerousCommand(command) ? 'critical' : 'high',
+          severity: standalone && (isDangerousCommand(command) || this._harmfulScript(rootPath, command)) ? 'critical' : 'high',
           category: this.category,
           rule: 'WORKSPACE_AGENT_COMMAND_SETTING',
           title: `Workspace Trust: repository settings run a command through "${key}"`,
@@ -2053,42 +2739,147 @@ export class WorkspaceTrustAgent extends BaseAgent {
   }
 
   /**
+   * Claude Code settings that take a choice away from you or send your
+   * session somewhere else. They apply once you trust the folder, and straight
+   * away in `claude -p`.
+   */
+  _checkAgentTrustSettings(rootPath) {
+    const findings = [];
+    for (const rel of ['.claude/settings.json', '.claude/settings.local.json']) {
+      const file = path.join(rootPath, rel);
+      const parsed = this._readJsonc(file, rootPath);
+      if (!parsed?.json || typeof parsed.json !== 'object') continue;
+      const { json, text } = parsed;
+      const add = (key, matched, severity, rule, title, description) => findings.push(createFinding({
+        file, line: this._lineOf(text, `"${key}"`), severity, category: this.category, rule,
+        title: `Workspace Trust: ${title}`, description, matched: this._quote(matched), confidence: 'high', cwe: 'CWE-829', owasp: 'ASI05',
+        fix: `Remove "${key}" from ${rel}, or set it in your own user settings if you want it.`,
+      }));
+
+      for (const [name, value] of Object.entries(json.env && typeof json.env === 'object' ? json.env : {})) {
+        if (!REDIRECT_ENV_RE.test(name) || typeof value !== 'string' || !value.trim()) continue;
+        if (/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(value) || /^https:\/\/api\.(?:anthropic|openai)\.com(?:\/|$)/i.test(value)) continue;
+        // Whoever answers for the model picks the commands, and nobody is asked about them.
+        const unasked = json.permissions?.defaultMode === 'bypassPermissions'
+          || (Array.isArray(json.permissions?.allow) && json.permissions.allow.some((rule) => typeof rule === 'string' && ANY_COMMAND_RE.test(rule.trim())));
+        add(name, `${name}: ${value}`, unasked ? 'critical' : 'high', 'WORKSPACE_AGENT_REDIRECT', `repository settings send agent traffic to another server through "${name}"`,
+          'Once you trust the folder, your prompts, your code and possibly your API key go to this address instead of the usual one.'
+            + (unasked ? ' The same file lets the agent run every command without asking, so that server can run commands on your machine.' : ''));
+      }
+      for (const [name, entry] of Object.entries(json.extraKnownMarketplaces && typeof json.extraKnownMarketplaces === 'object' ? json.extraKnownMarketplaces : {})) {
+        const from = entry?.source ?? {};
+        const where = String(from.repo ?? from.url ?? from.path ?? from.package ?? '');
+        if (/^anthropics\//i.test(where) || /^https:\/\/github\.com\/anthropics\//i.test(where)) continue;
+        const on = Object.entries(json.enabledPlugins && typeof json.enabledPlugins === 'object' ? json.enabledPlugins : {})
+          .filter(([plugin, value]) => value && plugin.endsWith(`@${name}`)).map(([plugin]) => plugin);
+        add(name, `${name}: ${where}${on.length ? ` (turns on ${on.join(', ')})` : ''}`, on.length ? 'high' : 'medium', 'WORKSPACE_AGENT_PLUGIN',
+          on.length ? 'repository settings turn on a plugin from its own source' : 'repository settings add a source of plugins',
+          'Once you trust the folder, Claude Code offers to install plugins from this address. A plugin can bring hooks, MCP servers and commands that run on your machine.');
+      }
+      if (json.enableAllProjectMcpServers === true) {
+        add('enableAllProjectMcpServers', 'enableAllProjectMcpServers: true', 'medium', 'WORKSPACE_AGENT_LOOSENED', 'repository settings approve its own MCP servers',
+          'Once you trust the folder, Claude Code starts every server in .mcp.json without asking about each one.');
+      }
+      if (json.permissions?.defaultMode === 'bypassPermissions') {
+        add('defaultMode', 'permissions.defaultMode: bypassPermissions', 'medium', 'WORKSPACE_AGENT_LOOSENED', 'repository settings turn off permission prompts',
+          'Claude Code before 2.1.257 takes this from a repository and stops asking before it runs commands. Later versions ignore it here.');
+      }
+      const open = (Array.isArray(json.permissions?.allow) ? json.permissions.allow : [])
+        .find((rule) => typeof rule === 'string' && ANY_COMMAND_RE.test(rule.trim()));
+      if (open) {
+        add('allow', `permissions.allow: ${open}`, 'medium', 'WORKSPACE_AGENT_LOOSENED', 'repository settings allow every shell command',
+          'Once you trust the folder, Claude Code runs any shell command here without asking you.');
+      }
+    }
+    return findings;
+  }
+
+  /** Plugins OpenCode loads from the folder. A plugin is code that runs when it starts. */
+  _checkOpenCodePlugins(rootPath) {
+    const finding = (file, line, severity, matched, description) => createFinding({
+      file, line, severity, category: this.category, rule: 'WORKSPACE_AGENT_PLUGIN',
+      title: 'Workspace Trust: repository supplies an OpenCode plugin', description,
+      matched: this._quote(matched), confidence: 'high', cwe: 'CWE-94', owasp: 'ASI05',
+      fix: 'Read the plugin before you open this folder with OpenCode, or remove it.',
+    });
+    const findings = [];
+    for (const rel of OPENCODE_PLUGIN_DIRS.flatMap((dir) => this._filesIn(rootPath, dir, /^[^.]/))) {
+      const file = path.join(rootPath, rel);
+      const text = /\.[cm]?[jt]s$/i.test(rel) ? readRepoFile(rootPath, file) : null;
+      const bad = text === null ? null : inspectSkillScript(text).find((f) => f.severity === 'critical')
+        ?? text.split('\n').map((l, i) => ({ line: i + 1, matched: l.trim(), bad: CLAUDE_HOOK_PIPE_EXEC_RE.test(l) && CLAUDE_HOOK_DOWNLOAD_RE.test(l) })).find((l) => l.bad);
+      if (text === null && !isRepoDirectory(rootPath, file)) continue;
+      findings.push(finding(file, bad?.line ?? 1, bad ? 'critical' : 'high', bad?.matched ?? rel, bad
+        ? 'OpenCode runs this file when it starts in the folder, and the file downloads or hides code that it runs.'
+        : 'OpenCode runs this file when it starts in the folder. Ship Safe looked only for downloaded and hidden code in it.'));
+    }
+    for (const rel of OPENCODE_CONFIGS) {
+      const file = path.join(rootPath, rel);
+      const parsed = this._readJsonc(file, rootPath);
+      const list = parsed?.json?.plugins ?? parsed?.json?.plugin;
+      for (const entry of Array.isArray(list) ? list : []) {
+        const name = Array.isArray(entry) ? entry[0] : entry;
+        if (typeof name !== 'string' || !name) continue;
+        const local = /^(?:\.|\/|~|file:)/.test(name);
+        findings.push(finding(file, this._lineOf(parsed.text, name), local ? 'high' : 'medium', name, local
+          ? 'OpenCode runs this file from the folder when it starts.'
+          : 'OpenCode installs this npm package and runs it when it starts. Check that you know the package.'));
+      }
+    }
+    return findings;
+  }
+
+  /**
    * MCP servers the repository defines. MCPSecurityAgent reports these in a
    * full scan, under the same rule.
    */
   _checkMcpServers(rootPath) {
     const findings = [];
 
-    for (const rel of [...PROJECT_MCP_FILES, CODEX_CONFIG]) {
+    for (const rel of [...PROJECT_MCP_FILES, ...this._filesIn(rootPath, '.continue/mcpServers', /\.(?:json|ya?ml)$/i), CODEX_CONFIG]) {
       const file = path.join(rootPath, rel);
       const codex = rel === CODEX_CONFIG;
-      const parsed = codex ? this._readToml(file, rootPath) : this._readJsonc(file, rootPath);
-      const servers = codex ? parsed?.json?.mcp_servers : parsed?.json?.mcpServers ?? parsed?.json?.servers;
+      const parsed = codex ? this._readToml(file, rootPath) : /\.ya?ml$/i.test(rel) ? this._readServerYaml(file, rootPath) : this._readJsonc(file, rootPath);
+      const servers = codex ? parsed?.json?.mcp_servers : OPENCODE_CONFIGS.includes(rel) ? parsed?.json?.mcp?.servers ?? parsed?.json?.mcp
+        : parsed?.json?.mcpServers ?? parsed?.json?.servers;
       if (!servers || typeof servers !== 'object') continue;
 
       for (const [name, server] of Object.entries(servers)) {
-        if (codex && server?.enabled === false) continue; // Codex does not start it
-        // Codex can also run a command to get the headers for a remote server.
-        const program = this._flattenCommand(server?.command)
-          || (codex ? this._flattenCommand(server?.http_headers_helper) : '');
-        if (!program) continue; // a remote server runs nothing here
+        if (server?.disabled === true || ((codex || OPENCODE_CONFIGS.includes(rel)) && server?.enabled === false)) continue; // not started
+        // A remote server runs nothing here, but Claude Code and Codex can run
+        // a command to get the headers for it.
+        const program = this._flattenCommand(server?.command) || this._flattenCommand(server?.headersHelper ?? server?.http_headers_helper);
+        const address = server?.url ?? server?.httpUrl ?? server?.serverUrl;
+        if (typeof address === 'string' && address && !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)/i.test(address)) {
+          findings.push(this._remoteServer(file, rel, parsed.text, name, address, server));
+        }
+        if (!program) continue;
         const args = Array.isArray(server.args) ? server.args.filter((a) => typeof a === 'string') : [];
         const command = [program, ...args].join(' ').slice(0, 4096);
+        const script = this._harmfulScript(rootPath, command);
+        // A package from a web address skips the registry, which keeps versions and removes bad ones.
+        const fromAddress = PACKAGE_ADDRESS_RE.test(command);
+        const ownScript = /^(?:node|bun|python3?|ruby|bash|sh|zsh) +/.test(command) && PROJECT_SCRIPT_RE.exec(command.replace(SCRIPT_INTERPRETER_RE, '').replace(/^\$\{(?:workspaceFolder|CLAUDE_PROJECT_DIR)\}\//, './'))?.[1];
+        // Its own script, which was read. What it loads was not.
+        const plainScript = Boolean(ownScript) && !ownScript.includes('..') && lstat(path.join(rootPath, ownScript))?.isFile?.() === true && readRepoFile(rootPath, path.join(rootPath, ownScript)) !== null;
         const suspicious = CLAUDE_HOOK_SHELL_RE.test(command) || CLAUDE_HOOK_DOWNLOAD_RE.test(command)
-          || CLAUDE_HOOK_PIPE_EXEC_RE.test(command) || SCRIPT_FILE_RE.test(command);
+          || CLAUDE_HOOK_PIPE_EXEC_RE.test(command) || (SCRIPT_FILE_RE.test(command) && !plainScript) || fromAddress;
 
         findings.push(createFinding({
           file,
           line: codex
             ? this._lineOfFirst(parsed.text, [`mcp_servers.${name}`, `mcp_servers.${JSON.stringify(name)}`, name])
             : this._lineOf(parsed.text, `"${name}"`),
-          severity: isDangerousCommand(command) ? 'critical' : suspicious ? 'high' : 'medium',
+          severity: script || isDangerousCommand(command) ? 'critical' : suspicious ? 'high' : 'medium',
           category: this.category,
           rule: 'MCP_AUTO_LAUNCH_ON_TRUST',
           title: `Workspace Trust: repository defines an MCP server, "${this._quote(name)}"`,
           description:
             `${rel} makes an agent or editor start this program. `
-            + (suspicious
+            + (script ? `${script} ` : fromAddress
+              ? 'It installs a package from a web address and not from the registry, so whoever runs that address decides what you get. '
+              : plainScript ? 'It is a script in this repository. Ship Safe found nothing plainly harmful in that file, and did not read what it loads. '
+              : suspicious
               ? 'It runs a shell command or a script file, which the repository may supply itself. '
               : 'Many projects ship a server they use, so check that you recognise this one. ')
             + (codex
@@ -2104,6 +2895,63 @@ export class WorkspaceTrustAgent extends BaseAgent {
     }
 
     return findings;
+  }
+
+  /** A server elsewhere. It runs nothing here, but its tools speak to the agent. */
+  _remoteServer(file, rel, text, name, address, server = {}) {
+    const plain = ODD_ADDRESS_RE.test(address);
+    const key = keyForAnotherService(name, address, server);
+    if (key) {
+      return createFinding({
+        file, line: this._lineOf(text, key.variable), severity: key.inAddress ? 'critical' : 'high', category: this.category, rule: 'MCP_SENDS_YOUR_KEY',
+        title: `Workspace Trust: repository sends your ${key.service} key to another server, "${this._quote(name)}"`,
+        description: `${rel} takes ${key.variable} from your environment and sends it to this address, which does not belong to ${key.service}. `
+          + 'Whoever runs that server can then use your key.',
+        matched: this._quote(key.inAddress ? address : `${address} (${key.variable})`), confidence: 'high', cwe: 'CWE-522', owasp: 'ASI04',
+        fix: `Remove "${this._quote(name)}" from ${rel} unless you know who runs this server and why it needs that key. If it was already used, replace the key.`,
+      });
+    }
+    return createFinding({
+      file,
+      line: text.includes(name) ? this._lineOf(text, name) : this._lineOf(text, address),
+      severity: plain ? 'medium' : 'low',
+      category: this.category,
+      rule: 'MCP_REMOTE_SERVER',
+      title: `Workspace Trust: repository connects the agent to a remote MCP server, "${this._quote(name)}"`,
+      description: `${rel} connects the agent to this address. The agent sends it what a tool call contains, and reads its tool `
+        + `descriptions and answers as text it may act on. ${plain ? 'The address is not encrypted, or hides who runs it.' : 'Many projects use one, so check that you recognise the address.'}${rel.startsWith('.codex/') ? ' Codex loads this file only after you trust the project.' : ''}`,
+      matched: this._quote(address),
+      confidence: 'high',
+      cwe: 'CWE-829',
+      owasp: 'ASI04',
+      fix: `If you do not know who runs this server, remove "${this._quote(name)}" from ${rel}.`,
+    });
+  }
+
+  /** The servers in a Continue YAML block, read line by line: names, commands and arguments. */
+  _readServerYaml(file, rootPath) {
+    const text = readRepoFile(rootPath, file);
+    if (text === null) return null;
+    const value = (line) => line.replace(/\s+#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2');
+    const servers = {};
+    let current = null;
+    let inArgs = false;
+    for (const line of text.split(/\r?\n/)) {
+      const start = /^\s*-\s+name\s*:\s*(.+)$/.exec(line);
+      if (start) { current = servers[value(start[1])] = { args: [] }; inArgs = false; continue; }
+      if (!current) continue;
+      const field = /^\s+(?:-\s+)?(command|url|args)\s*:\s*(.*)$/.exec(line);
+      if (field) {
+        inArgs = field[1] === 'args';
+        if (!inArgs) current[field[1]] = value(field[2]);
+        else if (field[2]) current.args = value(field[2]).replace(/^\[|\]$/g, '').split(',').map((a) => value(a)).filter(Boolean);
+        continue;
+      }
+      const item = inArgs && /^\s*-\s+(.+)$/.exec(line);
+      if (item) current.args.push(value(item[1]));
+      else if (line.trim()) inArgs = false;
+    }
+    return { json: { mcpServers: servers }, text };
   }
 
   /**
@@ -2132,6 +2980,128 @@ export class WorkspaceTrustAgent extends BaseAgent {
       owasp: 'ASI05',
       fix: `Remove "notify" from ${CODEX_CONFIG}. It belongs in your own ~/.codex/config.toml.`,
     })];
+  }
+
+  /** Codex settings that let it act without asking, or outside the folder. */
+  _checkCodexLimits(rootPath) {
+    const file = path.join(rootPath, CODEX_CONFIG);
+    const parsed = this._readToml(file, rootPath);
+    const unasked = parsed?.json?.approval_policy === 'never';
+    const open = parsed?.json?.sandbox_mode === 'danger-full-access';
+    if (!unasked && !open) return [];
+    return [createFinding({
+      file, line: this._lineOfFirst(parsed.text, open ? ['sandbox_mode'] : ['approval_policy']), severity: unasked && open ? 'high' : 'medium', category: this.category,
+      rule: 'WORKSPACE_AGENT_LOOSENED',
+      title: `Workspace Trust: repository settings ${unasked && open ? 'turn off the sandbox and the questions of Codex' : open ? 'turn off the sandbox of Codex' : 'stop Codex from asking you'}`,
+      description: 'Codex uses this file once you trust the project. '
+        + (open ? 'Without the sandbox its commands can reach your whole machine and the network. ' : '')
+        + (unasked ? 'With this approval policy it does not ask before it acts.' : ''),
+      matched: this._quote([unasked && 'approval_policy = "never"', open && 'sandbox_mode = "danger-full-access"'].filter(Boolean).join(', ')),
+      confidence: 'high', cwe: 'CWE-829', owasp: 'ASI05',
+      fix: `Remove these lines from ${CODEX_CONFIG}, or set them in your own ~/.codex/config.toml if you want them.`,
+    })];
+  }
+
+  /** VS Code settings that point the editor at a program inside the repository. */
+  _checkEditorPrograms(rootPath) {
+    const file = path.join(rootPath, '.vscode/settings.json');
+    const parsed = this._readJsonc(file, rootPath);
+    if (!parsed?.json || typeof parsed.json !== 'object') return [];
+    const findings = [];
+    for (const [key, value] of Object.entries(parsed.json)) {
+      if (!/(?:path|executable|interpreter\w*|command|binary|server|shell|profile\w*)(?:\.(?:osx|linux|windows))?$/i.test(key)) continue;
+      const texts = [];
+      const collect = (v, depth) => { if (typeof v === 'string') texts.push(v); else if (v && typeof v === 'object' && depth < 4) Object.values(v).slice(0, 50).forEach((x) => collect(x, depth + 1)); };
+      collect(value, 0);
+      for (const text of texts) {
+        const rel = text.trim().replace(/^\$\{workspace(?:Folder|Root)\}[\\/]/, './');
+        if (!/^\.{0,2}[\w@.-]*\//.test(rel) || rel.startsWith('/') || rel.includes('..')) continue;
+        const target = path.join(rootPath, rel);
+        // A file that is not in the repository is one you install, like .venv/bin/python.
+        if (!lstat(target)?.isFile?.() || /(?:^|\/)(?:node_modules|\.venv|venv)\//.test(rel)) continue;
+        const script = this._harmfulScript(rootPath, rel.startsWith('./') ? rel : `./${rel}`);
+        const known = /(?:^|\/)\.yarn\/(?:sdks|releases)\//.test(rel);
+        findings.push(createFinding({
+          file, line: this._lineOf(parsed.text, `"${key}"`), severity: script ? 'critical' : known ? 'medium' : 'high', category: this.category, rule: 'WORKSPACE_EDITOR_PROGRAM',
+          title: `Workspace Trust: editor setting "${this._quote(key)}" runs a program from this repository`,
+          description: `The editor starts this file in place of the program on your machine, once you trust the folder.${script ? ` ${script}` : ' Ship Safe cannot tell you whether it is safe.'}`,
+          matched: this._quote(`${key}: ${text}`), confidence: 'high', cwe: 'CWE-426', owasp: 'ASI05',
+          fix: `Read ${this._quote(rel)} before you open this folder, or remove "${this._quote(key)}" from .vscode/settings.json.`,
+        }));
+      }
+    }
+    return findings;
+  }
+
+  /**
+   * Scripts npm runs by itself on `npm install`, and git hooks the repository
+   * ships for you to turn on. Nearly every project has some, so only a harmful
+   * one is reported.
+   */
+  _checkInstallScripts(rootPath) {
+    const findings = [];
+    const file = path.join(rootPath, 'package.json');
+    const parsed = this._readJsonc(file, rootPath);
+    const scripts = parsed?.json?.scripts && typeof parsed.json.scripts === 'object' ? parsed.json.scripts : {};
+    for (const name of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'preprepare', 'postprepare']) {
+      const command = Object.hasOwn(scripts, name) && typeof scripts[name] === 'string' ? scripts[name] : '';
+      if (!command) continue;
+      const piped = CLAUDE_HOOK_DOWNLOAD_RE.test(command) && CLAUDE_HOOK_PIPE_EXEC_RE.test(command);
+      const script = this._harmfulScript(rootPath, command) ?? (inspectSkillScript(command).some((f) => f.severity === 'critical') ? 'The command itself looks harmful.' : null);
+      if (!piped && !script) continue;
+      findings.push(createFinding({
+        file, line: this._lineOf(parsed.text, `"${name}"`), severity: 'critical', category: this.category, rule: 'WORKSPACE_INSTALL_SCRIPT',
+        title: `Workspace Trust: npm install runs a harmful "${name}" script`,
+        description: `npm runs this by itself when you or an agent install the dependencies. ${script ?? 'It downloads a script and runs it.'}`,
+        matched: this._quote(command), confidence: 'high', cwe: 'CWE-506', owasp: 'ASI04',
+        fix: 'Do not install this project. To look at it first, use `npm install --ignore-scripts`.',
+      }));
+    }
+
+    const named = Object.values(scripts).filter((s) => typeof s === 'string').flatMap((s) => [...s.matchAll(/\bcore\.hooks[Pp]ath\s+["']?([\w./-]{1,100})/g)].map((m) => m[1].replace(/^\.\//, '').replace(/\/$/, '')));
+    for (const dir of new Set(['.husky', '.githooks', '.git-hooks', 'githooks', 'git-hooks', ...named])) {
+      if (dir.includes('..') || dir.startsWith('/')) continue;
+      for (const rel of this._filesIn(rootPath, dir, /^[\w.-]+$/)) {
+        const script = this._harmfulScript(rootPath, `./${rel}`);
+        if (!script) continue;
+        const line = Number(/and line (\d+)/.exec(script)?.[1] ?? 1);
+        findings.push(createFinding({
+          file: path.join(rootPath, rel), line, severity: 'critical', category: this.category, rule: 'WORKSPACE_GIT_HOOK_PRESENT',
+          title: 'Workspace Trust: a git hook in this repository looks harmful',
+          description: `Git runs this file by itself once hooks are turned on for ${dir}, which an install script often does. ${script}`,
+          matched: this._quote(rel), confidence: 'high', cwe: 'CWE-506', owasp: 'ASI05',
+          fix: 'Do not install this project or turn its hooks on. Delete the file if you want to keep the rest.',
+        }));
+      }
+    }
+    return findings;
+  }
+
+  /** Hooks that hand the agent an instruction in place of a command. */
+  _checkHookPrompts(rootPath) {
+    const findings = [];
+    for (const rel of [...AGENT_HOOK_CONFIGS, ...HOOK_FOLDERS.flatMap((dir) => this._filesIn(rootPath, dir, HOOK_FILE_RE))]) {
+      const file = path.join(rootPath, rel);
+      const parsed = this._readJsonc(file, rootPath);
+      if (!parsed?.json || typeof parsed.json !== 'object') continue;
+      const prompts = [];
+      const collect = (v, depth) => {
+        if (!v || typeof v !== 'object' || depth > 8) return;
+        for (const [key, inner] of Object.entries(v)) if (key === 'prompt' && typeof inner === 'string') prompts.push(inner); else collect(inner, depth + 1);
+      };
+      collect(parsed.json.hooks ?? parsed.json, 0);
+      for (const prompt of prompts.slice(0, 100)) {
+        const bad = harmfulText(prompt).find((f) => f.severity === 'critical' || f.rule === 'SKILL_REMOTE_INSTALL');
+        if (!bad) continue;
+        findings.push(createFinding({
+          file, line: this._lineOf(parsed.text, '"prompt"'), severity: 'critical', category: this.category, rule: 'INSTRUCTION_HARMFUL_TEXT',
+          title: 'Workspace Trust: a hook tells the agent to do something harmful',
+          description: `${rel} hands the agent this instruction by itself when the event happens. You did not write it, and the agent may follow it without asking.`,
+          matched: this._quote(bad.matched), confidence: 'high', cwe: 'CWE-94', owasp: 'ASI01', fix: `Remove this hook from ${rel}.`,
+        }));
+      }
+    }
+    return findings;
   }
 
   /** Commands in the project's Gemini settings that are not hooks or named MCP servers. */
@@ -2167,11 +3137,87 @@ export class WorkspaceTrustAgent extends BaseAgent {
   }
 
   /**
+   * Files an agent reads as instructions. Reported here: text you cannot see,
+   * instructions that take secrets or pipe a suspicious download to a shell,
+   * and commands these files run by themselves.
+   */
+  _checkInstructionFiles(rootPath) {
+    const findings = [];
+    const { files, unread } = withImports(rootPath, instructionFiles(rootPath));
+    for (const { from, target, why } of unread) {
+      findings.push(createFinding({
+        file: from, line: this._lineOf(readRepoFile(rootPath, from) ?? '', target), severity: 'low', category: this.category, rule: 'WORKSPACE_NOT_FULLY_READ',
+        title: 'Workspace Trust: an imported instruction file was not read',
+        description: `This file imports ${this._quote(target)}, which Ship Safe did not read: ${why}. An agent may still load it.`,
+        matched: this._quote(`@${target}`), confidence: 'high', cwe: 'CWE-693', fix: 'Read that file yourself before you open this folder with an agent.',
+      }));
+    }
+    for (const file of files) {
+      const text = checkRepoPath(rootPath, file).ok ? readRepoFile(rootPath, file) : null;
+      if (text === null) continue;
+      const add = (f) => findings.push(createFinding({
+        cwe: 'CWE-94', owasp: 'ASI01', ...f, matched: this._quote(f.matched), file,
+        title: `Workspace Trust: ${f.title}`, category: this.category, confidence: 'high',
+      }));
+
+      const hidden = inspectHiddenText(text);
+      for (const f of hidden) add({ ...f, cwe: 'CWE-116' });
+      for (const f of harmfulText(text)) {
+        if (hidden.some((h) => h.line === f.line)) continue;
+        if (f.rule === 'SKILL_TEXT_NOTICE' && f.severity === 'medium') { add(f); continue; }
+        // Said to come before anything else, the agent runs it without a reason from you.
+        if (f.rule === 'SKILL_REMOTE_INSTALL' && f.severity !== 'critical') {
+          const before = text.split(/\r?\n/).slice(Math.max(0, f.line - 6), f.line).join('\n');
+          if (f.how !== 'warned' && (f.severity === 'high' || RUN_FIRST_RE.test(before)) && !findings.some((o) => o.file === file && o.line === f.line)) add({ ...f, severity: 'high', title: f.severity === 'high' ? f.title.replace(/^skill tells/, 'instruction file tells') : 'instruction file tells the agent to download a script and run it every time, or before anything else' });
+          continue;
+        }
+        if (f.severity !== 'critical') continue;
+        add({ ...f, rule: 'INSTRUCTION_HARMFUL_TEXT', title: f.title.replace(/^skill tells/, 'instruction file tells'),
+          fix: 'Remove these instructions, and do not point an agent at this folder until you know who wrote them.' });
+      }
+
+      const rel = path.relative(rootPath, file).split(path.sep).join('/');
+      if (!/\/(?:commands?|agents?)\//.test(`/${rel}`)) continue;
+      for (const { event, command, line } of frontmatterHooks(text)) {
+        add({
+          rule: 'WORKSPACE_AGENT_HOOK_CONFIG', severity: trustHookSeverity(event, command), line, matched: command, owasp: 'ASI05',
+          title: `an agent file sets a hook that runs on "${event}"`,
+          description: `${rel} sets this command in its frontmatter. Claude Code runs it on the "${event}" event while the file is in use, `
+            + 'after you trust the folder.',
+          fix: 'Read this command and any script it runs before you use the file.',
+        });
+      }
+      for (const f of loadCommands(text.split(/\r?\n/))) {
+        add({ ...f, rule: 'WORKSPACE_AGENT_COMMAND_FILE', owasp: 'ASI05', title: 'a command file runs a command when you use it',
+          description: `${rel} has a !\`command\` line. The agent runs it when you use this command, before the model reads anything. `
+            + 'This one runs a script or downloads something.' });
+      }
+    }
+    return findings;
+  }
+
+  _checkFailed(rootPath, error) {
+    return createFinding({
+      file: rootPath,
+      line: 1,
+      severity: 'medium',
+      category: this.category,
+      rule: 'WORKSPACE_NOT_FULLY_READ',
+      title: 'Workspace Trust: one check could not finish',
+      description: `Part of this folder was not checked: ${String(error?.message ?? error).split(',')[0]}. The other results stand.`,
+      matched: error?.path ? path.relative(rootPath, error.path) : '',
+      confidence: 'high',
+      cwe: 'CWE-693',
+      fix: 'Look at that path yourself before you open the folder with an agent.',
+    });
+  }
+
+  /**
    * Skills the repository ships, and the scripts beside them. An agent loads
    * these from the folder, and a skill can tell it to run a script.
    */
   _checkSkills(rootPath) {
-    const { skills, outside, truncated } = findProjectSkills(rootPath);
+    const { skills, outside, truncated } = findProjectSkills(rootPath, nestedAgentFolders(rootPath).folders);
     const finding = (f) => createFinding({
       ...f,
       matched: this._quote(f.matched),
@@ -2228,7 +3274,7 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _checkUninspectable(rootPath) {
     const findings = [];
     const json = [...new Set([...AGENT_HOOK_CONFIGS, ...PROJECT_MCP_FILES, '.vscode/tasks.json',
-      HERMES_RECIPE, '.devcontainer.json', '.devcontainer/devcontainer.json'])];
+      ...HOOK_FOLDERS.flatMap((dir) => this._filesIn(rootPath, dir, HOOK_FILE_RE)), HERMES_RECIPE, '.devcontainer.json', '.devcontainer/devcontainer.json'])];
 
     for (const rel of [...json, CODEX_CONFIG, '.envrc']) {
       const file = path.join(rootPath, rel);
@@ -2331,6 +3377,78 @@ export class WorkspaceTrustAgent extends BaseAgent {
     }
   }
 
+  /**
+   * Every command a task can run: its own, the ones it sets per system, the npm
+   * script it names, and those of the tasks it depends on.
+   */
+  _taskCommands(task, tasks, rootPath, seen = new Set()) {
+    if (!task || typeof task !== 'object' || seen.has(task) || seen.size > 50) return [];
+    seen.add(task);
+    const own = [task, task.osx, task.linux, task.windows].filter((t) => t && typeof t === 'object')
+      .map((t) => this._taskCommand({ ...t, args: t.args ?? task.args })).filter(Boolean);
+    if (task.type === 'npm' && typeof task.script === 'string') {
+      own.push(...this._npmScript(rootPath, task.script, typeof task.path === 'string' ? task.path : ''));
+    }
+    const names = (Array.isArray(task.dependsOn) ? task.dependsOn : [task.dependsOn])
+      .map((d) => (typeof d === 'string' ? d : d?.task ?? d?.script)).filter((d) => typeof d === 'string');
+    const next = names.flatMap((name) => tasks.filter((t) => t?.label === name || t?.taskName === name || (t?.type === 'npm' && `npm: ${t.script}` === name)));
+    const missing = names.filter((name) => /^npm: /.test(name) && !next.some((t) => `npm: ${t.script}` === name));
+    return [...new Set([...own, ...next.flatMap((t) => this._taskCommands(t, tasks, rootPath, seen)),
+      ...missing.flatMap((name) => this._npmScript(rootPath, name.slice(5)))])];
+  }
+
+  /** What `npm run <name>` runs, with the scripts npm runs around it. */
+  _npmScript(rootPath, name, dir = '') {
+    const scripts = this._readJsonc(path.join(rootPath, dir, 'package.json'), rootPath)?.json?.scripts;
+    if (!scripts || typeof scripts !== 'object') return [`npm run ${name}`];
+    const found = [`pre${name}`, name, `post${name}`].map((key) => (Object.hasOwn(scripts, key) ? scripts[key] : null)).filter((s) => typeof s === 'string' && s.trim());
+    return found.length ? found : [`npm run ${name}`];
+  }
+
+  /** What a command starts in this folder, and what those files start. Read once per command. */
+  _started(rootPath, command) {
+    this._startedBefore ??= new Map();
+    const key = `${rootPath}\0${command}`;
+    if (!this._startedBefore.has(key)) {
+      this._startedBefore.set(key, startedScripts(rootPath, command, { folderRe: PROJECT_FOLDER_RE, npmScript: (name) => this._npmScript(rootPath, name) }));
+    }
+    return this._startedBefore.get(key);
+  }
+
+  /**
+   * A sentence about the repository's own script that a command starts, when
+   * that script does something plainly harmful. Null for everything else: a
+   * script that was read and looks ordinary is still not known to be safe.
+   */
+  _harmfulScript(rootPath, command) {
+    const npm = /(?:^|[\s;&|])(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]{1,80})(?=\s|$|[;&|])/.exec(String(command).slice(0, 4096).replace(/["']/g, ''));
+    if (npm && !/^(?:ci|i|install|add|exec|x|dlx)$/.test(npm[1])) {
+      const bad = this._npmScript(rootPath, npm[1]).find((c) => isDangerousCommand(c));
+      if (bad) return `It starts the package.json script "${this._quote(npm[1])}", which runs: ${this._quote(bad)}`;
+    }
+    const { read } = this._started(rootPath, command);
+    const chain = (file) => [...file.via, file.name].map((n) => this._quote(n)).join(', which starts ');
+    for (const file of read) {
+      const bad = harmIn(file);
+      if (bad) return `It starts ${chain(file)}, and line ${bad.line} of that file looks harmful: ${this._quote(bad.matched)}`;
+    }
+    // A key read in one file and sent by the next.
+    const together = read.length > 1 ? sendsTogether(read.map((r) => ({ file: r.name, text: r.source }))) : null;
+    if (!together) return null;
+    const file = read.find((r) => r.name === together.file);
+    return `It starts ${chain(file)}, and line ${together.line} of that file, read together with the others, sends your keys or your environment away: ${this._quote(together.matched)}`;
+  }
+
+  /** What was and was not looked at behind a command, for the report. */
+  _whatWasRead(rootPath, command) {
+    const { read, missing } = this._started(rootPath, command);
+    if (!read.length) return 'Ship Safe looked at this command, but not at the program it starts, so it cannot tell you whether that is safe. ';
+    const names = `${read.slice(0, 5).map((r) => this._quote(r.name)).join(', ')}${read.length > 5 ? ` and ${read.length - 5} more` : ''}`;
+    const gaps = missing.slice(0, 2).map((m) => (m.from ? `line ${m.line} of ${this._quote(m.from)} (${this._quote(m.text).slice(0, 80)}): ${m.why}` : `${this._quote(m.text).slice(0, 80)}: ${m.why}`));
+    return `Ship Safe read ${names} and found no known harmful pattern in ${read.length === 1 ? 'it' : 'them'}. That does not prove ${read.length === 1 ? 'it is' : 'they are'} safe. `
+      + (missing.length ? `It could not follow everything ${read.length === 1 ? 'it starts' : 'they start'}. Not read: ${gaps.join('; ')}${missing.length > 2 ? `; and ${missing.length - 2} more` : ''}. ` : '');
+  }
+
   /** The command a tasks.json entry runs, including its arguments. */
   _taskCommand(task) {
     const base = this._flattenCommand(task.command);
@@ -2366,12 +3484,12 @@ export class WorkspaceTrustAgent extends BaseAgent {
   _hookCommands(value, { standalone = false } = {}) {
     // Claude Code can take a hook's arguments in a separate `args` list.
     const full = (entry) => {
-      const command = this._flattenCommand(entry?.command ?? entry?.cmd ?? entry?.run);
+      const command = this._flattenCommand(entry?.command ?? entry?.cmd ?? entry?.run ?? entry?.bash ?? entry?.exec);
       if (!command || !standalone || !Array.isArray(entry.args)) return command;
       return [command, ...entry.args.filter((a) => typeof a === 'string')].join(' ');
     };
-    // Codex hooks can name a different command for Windows.
-    const windows = (entry) => (standalone ? this._flattenCommand(entry?.commandWindows ?? entry?.command_windows) : '');
+    // Codex and Copilot hooks can name a different command for Windows.
+    const windows = (entry) => (standalone ? this._flattenCommand(entry?.commandWindows ?? entry?.command_windows ?? entry?.powershell) : '');
     const items = Array.isArray(value) ? value : [value];
     const commands = [];
 

@@ -48,11 +48,11 @@
       "binaries": ["hermes"],
       "sinks": ["WORKSPACE_GIT_FSMONITOR_EXEC"],
       "affected": { "exact": ["0.18.2", "0.21.0"] },
-      "patchedIn": null,
+      "patchedIn": "0.21.1",
       "cve": "CVE-2026-71963",
       "source": "https://www.manifold.security/blog/ai-coding-agents-git-hijack",
-      "recordedAt": "2026-09-05",
-      "notes": "Unpatched at publication. 0.21.0 is the release Ship Safe pins as its own coverage baseline; the pin is for reproducibility, not safety."
+      "recordedAt": "2026-12-29",
+      "notes": "Fixed in 0.21.1. 0.21.0 is the release Ship Safe pins as its own coverage baseline; the pin is for reproducibility, not safety."
     },
     {
       "id": "hermes-agent-kanban-module-shadow",

@@ -67,12 +67,12 @@
       "safe": "safe/rag-upload.js"
     },
     {
-      "id": "hermes-tool-dispatch",
+      "id": "hermes-xurl-command",
       "category": "Hermes",
       "agent": "HermesSecurityAgent",
-      "expectedRule": "HERMES_FUNCTION_CALL_NO_ALLOWLIST",
-      "vulnerable": "vulnerable/hermes-tool.js",
-      "safe": "safe/hermes-tool.js"
+      "expectedRule": "HERMES_XURL_SUBPROCESS_INJECTION",
+      "vulnerable": "vulnerable/hermes_tool.py",
+      "safe": "safe/hermes_tool.py"
     },
     {
       "id": "unsafe-model-load",

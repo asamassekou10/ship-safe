@@ -307,39 +307,34 @@ export class VerifierAgent {
   }
 
   /**
-   * Check if a line is after a return/throw (dead code).
+   * Whether the statement right before this one, in the same block, always
+   * leaves it. "A `return` a few lines up" is not enough: it may belong to
+   * another function, or run only when an `if` above it is true.
    */
   _isDeadCode(lines, lineNum) {
-    // Shared with the literal-context pass: both were reaching wrong
-    // conclusions from line prefixes, and a docstring is invisible to those.
+    // A `throw` in a comment, also a block comment or a docstring, runs nothing.
     const commented = commentMask(lines, { upto: lineNum });
+    const above = (from) => {
+      let i = from;
+      while (i >= 0 && (commented[i] || !lines[i].trim())) i--;
+      return i;
+    };
+    const indent = (i) => /^\s*/.exec(lines[i])[0].replace(/\t/g, '    ').length;
 
-    // Check the 5 lines before the finding for return/throw
-    for (let i = Math.max(0, lineNum - 6); i < lineNum - 1; i++) {
-      const l = lines[i]?.trim() || '';
-      // A `throw` inside a commented-out block is not a `throw`. Reading one as
-      // real makes the live code after it look unreachable, and this pass then
-      // refutes a finding that is genuinely exploitable — the one error class
-      // that loses a vulnerability silently. Observed on NodeGoat's
-      // allocations-dao.js, where a commented-out fix sits directly above the
-      // live NoSQL injection it was meant to replace.
-      if (commented[i]) continue;
-
-      // A `return {` or `throw new Error(` that has not closed its brackets is
-      // the opening of a multi-line statement, and a finding below it is inside
-      // that statement rather than stranded after it. Counting it as preceding
-      // dead code refutes the very line it belongs to.
-      if (unclosed(l)) continue;
-      // If a return/throw is found and there's no conditional/block opener after
-      if (/^(?:return\s|throw\s|process\.exit)/.test(l)) {
-        // Check if there's a } or else between the return and our line
-        const between = lines.slice(i + 1, lineNum - 1).join('\n');
-        if (!/[{}]|else|case/.test(between)) {
-          return true;
-        }
-      }
-    }
-    return false;
+    const at = lineNum - 1;
+    const left = above(at - 1);
+    if (left < 0 || !lines[at] || indent(left) !== indent(at)) return false;
+    // It has to be a whole statement. `return {` opens the one the finding is in.
+    const text = lines[left].trim();
+    if (!/^(?:return|throw|raise|process\.exit\s*\(|sys\.exit\s*\()(?![\w$])/.test(text) && !/^(?:process|sys)\.exit\s*\(/.test(text)) return false;
+    if (unclosed(text) || /(?:[,+\-*/%&|?:.=([{\\]|\b(?:and|or|in|not|if|else))$/.test(text)) return false;
+    // A line that carries on the statement above it: `return a\n  .b(c)`.
+    if (/^(?:[.?:+*/%&|,)\]}]|(?:case|default|else|elif|except|finally|def|class|function|async function|@)(?![\w$]))/.test(lines[at].trim())) return false;
+    // `if (!user)\nreturn null;` leaves only sometimes, whatever the indentation says.
+    const guard = above(left - 1);
+    if (guard >= 0 && (indent(guard) < indent(left) || /^(?:\}\s*)?(?:if|else|for|while)\b/.test(lines[guard].trim()))
+      && !/[{:]\s*$/.test(lines[guard].replace(/\/\/.*$/, ''))) return false;
+    return true;
   }
 }
 

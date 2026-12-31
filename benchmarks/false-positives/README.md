@@ -9,9 +9,13 @@ with no known active vulnerabilities? These are raw scanner findings, not a
 count of confirmed defects. The table also shows what the investigation pass
 concluded, so unresolved evidence is not mistaken for a confirmed issue.
 
-## Results — 11.0.0 (unpublished)
+The tables below are from October. `results/latest.json` and the numbers from 12.0 are newer: see the main
+[README](../../README.md#how-often-is-it-right) for the four libraries and in
+[real-apps](../real-apps/) for full applications.
 
-The table below and [`results/latest.json`](results/latest.json) were generated
+## Results — 11.0.0 release candidate
+
+The table below was generated
 on October 7, 2026 by `ship-safe ci --no-deps` and `ship-safe investigate
 --json`, with all corpus revisions pinned by commit. This is an unpublished
 release candidate; counts are not defect counts or verified false-positive
@@ -51,6 +55,10 @@ It found more than any other corpus entry ever has. The first run reported
 contributor credit map, and two rules whose absence-assertions could not fail on
 input like theirs. The preceding snapshot was **662** findings; the 11.0.0
 candidate now reports **654**, about a 90% reduction from that initial scan.
+
+**In 12.0 it reports 546 findings, 0 of them critical.** Most of that drop is one
+change: a critical finding now needs evidence, and without it a finding is high
+at most. The paragraphs below describe the runs before it.
 
 The October 7, 2026 run reports **654 findings** (63 critical) for Hermes at the
 same pinned commit, with 96 likely, 344 unknown, and 192 refuted investigator
@@ -133,7 +141,7 @@ in the current snapshot.
 Category deductions are capped at the category's weight, and the eight weights
 sum to 100. Each category therefore saturates after **3 to 5 medium-severity
 findings**. Past that point the score stops responding. Hermes Agent still
-grades F at 662 findings, so the score does not summarize the evidence or its
+grades F at 636 findings, so the score does not summarize the evidence or its
 accuracy.
 
 This is why the table leads with finding counts. Treat the score as a signal
@@ -164,7 +172,7 @@ reported in the table; they have not all been adjudicated by a human.
 
 ### Earlier Hermes Agent triage snapshot (799 findings)
 
-This table is historical and is not the current 662-finding snapshot. It is
+This table is historical and is not the current snapshot. It is
 retained as context for changes made after that run.
 
 | rule | count | first read |

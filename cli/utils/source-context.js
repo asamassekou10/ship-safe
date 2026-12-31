@@ -31,57 +31,105 @@ const BY_EXT = {
   '.py': 'py', '.pyi': 'py',
 };
 
+/** Formats with no block comment. In YAML, `src/*` is a path. */
+const NO_BLOCKS = new Set(['.yml', '.yaml', '.toml', '.sh', '.bash', '.zsh', '.rb', '.ini', '.cfg', '.env', '.txt', '.md', '.mdx', '.mdc']);
+
 /** Which dialect of prose a file uses, defaulting to the C-like one. */
 export function dialectFor(file = '') {
-  const match = String(file).toLowerCase().match(/\.[a-z]+$/);
-  return BLOCK_FORMS[BY_EXT[match?.[0]] || 'js'];
+  const ext = String(file).toLowerCase().match(/\.[a-z]+$/)?.[0];
+  if (NO_BLOCKS.has(ext)) return { line: BLOCK_FORMS.js.line, blocks: [] };
+  return BLOCK_FORMS[BY_EXT[ext] || 'js'];
+}
+
+/** Where a regular expression literal may start: after an operator, not a value. */
+const BEFORE_REGEX = /(?:^|[=(,:[!&|?{};]|\breturn)\s*$/;
+
+/**
+ * Where a block opens on this line outside quoted text, or -1.
+ *
+ * `app.options('/*', cors())` holds no comment. Reading one there hides the
+ * rest of the file, so quotes, template literals and regular expressions are
+ * skipped. `state.template` carries an open backtick to the next line.
+ */
+function blockStart(line, from, forms, state) {
+  const js = forms.blocks[0]?.open === '/*';
+  // Most lines open nothing. Only an open or opening backtick needs the scan.
+  if (!state.template && !(js && line.includes('`')) && !forms.blocks.some((b) => line.includes(b.open, from))) return null;
+  let quote = state.template ? '`' : null;
+  let found = null;
+  for (let i = from; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    const block = forms.blocks.find((b) => line.startsWith(b.open, i));
+    if (block) { found = { at: i, block }; break; }
+    if (js ? line.startsWith('//', i) : c === '#') break;
+    if (js && c === '/' && BEFORE_REGEX.test(line.slice(Math.max(0, i - 40), i))) {
+      let inClass = false;
+      let end = i + 1;
+      for (; end < line.length && (inClass || line[end] !== '/'); end++) {
+        if (line[end] === '\\') end++;
+        else if (line[end] === '[') inClass = true;
+        else if (line[end] === ']') inClass = false;
+      }
+      if (end < line.length) i = end;
+      continue;
+    }
+    if (c === '"' || c === "'" || (js && c === '`')) quote = c;
+  }
+  state.template = js && !found && quote === '`';
+  return found;
 }
 
 /**
  * A boolean per line: is this line inside a comment or a docstring?
  *
- * Scanning stops at `upto` because callers only ever ask about a region, and a
- * file whose first ten lines are a licence header should not cost a full read
- * to answer a question about line eleven.
+ * "This is a comment" clears a finding, so it is only said when it is certain:
+ * the block opens outside quoted text, and it closes. A triple-quoted string
+ * that is assigned or passed to a call is a value, not a docstring.
  *
- * A quote inside a string literal can open a phantom block. That error marks
- * more lines as prose, which makes every caller abstain rather than conclude —
- * the safe direction for all of them.
+ * Scanning stops at `upto`, apart from looking for the end of an open block.
  */
 export function commentMask(lines, { upto = lines.length, file = null, dialect = null } = {}) {
   const forms = dialect || dialectFor(file);
   const limit = Math.min(upto, lines.length);
   const mask = new Array(limit).fill(false);
-
-  let open = null;
+  const state = { template: false };
+  const unclosed = new Set();
 
   for (let i = 0; i < limit; i++) {
     const line = lines[i] || '';
-    const trimmed = line.trim();
+    if (!state.template && forms.line.some((pattern) => pattern.test(line))) { mask[i] = true; continue; }
 
-    if (open) {
-      mask[i] = true;
-      if (line.includes(open.close)) open = null;
-      continue;
-    }
-
-    if (forms.line.some((pattern) => pattern.test(line))) { mask[i] = true; continue; }
-
-    for (const block of forms.blocks) {
-      const at = line.indexOf(block.open);
-      if (at === -1) continue;
-
-      // A block that closes on its own line encloses nothing further. Look past
-      // the opener so `""" one line """` does not open a run to end of file.
-      const rest = line.slice(at + block.open.length);
-      if (rest.includes(block.close)) {
-        mask[i] = trimmed.startsWith(block.open);
-        break;
+    let from = 0;
+    for (;;) {
+      const hit = blockStart(line, from, forms, state);
+      if (!hit) break;
+      const { at, block } = hit;
+      const before = line.slice(0, at).trim();
+      const prose = block.open === '/*' ? true : /^[rubRUB]{0,2}$/.test(before);
+      const close = line.indexOf(block.close, at + block.open.length);
+      if (close !== -1) {
+        // `/* why */ run()` still runs; `/* why */` alone does not.
+        from = close + block.close.length;
+        if (prose && before === '' && line.slice(from).trim() === '') mask[i] = true;
+        continue;
       }
 
-      open = block;
-      // The opening line is prose only when nothing precedes the marker.
-      mask[i] = line.slice(0, at).trim() === '';
+      if (unclosed.has(block.close)) break;
+      let end = i + 1;
+      while (end < lines.length && !(lines[end] || '').includes(block.close)) end++;
+      if (end >= lines.length) { unclosed.add(block.close); break; }   // it never closes, so it is not a block
+      if (prose) {
+        if (before === '') mask[i] = true;
+        for (let k = i + 1; k < end && k < limit; k++) mask[k] = true;
+        // Code can follow the end of a comment on the same line.
+        if (end < limit && lines[end].slice(lines[end].indexOf(block.close) + block.close.length).trim() === '') mask[end] = true;
+      }
+      i = end;
       break;
     }
   }

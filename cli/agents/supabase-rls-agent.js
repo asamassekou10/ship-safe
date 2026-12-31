@@ -165,7 +165,7 @@ export class SupabaseRLSAgent extends BaseAgent {
     // ── 1. Scan client-side code for Supabase security issues ─────────────────
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.vue', '.svelte'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.vue', '.svelte'].includes(ext);
     });
 
     for (const file of codeFiles) {

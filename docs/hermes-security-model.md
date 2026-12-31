@@ -101,7 +101,7 @@ and its limitations live in
 claim can be re-checked against the same bytes later. It is not a statement
 that the pinned release is safe to run -- v0.21.0 is affected by
 [CVE-2026-71963](https://nvd.nist.gov/vuln/detail/CVE-2026-71963)
-(`core.fsmonitor`), unpatched at last check. Moving the pin to dodge a CVE
+(`core.fsmonitor`), which upstream fixed in v0.21.1. Moving the pin to dodge a CVE
 would invalidate every calibrated fixture built on it, so the pin stays and the
 status is stated instead. Which version to run is a separate decision from
 which version this project measures itself against; see

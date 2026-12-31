@@ -83,7 +83,7 @@ const PATTERNS = [
   {
     rule: 'RAG_NO_RETRIEVAL_FILTER',
     title: 'RAG: Retrieved Chunks Used Without Filtering',
-    regex: /(?:similarity_search|similaritySearch|query|retrieve|get_relevant|asRetriever)[\s\S]{0,300}(?:page_content|pageContent|text|content|document)[\s\S]{0,200}(?:prompt|messages|content|system|user)/g,
+    regex: /\b(?:similarity_search|similaritySearch|get_relevant_documents|getRelevantDocuments|as_?[rR]etriever)\w*\s*\([\s\S]{0,300}(?:page_content|pageContent|text|content|document)[\s\S]{0,200}(?:prompt|messages|content|system|user)/g,
     severity: 'high',
     cwe: 'CWE-74',
     owasp: 'A03:2021',
@@ -192,7 +192,7 @@ export class RAGSecurityAgent extends BaseAgent {
 
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.rb', '.go', '.java'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.py', '.rb', '.go', '.java'].includes(ext);
     });
 
     let findings = [];

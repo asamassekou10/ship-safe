@@ -15,6 +15,42 @@ import { BaseAgent, createFinding } from './base-agent.js';
 // DOCKERFILE PATTERNS
 // =============================================================================
 
+/**
+ * Whether a Dockerfile value is no secret: empty, a variable filled in later,
+ * or a word that says so. Anything that only starts like one is reported.
+ */
+function isPlaceholderEnv(name, value) {
+  return value.length < 5
+    || /^\$(?:[A-Z_][A-Z0-9_]*|\{[^}]*\})$/.test(value)
+    || /^(?:true|false|none|null|undefined|change[-_]?me|(?:dummy|fake|placeholder|example|build|test|not[-_]?used)(?:[-_][a-z_-]*)?|your[-_][\w-]*|x{3,}|<[^>]*>|deadbeef|cafebabe|\w+_key_here|\w+_secret_here)$/i.test(value)
+    || /PUBLIC|MAX_|LIMIT|COUNT/i.test(name)
+    || (/_KEY$/i.test(name) && /^\.{0,2}\//.test(value));   // a path to a key file
+}
+
+/** Whether the first bracket in `text` is closed before its end. Brackets in quotes do not count. */
+function closedAgain(text) {
+  let depth = 0;
+  for (const c of text.replace(/(["'`])(?:(?!\1)[^\\\n]|\\.)*\1/g, '""').replace(/^\s*cookies\(\)/i, '')) {
+    if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c) && --depth === 0) return true;
+  }
+  return depth <= 0;
+}
+
+/** Settings for a developer's own machine or for tests. */
+const DEV_FILE_RE = /(?:^|[/._-])(?:dev|develop|development|local|tests?|testing|spec|e2e|examples?|demo|sandbox)(?=[/._-])/i;
+
+/** High, not critical: some tools need it, and it takes a hole in the service first. */
+const COMPOSE_PRIVILEGED = {
+  rule: 'DOCKER_PRIVILEGED',
+  title: 'Docker Compose: Privileged Container',
+  regex: /^\s*privileged\s*:\s*["']?true\b/g,
+  severity: 'high',
+  cwe: 'CWE-250',
+  description: 'This service can control the machine it runs on, so a hole in it is a hole in the whole server.',
+  fix: 'Remove privileged: true. Give only what the service needs, with cap_add or devices.',
+};
+
 const DOCKERFILE_PATTERNS = [
   // DOCKER_RUN_AS_ROOT removed — the per-line negative lookahead was broken
   // (USER is on a separate line from CMD). The whole-file DOCKER_NO_USER check
@@ -40,7 +76,8 @@ const DOCKERFILE_PATTERNS = [
   {
     rule: 'DOCKER_SECRET_ENV',
     title: 'Docker: Secret in ENV/ARG',
-    regex: /(?:ENV|ARG)\s+(?:.*(?:PASSWORD|SECRET|KEY|TOKEN|CREDENTIAL|API_KEY))\s*=/gi,
+    regex: /^\s*(?:ENV|ARG)\s+(?:.*\s)?(\w*(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|_KEY|APIKEY)S?)\s*=\s*("[^"\n]*"|'[^'\n]*'|\S+)/gi,
+    isCodeMatch: ({ match }) => !isPlaceholderEnv(match[1], match[2].replace(/^["']|["']$/g, '')),
     severity: 'critical',
     cwe: 'CWE-798',
     description: 'Secrets in ENV/ARG are baked into image layers. Use Docker secrets or runtime env.',
@@ -91,7 +128,7 @@ const CONFIG_PATTERNS = [
     // `res.header(..., "*")` did not, because the rule required `:` or `=`
     // before the wildcard. That is the most common way to set this header in
     // Express, so the rule missed the shape it exists for.
-    regex: /(?:Access-Control-Allow-Origin|origin)\s*(?:[:=]|['"]\s*,)\s*['"]?\*['"]?/g,
+    regex: /(?:Access-Control-Allow-Origin|origin)\s*(?:[:=]|['"]\s*,)\s*['"]?\*(?![(\w])['"]?/g,
     severity: 'high',
     cwe: 'CWE-942',
     owasp: 'A05:2021',
@@ -425,7 +462,8 @@ const CONFIG_PATTERNS = [
   {
     rule: 'GO_SQL_SPRINTF',
     title: 'Go: SQL Injection via fmt.Sprintf',
-    regex: /fmt\.Sprintf\s*\(\s*["'](?:SELECT|INSERT|UPDATE|DELETE)\s+[^"']*%/gi,
+    // %d can only be a number. A name in capitals is a constant.
+    regex: /fmt\.Sprintf\s*\(\s*(?:"\s*(?:SELECT|INSERT|UPDATE|DELETE)\s[^"\n]*%[+#]?[svq][^"\n]*"|`\s*(?:SELECT|INSERT|UPDATE|DELETE)\s[^`\n]*%[+#]?[svq][^`\n]*`)\s*,\s*(?![A-Z][A-Z0-9_]*\s*\))/gi,
     severity: 'critical',
     cwe: 'CWE-89',
     owasp: 'A03:2021',
@@ -483,6 +521,56 @@ export class ConfigAuditor extends BaseAgent {
     super('ConfigAuditor', 'Detect security misconfigurations in infrastructure and app config', 'config');
   }
 
+  /** Debug mode and session cookies, as Flask, Django, Express and Laravel write them. */
+  _checkAppSettings(rootPath, file) {
+    const rel = path.relative(rootPath, file).replace(/\\/g, '/');
+    if (DEV_FILE_RE.test(rel)) return [];
+    const source = this.readFile(file);
+    if (!source || !/debug|cookie|http_only|['"]secure['"]/i.test(source)) return [];
+    const lines = source.split('\n');
+    const findings = [];
+    const add = (i, severity, rule, title, description, fix) => findings.push(createFinding({
+      file, line: i + 1, severity, category: this.category, rule, title, description, matched: lines[i].trim().slice(0, 160), confidence: 'high', cwe: rule === 'APP_DEBUG_ON' ? 'CWE-489' : 'CWE-614', owasp: 'A05:2021', fix,
+    }));
+    const cookie = (i, flag) => add(i, 'medium', 'COOKIE_FLAG_OFF', `Session or Login Cookie: ${flag} Switched Off`,
+      flag.includes('secure') ? 'The browser also sends this cookie over plain HTTP, where others on the network can read it.' : 'Any script in the page can read this cookie, so one XSS hole is enough to take the session.',
+      `Switch ${flag} on. If it has to be off on your own machine, read it from the environment.`);
+    const debug = (i) => add(i, 'high', 'APP_DEBUG_ON', 'Debug Mode Switched On in the App Settings',
+      'On a live site, debug mode shows errors with code, settings and sometimes keys to visitors.', 'Read it from the environment, and leave it off when it is not set.');
+    const python = /\.py$/i.test(file);
+    const php = /(?:^|\/)config\/(app|session)\.php$/i.exec(rel)?.[1].toLowerCase();
+    lines.forEach((line, i) => {
+      if (/^\s*(?:#|\/\/|\*|\/\*)/.test(line)) return;
+      if (python) {
+        // `if env == "development":` just above sets it for that case only.
+        const indent = (l) => /^\s*/.exec(l)[0].length;
+        const block = lines.slice(Math.max(0, i - 30), i).reverse().find((l) => l.trim() && indent(l) < indent(line));
+        if (block && /^\s*(?:if|elif|class)\b(?!.*\bnot\b|.*!=).*(?:dev|debug|test|local)/i.test(block)) return;
+        if (/\bconfig\s*\[\s*["']DEBUG["']\s*\]\s*=\s*True\b|\bconfig\.update\s*\([^#\n]*(?:\bDEBUG\s*=\s*|["']DEBUG["']\s*:\s*)True\b|^\s*(?:app|application)\.debug\s*=\s*True\b/.test(line)) debug(i);
+        const flag = /\bSESSION_COOKIE_(SECURE|HTTPONLY)(?:["']\s*\]?)?\s*[=:]\s*False\b/.exec(line)?.[1];
+        if (flag) cookie(i, flag === 'SECURE' ? 'secure' : 'httpOnly');
+      } else if (php === 'app') {
+        if (/["']debug["']\s*=>\s*(?:true|1)\s*(?:[,\])]|$)/i.test(line)) debug(i);
+      } else if (php === 'session') {
+        const flag = /["'](secure|http_only)["']\s*=>\s*(?:false|0)\s*(?:[,\])]|$)/i.exec(line)?.[1];
+        if (flag) cookie(i, flag.toLowerCase() === 'secure' ? 'secure' : 'httpOnly');
+      } else if (/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(file)) {
+        const off = [];
+        for (const flag of line.matchAll(/(?<![\w$.])(httpOnly|secure)\s*:\s*false\b/g)) {
+        // `secure: false` is also an option of a mail server, so a cookie has to be named.
+        const near = [...lines.slice(Math.max(0, i - 6), i), line.slice(0, flag.index)].join('\n');
+        const at = Math.max(...[...near.matchAll(/\bcookies?\s*:\s*\{|\.cookie\s*\(|\bcookies(?:\(\))?\s*\.\s*set\s*\(|\bsetCookie\s*\(|\bcookieOptions\b\s*(?::[^=\n]*)?=\s*\{/gi)].map((m) => m.index), -1);
+        const inside = near.slice(Math.max(at, 0));
+        // Closed again before this line, or a cookie the page has to read, such as a CSRF token or a theme.
+        if (at < 0 || closedAgain(inside) || (flag[1] === 'httpOnly' && (/[xc]srf|flash/i.test(inside) || !/^cookies?\s*:|sess|auth|token|jwt|login|\bsid\b|remember/i.test(inside)))) continue;
+          off.push(flag[1]);
+        }
+        if (off.length) cookie(i, off.join(' and '));
+      }
+    });
+    return findings;
+  }
+
   async analyze(context) {
     const { rootPath, files, recon } = context;
     let findings = [];
@@ -499,9 +587,11 @@ export class ConfigAuditor extends BaseAgent {
     }
 
     // ── Scan docker-compose ───────────────────────────────────────────────────
-    const composeFiles = files.filter(f => /docker-compose\.ya?ml$/i.test(path.basename(f)));
+    const composeFiles = files.filter(f => /^(?:docker-)?compose(?:[.-]prod(?:uction)?)?\.ya?ml$/i.test(path.basename(f)));
     for (const file of composeFiles) {
-      findings = findings.concat(this.scanFileWithPatterns(file, CONFIG_PATTERNS));
+      // The Kubernetes rule for this key would name the wrong thing.
+      findings = findings.concat(this.scanFileWithPatterns(file, CONFIG_PATTERNS.filter((p) => p.rule !== 'K8S_PRIVILEGED_CONTAINER')));
+      findings = findings.concat(this.scanFileWithPatterns(file, [COMPOSE_PRIVILEGED]));
       findings = findings.concat(this.checkComposeNetworkIsolation(file));
     }
 
@@ -577,7 +667,7 @@ export class ConfigAuditor extends BaseAgent {
     // ── Scan all code files for general config issues ─────────────────────────
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.py', '.rb', '.go', '.rs', '.php'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.py', '.rb', '.go', '.rs', '.php'].includes(ext);
     });
     const generalPatterns = CONFIG_PATTERNS.filter(p =>
       ['CORS_WILDCARD', 'CORS_CREDENTIALS_WILDCARD', 'DEBUG_MODE_PRODUCTION',
@@ -587,6 +677,7 @@ export class ConfigAuditor extends BaseAgent {
     for (const file of codeFiles) {
       findings = findings.concat(this.scanFileWithPatterns(file, generalPatterns));
       findings = findings.concat(this._checkCorsCredentialHeaders(file));
+      findings = findings.concat(this._checkAppSettings(rootPath, file));
     }
 
     return findings;
@@ -654,7 +745,7 @@ export class ConfigAuditor extends BaseAgent {
       return [createFinding({
         file: filePath,
         line: 1,
-        severity: 'high',
+        severity: 'medium',
         category: 'config',
         rule: 'DOCKER_NO_USER',
         title: 'Dockerfile: No Non-Root USER',
@@ -797,7 +888,7 @@ export class ConfigAuditor extends BaseAgent {
           findings.push(createFinding({
             file: filePath,
             line: lineNum,
-            severity: 'high',
+            severity: 'medium',
             category: 'config',
             rule: 'COMPOSE_AGENT_UNRESTRICTED_NETWORK',
             title: 'Docker Compose: AI Agent Service Without Network Restrictions',

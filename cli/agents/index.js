@@ -9,6 +9,7 @@ export { BaseAgent, createFinding } from './base-agent.js';
 export { Orchestrator } from './orchestrator.js';
 export { ReconAgent } from './recon-agent.js';
 export { InjectionTester } from './injection-tester.js';
+export { PhpFlowAgent } from './php-flow-agent.js';
 export { AuthBypassAgent } from './auth-bypass-agent.js';
 export { SSRFProber } from './ssrf-prober.js';
 export { SupplyChainAudit } from './supply-chain-agent.js';
@@ -51,7 +52,7 @@ export { PolicyEngine } from './policy-engine.js';
 export { HTMLReporter } from './html-reporter.js';
 
 /**
- * Create a fully configured orchestrator with all 31 scanning agents.
+ * Create a fully configured orchestrator with all 32 scanning agents.
  * (VerifierAgent and DeepAnalyzer run as post-processors, not in the agent pool.)
  *
  * Plugin system: if rootPath is provided, custom agents from
@@ -60,6 +61,7 @@ export { HTMLReporter } from './html-reporter.js';
  */
 import { Orchestrator as OrchestratorClass } from './orchestrator.js';
 import { InjectionTester as InjectionTesterClass } from './injection-tester.js';
+import { PhpFlowAgent as PhpFlowAgentClass } from './php-flow-agent.js';
 import { AuthBypassAgent as AuthBypassAgentClass } from './auth-bypass-agent.js';
 import { SSRFProber as SSRFProberClass } from './ssrf-prober.js';
 import { SupplyChainAudit as SupplyChainAuditClass } from './supply-chain-agent.js';
@@ -95,6 +97,7 @@ import { loadPlugins } from '../utils/plugin-loader.js';
 
 const BUILT_IN_AGENTS = () => [
   new InjectionTesterClass(),
+  new PhpFlowAgentClass(),
   new AuthBypassAgentClass(),
   new SSRFProberClass(),
   new SupplyChainAuditClass(),

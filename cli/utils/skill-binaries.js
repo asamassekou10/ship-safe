@@ -17,7 +17,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { SKIP_DIRS, findUpwards } from './patterns.js';
+import { SKIP_DIRS, findUpwards, isTrustedRule } from './patterns.js';
 
 // ── Bounds (keep a large monorepo fast) ──────────────────────────────────────
 export const LIMITS = {
@@ -160,7 +160,7 @@ export function loadBinaryAllowlist(rootPath) {
 
   for (const raw of text.split('\n')) {
     const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
+    if (!line || line.startsWith('#') || !isTrustedRule('.ship-safeignore', line)) continue;
     const m = line.match(/^allow-binary:\s*(\S+)(?:\s+--\s*(.*))?$/i);
     if (m) {
       const pattern = m[1].replace(/^\.\//, '');

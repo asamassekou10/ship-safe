@@ -17,12 +17,14 @@ import path from 'path';
 import chalk from 'chalk';
 import ora from 'ora';
 import { buildOrchestrator } from '../agents/index.js';
+import { isSuppressible } from '../agents/base-agent.js';
 import { SECRET_PATTERNS, SKIP_DIRS, SKIP_EXTENSIONS, SKIP_FILENAMES, MAX_FILE_SIZE } from '../utils/patterns.js';
 import { isHighEntropyMatch } from '../utils/entropy.js';
 import { findingFingerprint } from '../utils/finding-fingerprint.js';
-import { compareFindingSets, snapshotFinding } from '../utils/finding-delta.js';
+import { compareFindingSets, severityIncreased, snapshotFinding } from '../utils/finding-delta.js';
 import fg from '../utils/glob.js';
 import { writeFileNoFollow } from '../utils/fs-boundary.js';
+import { secretSeverity } from '../utils/content-scope.js';
 
 const BASELINE_FILE = '.ship-safe/baseline.json';
 
@@ -58,13 +60,14 @@ async function quickScan(rootPath) {
       const content = fs.readFileSync(file, 'utf-8');
       const lines = content.split('\n');
       for (let i = 0; i < lines.length; i++) {
-        if (/ship-safe-ignore/i.test(lines[i])) continue;
+        const marked = /ship-safe-ignore/i.test(lines[i]);
         for (const p of SECRET_PATTERNS) {
+          if (marked && isSuppressible(p.severity)) continue;
           p.pattern.lastIndex = 0;
           let m;
           while ((m = p.pattern.exec(lines[i])) !== null) {
             if (p.requiresEntropyCheck && !isHighEntropyMatch(m[0])) continue;
-            findings.push({ file, line: i + 1, rule: p.name, matched: m[0], severity: p.severity });
+            findings.push({ file, line: i + 1, rule: p.name, matched: m[0], severity: secretSeverity(file, p.severity, rootPath) });
           }
         }
       }
@@ -119,16 +122,35 @@ function saveBaseline(rootPath, findings) {
 
 /**
  * Filter out baselined findings. Returns only new findings.
+ *
+ * Accepting a finding accepts it as it was. When a later change makes it more
+ * serious, or outside input starts to reach it, it is a new decision and comes
+ * back. So does a second copy of the same line.
  */
 export function filterBaseline(findings, rootPath) {
   const baseline = loadBaseline(rootPath);
   if (!baseline) return findings;
 
   const baseSet = new Set(baseline.fingerprints);
-  return findings.filter(f => (
-    !baseSet.has(findingFingerprint(f, rootPath))
-    && !baseSet.has(legacyFingerprint(f, rootPath))
-  ));
+  const accepted = new Map();
+  for (const snapshot of Array.isArray(baseline.findingSnapshots) ? baseline.findingSnapshots : []) {
+    if (!accepted.has(snapshot.fingerprint)) accepted.set(snapshot.fingerprint, []);
+    accepted.get(snapshot.fingerprint).push(snapshot);
+  }
+  return findings.filter(f => {
+    const id = findingFingerprint(f, rootPath);
+    const known = accepted.get(id);
+    if (known) {
+      const at = known.findIndex((snapshot) => !severityIncreased(snapshot, f));
+      if (at === -1) {
+        f.worseThanAccepted = known.length > 0;
+        return true;
+      }
+      known.splice(at, 1);
+      return false;
+    }
+    return !baseSet.has(id) && !baseSet.has(legacyFingerprint(f, rootPath));
+  });
 }
 
 /**

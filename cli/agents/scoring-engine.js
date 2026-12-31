@@ -72,14 +72,14 @@ const FALLBACK_CATEGORY_MAP = {
 };
 
 const GRADES = [
-  { min: 90, letter: 'A', label: 'Ship it!',                    color: 'green' },
+  { min: 90, letter: 'A', label: 'Nothing serious found',       color: 'green' },
   { min: 75, letter: 'B', label: 'Minor issues to review',       color: 'cyan' },
   { min: 60, letter: 'C', label: 'Fix before shipping',          color: 'yellow' },
   { min: 40, letter: 'D', label: 'Significant security risks',   color: 'red' },
   { min: 0,  letter: 'F', label: 'Not safe to ship',             color: 'red' },
 ];
 
-export const SCORE_VERSION = 2;
+export const SCORE_VERSION = 3;
 
 /**
  * Bound a category's deduction by its weight without ever reaching it.
@@ -210,30 +210,18 @@ export class ScoringEngine {
     const totalDeduction = Object.values(categoryResults).reduce(
       (sum, r) => sum + r.deduction, 0
     );
-    const score = Math.max(0, 100 - totalDeduction);
+    const volume = Math.max(0, 100 - totalDeduction);
 
-    // The worst finding caps the grade, regardless of score.
+    // One critical finding puts the project in D or below, whatever else is
+    // there. "Can I ship this" is a question about the worst finding. SonarQube
+    // sets its security rating the same way.
     //
-    // Without this a repository with a single command injection scored 91.4
-    // and graded "A — Ship it!", while `ci` on the same repository exited 1.
-    // Two parts of the tool were telling a user opposite things about the same
-    // code, and the friendlier one was wrong.
-    //
-    // The score answers "how much is there", which is a volume question and is
-    // why it needs a curve. A grade answers "can I ship this", which is a
-    // worst-case question. SonarQube draws the same line: its security rating
-    // is set by the most severe issue, not by how many there are.
-    //
-    // Only critical caps today. Highs are confidence-weighted and noisier, and
-    // capping on them would move most of the corpus for less reason.
+    // The number stays inside the grade it is shown with. "86/100, D" says two
+    // things at once, and people remember the 86. More findings still cost more.
     const criticalCount = Object.values(categoryResults)
       .reduce((n, r) => n + (r.counts.critical || 0), 0);
-
-    let grade = GRADES.find(g => score >= g.min);
-    if (criticalCount > 0) {
-      const capped = GRADES.find(g => g.letter === 'D');
-      if (GRADES.indexOf(grade) < GRADES.indexOf(capped)) grade = capped;
-    }
+    const score = criticalCount > 0 ? Math.min(volume, 40 + volume * 0.199) : volume;
+    const grade = GRADES.find(g => score >= g.min);
 
     // ── Compliance mapping ─────────────────────────────────────────────────
     let compliance;
@@ -352,6 +340,8 @@ export class ScoringEngine {
     if (history.length < 2) return null;
 
     const previous = history[history.length - 2];
+    // Counted another way, so a difference would not mean the code changed.
+    if ((previous.scoreVersion ?? 1) !== SCORE_VERSION) return null;
     const diff = currentScore - previous.score;
 
     return {

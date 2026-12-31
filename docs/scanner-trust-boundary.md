@@ -165,7 +165,12 @@ authenticated; see Known gaps.
 - `.ship-safe.policy.json`, `.ship-safeignore` and baselines are project
   configuration and are honoured from the scanned folder by design: a
   repository can use them to change what is reported for itself. Treat
-  suppression counts in the output as part of the result.
+  suppression counts in the output as part of the result. With
+  `ci --base-report`, ignore rules, policy rules, inline `ship-safe-ignore` comments and a baseline
+  file that the base branch does not have are not used, and the output names
+  them. The base report has to come from the base branch. In a GitHub or GitLab pull
+  request without a base report, `ci` reads those settings from the base commit in
+  git. If that commit is not in the checkout, `ci` says that they were not compared.
 - `.ship-safe/playbook.md` is read from the scanned folder as prompt context
   for `--deep` and is not authenticated.
 - A check-then-open race remains for fixed-name reads (the final open uses

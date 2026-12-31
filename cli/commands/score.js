@@ -14,7 +14,7 @@
  * observable but do not lower repository posture by default.
  *
  * GRADES:
- *   A  90–100  Ship it!
+ *   A  90–100  Nothing serious found
  *   B  75–89   Minor issues to review
  *   C  60–74   Fix before shipping
  *   D  40–59   Significant security risks
@@ -40,8 +40,12 @@ import {
 } from '../utils/patterns.js';
 import { isHighEntropyMatch } from '../utils/entropy.js';
 import { runDepsAudit } from './deps.js';
+import { coverageOf, describeCoverage, gradeShown } from '../utils/coverage.js';
+import { describeLeftOut, leftOut } from '../utils/left-out.js';
 import * as output from '../utils/output.js';
 import { ScoringEngine } from '../agents/scoring-engine.js';
+import { isSuppressible } from '../agents/base-agent.js';
+import { secretSeverity } from '../utils/content-scope.js';
 
 // =============================================================================
 // MAIN COMMAND
@@ -66,14 +70,16 @@ export async function scoreCommand(targetPath = '.', options = {}) {
 
   let findings = [];
   let filesScanned = 0;
+  let scanned = [];
 
   try {
     const files = await findFiles(absolutePath);
     filesScanned = files.length;
+    scanned = files;
     spinner.text = `Scanning ${files.length} files...`;
 
     for (const file of files) {
-      const fileFindings = scanFile(file);
+      const fileFindings = scanFile(file, absolutePath);
       findings = findings.concat(fileFindings);
     }
     spinner.stop();
@@ -86,11 +92,13 @@ export async function scoreCommand(targetPath = '.', options = {}) {
   // ── 2. Dependency audit ──────────────────────────────────────────────────────
   let depVulns = [];
   let pm = null;
+  let depResult = null;
 
   if (runDeps) {
     const depSpinner = ora({ text: 'Auditing dependencies...', color: 'cyan' }).start();
     try {
       const result = await runDepsAudit(absolutePath);
+      depResult = result;
       pm = result.pm;
       depVulns = result.vulns;
       depSpinner.stop();
@@ -109,7 +117,12 @@ export async function scoreCommand(targetPath = '.', options = {}) {
   const deps = scoreResult.categories.deps;
 
   // ── 4. Print results ─────────────────────────────────────────────────────────
+  const left = leftOut(absolutePath, scanned);
+  const coverage = coverageOf(absolutePath, scanned, { deps: depResult, left });
   printScore(score, grade, {
+    rated: gradeShown(coverage, score),
+    notes: [...describeCoverage(coverage), ...describeLeftOut(left)],
+    depsChecked: Boolean(depResult?.checked.length),
     secretDeduction: secrets.deduction,
     vulnDeduction: injection.deduction,
     depDeduction: deps.deduction,
@@ -142,11 +155,11 @@ function printScore(score, grade, ctx) {
   // ── Score headline ───────────────────────────────────────────────────────────
   console.log(
     chalk.white.bold('  Ship Safe Score: ') +
-    scoreColor(`${score}/100`) +
-    chalk.gray('  ') +
-    gradeColor(`${grade.letter}`) +
-    chalk.gray(` — ${grade.label}`)
+    (ctx.rated
+      ? scoreColor(`${score}/100`) + chalk.gray('  ') + gradeColor(`${grade.letter}`) + chalk.gray(` — ${grade.label}`)
+      : chalk.yellow.bold('not rated') + chalk.gray(' — too little of this code was checked'))
   );
+  for (const note of ctx.notes) console.log(chalk.yellow(`  ${note}`));
   console.log(chalk.cyan('  ' + '─'.repeat(58)));
   console.log();
 
@@ -166,7 +179,7 @@ function printScore(score, grade, ctx) {
 
   // ── Row: Code Vulns ───────────────────────────────────────────────────────────
   const vulnCount = Object.values(ctx.vulnCounts).reduce((a, b) => a + b, 0);
-  const vulnIcon = vulnCount === 0 ? chalk.green('✔') : chalk.yellow('✘');
+  const vulnIcon = vulnCount === 0 ? (ctx.rated ? chalk.green('✔') : chalk.gray('–')) : chalk.yellow('✘');
   const vulnStatus = vulnCount === 0
     ? chalk.green('0 found')
     : chalk.yellow(`${vulnCount} found`);
@@ -181,7 +194,7 @@ function printScore(score, grade, ctx) {
   // ── Row: Dependencies ─────────────────────────────────────────────────────────
   if (ctx.runDeps) {
     const depCount = Object.values(ctx.depCounts).reduce((a, b) => a + b, 0);
-    const depIcon = depCount === 0 ? chalk.green('✔') : chalk.red('✘');
+    const depIcon = depCount === 0 ? (ctx.depsChecked ? chalk.green('✔') : chalk.gray('–')) : chalk.red('✘');
     const depLabel = ctx.pm ? `Dependencies  ` : 'Dependencies  ';
 
     let depStatus, depDeductStr;
@@ -189,6 +202,9 @@ function printScore(score, grade, ctx) {
     if (!ctx.pm) {
       depStatus  = chalk.gray('no manifest');
       depDeductStr = chalk.gray('+0 deductions');
+    } else if (depCount === 0 && !ctx.depsChecked) {
+      depStatus  = chalk.gray('not checked');
+      depDeductStr = '';
     } else if (depCount === 0) {
       depStatus  = chalk.green('0 CVEs');
       depDeductStr = chalk.gray('+0 deductions');
@@ -233,7 +249,7 @@ function printScore(score, grade, ctx) {
     }
   } else {
     console.log();
-    console.log(chalk.green('  All clear — safe to ship!'));
+    console.log(chalk.gray(`  No findings${ctx.notes.length ? ' in what was checked' : ''}. That does not prove it is safe.`));
   }
 
   console.log(chalk.cyan('='.repeat(60)));
@@ -343,7 +359,7 @@ function isIgnoredByFile(filePath, rootPath) {
  * Same algorithm as scan.js — inline here to avoid circular dependency
  * (scan.js has process.exit() side effects).
  */
-function scanFile(filePath) {
+function scanFile(filePath, rootPath) {
   const findings = [];
 
   try {
@@ -353,9 +369,10 @@ function scanFile(filePath) {
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
       const line = lines[lineNum];
 
-      if (/ship-safe-ignore/i.test(line)) continue;
+      const marked = /ship-safe-ignore/i.test(line);
 
       for (const pattern of ALL_PATTERNS) {
+        if (marked && isSuppressible(pattern.severity)) continue;
         pattern.pattern.lastIndex = 0;
 
         let match;
@@ -366,7 +383,7 @@ function scanFile(filePath) {
 
           findings.push({
             line: lineNum + 1,
-            severity: pattern.severity,
+            severity: secretSeverity(filePath, pattern.severity, rootPath),
             category: pattern.category || 'secret',
           });
         }

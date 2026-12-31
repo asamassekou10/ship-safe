@@ -4,7 +4,7 @@
  * Ship Safe CLI
  * =============
  *
- * Security toolkit for vibe coders and indie hackers.
+ * Checks a folder before you open it with a coding agent, and scans its code.
  *
  * USAGE:
  *   npx ship-safe scan [path]      Scan for secrets in your codebase
@@ -66,6 +66,12 @@ import { ABOMGenerator } from '../agents/abom-generator.js';
 import { PolicyEngine } from '../agents/policy-engine.js';
 import { SBOMGenerator } from '../agents/sbom-generator.js';
 
+// `ship-safe trust . | head` closes the pipe early. That is not an error.
+process.stdout.on('error', (error) => {
+  if (error.code !== 'EPIPE') throw error;
+  process.exit(process.exitCode ?? 0);
+});
+
 // =============================================================================
 // CLI CONFIGURATION
 // =============================================================================
@@ -87,7 +93,7 @@ ${chalk.cyan('╚════██║██╔══██║██║██╔
 ${chalk.cyan('███████║██║  ██║██║██║         ███████║██║  ██║██║     ███████╗')}
 ${chalk.cyan('╚══════╝╚═╝  ╚═╝╚═╝╚═╝         ╚══════╝╚═╝  ╚═╝╚═╝     ╚══════╝')}
 
-${chalk.gray('Security toolkit for vibe coders. Secure your MVP in 5 minutes.')}
+${chalk.gray('Check a folder before you open it with a coding agent, and scan its code.')}
 `;
 
 // =============================================================================
@@ -96,7 +102,7 @@ ${chalk.gray('Security toolkit for vibe coders. Secure your MVP in 5 minutes.')}
 
 program
   .name('ship-safe')
-  .description('Security toolkit for vibe coders and indie hackers')
+  .description('Check a folder before you open it with a coding agent, and scan its code')
   .version(VERSION)
   .addHelpText('before', banner);
 
@@ -278,7 +284,7 @@ program
 // -----------------------------------------------------------------------------
 program
   .command('audit [path]')
-  .description('Full security audit: secrets + 31 agents + deps + score + deep analysis + remediation plan')
+  .description('Full security audit: secrets + 32 agents + deps + score + deep analysis + remediation plan')
   .option('--allow-plugins', 'Load custom agent plugins from .ship-safe/agents/ (code from the scanned folder; only for folders you trust)')
   .option('--include-tests', 'Also scan test, fixture, and example files (excluded by default to reduce false positives)')
   .option('--include-doc-examples', 'Also scan fenced Markdown code examples for code vulnerabilities')
@@ -328,7 +334,7 @@ program
 // -----------------------------------------------------------------------------
 program
   .command('red-team [path]')
-  .description('Multi-agent security audit: 31 agents scan for 80+ attack classes')
+  .description('Multi-agent security audit: 32 agents scan for 80+ attack classes')
   .option('--allow-plugins', 'Load custom agent plugins from .ship-safe/agents/ (code from the scanned folder; only for folders you trust)')
   .option('--agents <list>', 'Comma-separated list of agents to run')
   .option('--json', 'Output results as JSON')
@@ -478,7 +484,8 @@ program
   .description('CI/CD pipeline mode: scan, score, exit 1 on failure — optimized for automation')
   .option('--fail-on-verdict <verdict>', 'Gate on evidence instead of severity: confirmed, likely, or none')
   .option('--ignore-refuted', 'Do not block on findings the investigation layer refuted')
-  .option('--fail-on <severity>', 'Fail on findings at this severity or above: critical (default), high, medium, none')
+  .option('--fail-on <severity>', 'Fail on findings at this severity or above: critical (default), high, medium, low, none')
+  .option('--fail-on-unchecked', 'Also fail when code or dependencies could not be checked, such as a language with few rules')
   .option('--threshold <score>', 'Gate on the composite score instead of severity (overrides --fail-on default)', parseInt)
   .option('--sarif <file>', 'Write SARIF output for GitHub Code Scanning')
   .option('--check-global-agents', 'Also check globally configured agent tooling outside the project (off by default in ci)')
@@ -764,7 +771,7 @@ if (process.argv.length === 2 && process.stdin.isTTY) {
   console.log(banner);
   console.log(chalk.yellow('\nQuick start:\n'));
   console.log(chalk.cyan.bold('  v9.0 — Agent Studio, Teams & Findings'));
-  console.log(chalk.white('  npx ship-safe audit .       ') + chalk.gray('# Full audit: secrets + 31 agents + deps + remediation'));
+  console.log(chalk.white('  npx ship-safe audit .       ') + chalk.gray('# Full audit: secrets + 32 agents + deps + remediation'));
   console.log(chalk.white('  npx ship-safe audit . --deep') + chalk.gray('# LLM-powered taint analysis (Anthropic/Ollama)'));
   console.log(chalk.white('  npx ship-safe red-team .    ') + chalk.gray('# 29-agent red team scan (80+ attack classes)'));
   console.log(chalk.white('  npx ship-safe vibe-check .  ') + chalk.gray('# Fun security check with emoji & shareable badge'));

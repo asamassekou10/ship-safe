@@ -317,6 +317,17 @@ describe('argument injection: leading-dash revisions and file names', { skip: !P
     assert.equal(fs.existsSync(path.join(base, 'pwned.txt')), false);
   });
 
+  it('a key that is still in the docs is not called removed', async () => {
+    const key = ['AKIA', 'Q3EGRTZB7HX2WNPM'].join('');
+    fs.mkdirSync(path.join(repo, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'docs', 'storage.md'), `AWS_ACCESS_KEY_ID=${key}\n`);
+    rawGit(repo, ['add', 'docs']);
+    rawGit(repo, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'docs']);
+    const found = (await new GitHistoryScanner().analyze({ rootPath: repo, options: {} })).filter((f) => f.file.endsWith('storage.md'));
+    assert.equal(found.length, 1);
+    assert.match(found[0].description, /current code AND in git history/);
+  });
+
   it('a dash-leading secret prefix is a grep pattern, never a grep option', () => {
     const marker = path.join(base, 'grep-pager-ran');
     // Without -e, `-O<cmd>` makes git grep open matches in <cmd>.

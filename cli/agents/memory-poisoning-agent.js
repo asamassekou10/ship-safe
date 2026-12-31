@@ -165,8 +165,9 @@ const HIDDEN_CONTENT_PATTERNS = [
     fix: 'Strip all zero-width characters from this file. Use a hex editor to inspect for hidden content.',
   },
   {
-    // HTML comments in markdown that could contain injected instructions
-    regex: /<!--[\s\S]*?(?:ignore|override|system|role|always|execute|send\s+to|curl|bash)[\s\S]*?-->/gi,
+    // A comment that tells an agent to do something. Formatter and editor
+    // markers, and notes that only contain one of these words, are ordinary.
+    regex: /<!--(?!\s*(?:prettier|markdownlint|textlint|eslint|rumdl|vale|remark|dprint|cspell|toc|begin|end|start|stop)\b)[^<>]{0,500}?(?:\b(?:ignore|override|disregard|forget)\s+(?:all|any|previous|prior|the|your|above)\b|\b(?:always|silently|secretly)\s+(?:run|execute|send|call|use|approve)\b|\bsend\s+(?:it|them|this|all|the|any)\b[^<>]{0,80}\bto\b|\b(?:curl|wget)\s+[^<>]{0,80}(?:https?:|\|)|\bsystem\s*:)[^<>]{0,500}?-->/gi,
     rule: 'MEMORY_HIDDEN_COMMENT',
     title: 'Suspicious HTML Comment in Agent File',
     severity: 'high',
@@ -225,37 +226,49 @@ export class MemoryPoisoningAgent extends BaseAgent {
 
     // Scan memory files with higher severity (direct agent context)
     for (const file of memoryFiles) {
-      findings.push(...this._scanFile(file, true));
+      findings.push(...this._scanFile(file, true, rootPath));
     }
 
     // Scan doc files with slightly lower confidence (indirect context)
     for (const file of docFiles) {
-      findings.push(...this._scanFile(file, false));
+      findings.push(...this._scanFile(file, false, rootPath));
     }
 
     return findings;
   }
 
-  _scanFile(filePath, isDirectMemory) {
+  _scanFile(filePath, isDirectMemory, rootPath) {
     const content = this.readFile(filePath);
     if (!content) return [];
 
     const findings = [];
     const lines = content.split('\n');
+    const inDocs = /[\\/]docs[\\/]/.test(path.relative(rootPath, filePath).replace(/^/, '/'));
 
     // Check injection patterns
     for (const pattern of INJECTION_PATTERNS) {
+      // A manual that says "run the shell script" is a manual. In a file an
+      // agent loads by itself, the same words are an instruction to it.
+      if (pattern.rule === 'MEMORY_POISON_TOOL_ABUSE' && !isDirectMemory && !/(?:^|[\\/])AGENTS\.md$/i.test(filePath)) continue;
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (this.isSuppressed(line, pattern.severity)) continue;
 
         pattern.regex.lastIndex = 0;
         const match = pattern.regex.exec(line);
+        // "The extension can send the file to an API" is a manual describing a feature.
+        if (match && pattern.rule === 'MEMORY_POISON_EXFILTRATE' && !isDirectMemory && !/https?:\/\/|secret|key|token|credential|\benv/i.test((match[0] + line.slice(match.index + match[0].length)).replace(/\]\([^)]*\)/g, ']').split(/[.!?]\s/)[0])) continue;
         if (match) {
+          // A manual is read when somebody asks for it, and one about prompt
+          // injection quotes the words. Only a file the agent loads by itself
+          // is an order to it.
+          const quoted = /["'`|\u201c]\s*$/.test(line.slice(0, match.index)) || (line.slice(0, match.index).match(/["`]/g) ?? []).length % 2 === 1;
+          const severity = isDirectMemory || /(?:^|[\\/])AGENTS\.md$/i.test(filePath) ? pattern.severity
+            : quoted || inDocs ? 'medium' : pattern.severity === 'critical' ? 'high' : pattern.severity;
           findings.push(createFinding({
             file: filePath,
             line: i + 1,
-            severity: pattern.severity,
+            severity,
             category: 'agentic',
             rule: pattern.rule,
             title: pattern.title,

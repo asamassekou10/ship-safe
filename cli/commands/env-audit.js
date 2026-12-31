@@ -302,7 +302,7 @@ function parseEnvFiles(envFiles) {
 }
 
 async function findSourceFiles(rootPath) {
-  return fg(['**/*.{js,jsx,ts,tsx,mjs,cjs,py,rb,go,rs,php,java,kt,swift,yaml,yml,json,toml,tf}'], {
+  return fg(['**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,py,rb,go,rs,php,java,kt,swift,yaml,yml,json,toml,tf}'], {
     cwd: rootPath,
     absolute: true,
     onlyFiles: true,

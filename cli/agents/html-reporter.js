@@ -235,6 +235,7 @@ small{color:#64748b}
           <strong class="finding-title" onclick="toggleDetail(${i})">${this.esc(f.title || f.rule)}</strong>
           <div id="detail-${i}" class="finding-detail" style="display:none">
             <p>${this.esc((f.description || '').slice(0, 300))}</p>
+            ${f.severityNote ? `<p class="finding-meta">${this.esc(f.severityNote)}</p>` : ''}
             ${f.cwe ? `<p class="finding-meta">CWE: ${this.esc(f.cwe)}${f.owasp ? ` | OWASP: ${this.esc(f.owasp)}` : ''}</p>` : ''}
             ${codeBlock}
             ${f.fix ? `<p class="finding-fix">Fix: ${this.esc(f.fix.slice(0, 200))}</p>` : ''}

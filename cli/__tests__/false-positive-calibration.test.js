@@ -15,6 +15,8 @@ import { InjectionTester } from '../agents/injection-tester.js';
 import { SSRFProber } from '../agents/ssrf-prober.js';
 import { SupplyChainAudit } from '../agents/supply-chain-agent.js';
 import { dependencyName } from '../commands/deps.js';
+import { DataflowInvestigator } from '../agents/dataflow-investigator.js';
+import { requireCriticalEvidence } from '../utils/critical-evidence.js';
 
 function fixture(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shipsafe-fp-'));
@@ -122,7 +124,10 @@ describe('false-positive calibration', () => {
     });
     try {
       const findings = await new SSRFProber().analyze(context(dir, paths));
-      assert.equal(findings.filter(f => f.rule.startsWith('SSRF_')).length, 0);
+      // A `needsTrace` match is a candidate. The tracer drops these three.
+      assert.equal(findings.filter(f => f.rule.startsWith('SSRF_') && !f.needsTrace).length, 0);
+      new DataflowInvestigator().investigate(findings, { rootPath: dir, files: paths });
+      assert.deepEqual(requireCriticalEvidence(findings).filter(f => f.rule.startsWith('SSRF_')), []);
     } finally { cleanup(dir); }
   });
 

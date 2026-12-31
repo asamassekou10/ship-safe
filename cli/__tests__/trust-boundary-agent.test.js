@@ -15,6 +15,7 @@ import path from 'path';
 import os from 'os';
 
 import { TrustBoundaryAgent } from '../agents/trust-boundary-agent.js';
+import { agentConfigFixtures } from './helpers/agent-config-fixtures.js';
 
 function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'shipsafe-trust-')); }
 function cleanup(dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* */ } }
@@ -102,7 +103,7 @@ describe('TrustBoundaryAgent — Friendly Fire', () => {
 });
 
 describe('TrustBoundaryAgent — agent-config fixture cohort', () => {
-  const fixtureRoot = path.resolve('cli/__tests__/fixtures/agent-config');
+  const fixtureRoot = agentConfigFixtures();
   const fileByRoot = {
     'vulnerable-cursor': '.cursorrules',
     'vulnerable-claude': 'CLAUDE.md',

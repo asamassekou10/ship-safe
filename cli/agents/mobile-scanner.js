@@ -216,7 +216,7 @@ export class MobileScanner extends BaseAgent {
 
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.dart', '.swift', '.kt',
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.dart', '.swift', '.kt',
               '.java', '.xml', '.plist', '.json'].includes(ext);
     });
 

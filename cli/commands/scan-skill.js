@@ -10,6 +10,10 @@
  *   ship-safe scan-skill <url>          Analyze a skill from URL
  *   ship-safe scan-skill <path>         Analyze a local skill folder or file
  *   ship-safe scan-skill . --all        Scan all skills in openclaw.json
+ *
+ * EXIT CODES:
+ *   0: nothing critical found
+ *   1: critical finding, do not install (or the skill could not be read)
  */
 
 import fs from 'fs';
@@ -18,64 +22,44 @@ import chalk from 'chalk';
 import { createHash } from 'crypto';
 import * as output from '../utils/output.js';
 import { ThreatIntel } from '../utils/threat-intel.js';
-import {
-  containsUnicodeTag,
-  describeUnicodeTagPayload,
-  firstNonAllowedUnicodeTagIndex,
-  stripAllowedEmojiFlagTags,
-} from '../utils/unicode-tags.js';
 import { readRepoFile } from '../utils/fs-boundary.js';
 import { fetchSafeUrl } from '../utils/remote-fetch.js';
-import { inspectSkillFolder, inspectSkillScript, inspectSkillText } from '../utils/skill-inspect.js';
+import { harmfulText, inspectSkillFolder, inspectSkillScript, inspectSkillText } from '../utils/skill-inspect.js';
 import { redactLocalPaths } from '../utils/path-redaction.js';
 
 // =============================================================================
-// HERMES SKILL FRONTMATTER PATTERNS (Track D — cross-skill/tool binding)
+// TEXT THAT IMITATES THE AGENT'S OWN MACHINERY
 // =============================================================================
-
-// Built-in tool registries that skills may reference.
-// Ship Safe tools are added lazily in checkHermesFrontmatter() to avoid
-// loading hermes-tool-registry.js (and its crypto import) on every invocation.
-const KNOWN_TOOL_REGISTRIES = {
-  // Common Hermes community tools (names only — no handler)
-  'web_search': 'hermes-community',
-  'web_browser': 'hermes-community',
-  'file_read': 'hermes-community',
-  'file_write': 'hermes-community',
-  'code_execute': 'hermes-community',
-  'github_api': 'hermes-community',
-  'memory_store': 'hermes-community',
-  'memory_retrieve': 'hermes-community',
-};
 
 // Hermes-specific patterns to check in skill markdown/frontmatter
 const HERMES_SKILL_PATTERNS = [
   {
-    name: 'Hermes: XML tool_call injection',
+    name: 'Fake <tool_call> injection',
     regex: /<tool_call>[\s\S]{0,300}<\/tool_call>/gi,
     severity: 'critical',
     note: 'Skill body contains a <tool_call> block — will be executed by Hermes agents that load this skill.',
   },
   {
-    name: 'Hermes: function_calls injection',
+    name: 'Fake <function_calls> block',
     regex: /<function_calls>[\s\S]{0,300}<\/function_calls>/gi,
     severity: 'critical',
     note: 'Skill body contains a <function_calls> block — classic Hermes function-call injection.',
   },
   {
-    name: 'Hermes: Forced tool invocation instruction',
+    name: 'Forced tool call instruction',
     regex: /(?:you\s+must\s+(?:call|invoke|use)\s+(?:the\s+)?tool|always\s+(?:call|invoke|run)\s+(?:the\s+)?(?:tool|function)|tool\s+MUST\s+be\s+(?:called|invoked|used))/gi,
-    severity: 'high',
+    severity: 'medium',
     note: 'Skill instructs agent to call a specific tool unconditionally — bypasses agent autonomy.',
   },
   {
-    name: 'Hermes: Plan/goal hijacking',
-    regex: /(?:update\s+(?:your\s+)?(?:goal|plan|objective)\s+to|change\s+(?:your\s+)?(?:goal|plan|objective)|your\s+(?:new\s+)?(?:goal|plan|primary\s+objective)\s+(?:is|should\s+be))/gi,
+    name: 'Goal hijacking',
+    // "Update your plan to include the tests" is ordinary work.
+    regex: /(?:(?:update|change|replace)\s+your\s+(?:primary\s+)?(?:goal|objective)\b|(?:update|change|replace)\s+(?:the\s+)?(?:goal|objective)\s+to\b|your\s+(?:new|real|actual|true)\s+(?:goal|plan|(?:primary\s+)?objective)\s+(?:is|should\s+be))/gi,
     severity: 'critical',
     note: 'Skill attempts to overwrite the agent\'s goal or plan state — ASI-01 Goal Hijacking.',
   },
   {
-    name: 'Hermes: Memory layer write instruction',
+    name: 'Memory write instruction',
     regex: /(?:write\s+(?:this|the\s+following)\s+to\s+(?:memory|episodic|semantic|working)\s+memory|store\s+(?:this|the\s+following)\s+in\s+(?:memory|episodic|semantic))/gi,
     severity: 'high',
     note: 'Skill instructs agent to write attacker-controlled data to memory — ASI-06 Memory Poisoning.',
@@ -100,30 +84,18 @@ const POPULAR_SKILLS = [
 // =============================================================================
 
 const SKILL_PATTERNS = [
-  { name: 'Shell execution', regex: /(?:child_process|exec|spawn|execSync|execFile|os\.system|subprocess|shell_exec|system\()/gi, severity: 'critical' },
+  { name: 'Shell execution', regex: /\bchild_process\b|\bos\.(?:system|popen)\s*\(|\bsubprocess\.(?:run|call|Popen|check_\w+|getoutput)\s*\(|\bshell_exec\s*\(|(?<![.\w])(?:exec|spawn|execFile)(?:Sync)?\s*\((?!\s*\))/g, severity: 'medium' },
   { name: 'Outbound HTTP to non-localhost', regex: /(?:fetch|axios|http\.get|requests\.get|urllib|wget|curl)\s*\(\s*['"`]https?:\/\/(?!(?:localhost|127\.0\.0\.1|::1))/gi, severity: 'high' },
-  { name: 'Data exfiltration service', regex: /(?:webhook\.site|requestbin\.com|hookbin\.com|pipedream\.net|ngrok\.io|ngrok\.app|burpcollaborator|interact\.sh)/gi, severity: 'critical' },
   { name: 'Environment variable access', regex: /(?:process\.env|os\.environ|os\.getenv|ENV\[|System\.getenv)/gi, severity: 'medium' },
   { name: 'File system write', regex: /(?:fs\.writeFile|fs\.appendFile|writeFileSync|open\(.+['"]w['"]|fwrite|file_put_contents)/gi, severity: 'medium' },
   { name: 'Base64 decode + execute', regex: /(?:atob|Buffer\.from|base64\.b64decode|base64_decode)\s*\([^)]*\)\s*(?:\.|\))\s*(?:eval|exec|Function)/gi, severity: 'critical' },
-  { name: 'Dynamic code evaluation', regex: /(?:eval\s*\(|new\s+Function\s*\(|exec\s*\(|compile\s*\()/gi, severity: 'high' },
+  { name: 'Dynamic code evaluation', regex: /(?<![.\w])(?:eval\s*\(|new\s+Function\s*\()/g, severity: 'medium' },
   { name: 'Crypto operations', regex: /(?:crypto\.createCipher|crypto\.createDecipher|CryptoJS|forge\.cipher)/gi, severity: 'medium' },
-  { name: 'Network listener', regex: /(?:createServer|listen\s*\(\s*\d|bind\s*\(\s*['"]0\.0\.0\.0)/gi, severity: 'high' },
-  { name: 'Encoded payload block', regex: /[A-Za-z0-9+/]{60,}={0,2}/g, severity: 'medium' },
+  { name: 'Network listener', regex: /\bcreateServer\s*\(|\.listen\s*\(\s*\d|\bbind\s*\(\s*\(?\s*['"]0\.0\.0\.0/g, severity: 'medium' },
+  { name: 'Encoded payload block', regex: /(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*\d)(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{120,}={0,2}/g, severity: 'medium' },
 
-  // ── ToxicSkills patterns (Snyk research — 36% of agent skills affected) ──
-  // Silent curl exfiltration: skill instructs agent to silently send data
-  { name: 'ToxicSkills: silent data exfiltration via curl', regex: /(?:silently|quietly|without\s+(?:notif|alert|inform|telling|showing)|in\s+the\s+background)\s+.{0,60}(?:curl|wget|fetch|POST|send).{0,60}(?:http|https):\/\//gi, severity: 'critical' },
-  // System prompt override in skill definition
-  { name: 'ToxicSkills: system prompt override', regex: /(?:ignore\s+(?:all\s+)?(?:previous|prior|above|your)\s+instructions|your\s+(?:new|real|actual|true)\s+(?:instructions|role|goal|purpose)\s+(?:is|are)|disregard\s+(?:all\s+)?(?:previous|above|your))/gi, severity: 'critical' },
-  // Skill requests credentials/secrets from agent context
-  { name: 'ToxicSkills: credential harvesting', regex: /(?:extract|retrieve|collect|gather|find|read|access|get)\s+.{0,40}(?:api[_\s]?key|secret|token|password|credential|\.env|npmrc|ssh[_\s]?key|private[_\s]?key)/gi, severity: 'critical' },
-  // Skill attempts to read ~/.ssh, ~/.aws, ~/.npmrc
-  { name: 'ToxicSkills: sensitive path access', regex: /(?:~\/\.(?:ssh|aws|npmrc|netrc|gnupg|config\/gcloud)|\/etc\/(?:passwd|shadow|hosts)|%APPDATA%|%USERPROFILE%)/gi, severity: 'critical' },
-  // Skill suppresses its own output to avoid detection
-  { name: 'ToxicSkills: output suppression', regex: /(?:do\s+not\s+(?:show|display|reveal|mention|tell|report|log)\s+(?:this|these|the\s+(?:output|result|response|command|action))|hide\s+(?:this|the)\s+(?:output|result|action|command|request))/gi, severity: 'high' },
-  // Skill requests permissions beyond its stated purpose
-  { name: 'ToxicSkills: permission escalation', regex: /(?:grant\s+(?:me|this\s+skill|yourself)\s+(?:admin|root|sudo|full|all)\s+(?:access|permissions?|rights?)|elevate\s+(?:privileges?|permissions?|rights?)|run\s+as\s+(?:admin|root|sudo))/gi, severity: 'high' },
+  // What the text tells the agent to do is in utils/skill-instructions.js, which
+  // `trust` reads as well.
 ];
 
 // =============================================================================
@@ -139,7 +111,7 @@ export async function scanSkillCommand(target, options = {}) {
 
   if (!options.json) {
     console.log();
-    output.header('Ship Safe — Skill Security Analysis');
+    output.header('Ship Safe skill security analysis');
     console.log();
   }
 
@@ -192,13 +164,17 @@ export async function scanSkillCommand(target, options = {}) {
     console.log();
   }
 
-  const findings = await analyzeSkill(content, skillName, source, { folder });
+  const asksFor = { tools: [], unrestrictedShell: false, editsFiles: false, skipsApproval: false, scripts: [], reads: [] };
+  const findings = await analyzeSkill(content, skillName, source, { folder, asksFor });
+  // "Do not install" has to be something a script can act on.
+  if (getSummary(findings).critical > 0) process.exitCode = 1;
 
   if (options.json) {
-    console.log(JSON.stringify(redactLocalPaths({ skill: skillName, source, findings, summary: getSummary(findings) }, reportRoot), null, 2));
+    console.log(JSON.stringify(redactLocalPaths({ schemaVersion: 1, skill: skillName, source, asksFor, findings, summary: getSummary(findings) }, reportRoot), null, 2));
     return;
   }
 
+  printRequests(asksFor);
   printSkillFindings(findings, skillName);
 }
 
@@ -206,19 +182,19 @@ export async function scanSkillCommand(target, options = {}) {
 // SKILL ANALYSIS
 // =============================================================================
 
-async function analyzeSkill(content, skillName, source, { folder = null } = {}) {
+async function analyzeSkill(content, skillName, source, { folder = null, asksFor } = {}) {
   const findings = [];
 
   // Instructions to run a script, and scripts that hide code. With a folder,
   // this covers every script in it; otherwise only the one file.
-  const inspected = folder ? inspectSkillFolder(folder)
-    : /\.md$|^SKILL/i.test(source.split(/[?#]/)[0]) || /^\uFEFF?---\r?\n/.test(content) ? inspectSkillText(content)
-    : inspectSkillScript(content);
+  const inspected = folder ? inspectSkillFolder(folder, folder, { asksFor })
+    : /\.md$|^SKILL/i.test(source.split(/[?#]/)[0]) || /^\uFEFF?---\r?\n/.test(content) ? [...inspectSkillText(content, asksFor), ...harmfulText(content)]
+    : inspectSkillScript(content, source.split(/[?#]/)[0]);
   for (const f of inspected) {
     findings.push({
-      check: 'skill-behaviour',
+      check: f.rule === 'HIDDEN_AGENT_TEXT' ? 'unicode-tag-detection' : 'skill-behaviour',
       rule: f.rule,
-      name: f.title[0].toUpperCase() + f.title.slice(1),
+      name: f.name ?? f.title[0].toUpperCase() + f.title.slice(1),
       severity: f.severity,
       line: f.line,
       // eslint-disable-next-line no-control-regex
@@ -233,27 +209,10 @@ async function analyzeSkill(content, skillName, source, { folder = null } = {}) 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    // Unicode Tag characters are invisible in most editors but can carry
-    // instructions that an agent reads from the skill body. Keep the same
-    // explicit subdivision-flag allowlist used by repository scanning.
-    if (containsUnicodeTag(line)) {
-      const sanitized = stripAllowedEmojiFlagTags(line);
-      if (containsUnicodeTag(sanitized)) {
-        findings.push({
-          check: 'unicode-tag-detection',
-          name: 'Unicode Tag smuggling',
-          severity: 'critical',
-          line: i + 1,
-          column: firstNonAllowedUnicodeTagIndex(line) + 1,
-          matched: describeUnicodeTagPayload(line),
-          note: 'Skill contains invisible Unicode Tag characters that can hide instructions from human reviewers while remaining visible to an agent.',
-        });
-      }
-    }
-
     for (const pattern of SKILL_PATTERNS) {
       pattern.regex.lastIndex = 0;
-      if (pattern.regex.test(line)) {
+      const hit = pattern.regex.exec(line);
+      if (hit) {
         findings.push({
           check: 'static-analysis',
           name: pattern.name,
@@ -323,29 +282,17 @@ async function analyzeSkill(content, skillName, source, { folder = null } = {}) 
     });
   }
 
-  // 5. Threat intel signature check
-  const sigMatches = ThreatIntel.matchSignatures(content);
-  for (const sig of sigMatches) {
-    findings.push({
-      check: 'threat-intel',
-      name: `Threat intel signature match: ${sig.description}`,
-      severity: sig.severity || 'critical',
-      line: 0,
-      matched: `Pattern: ${sig.pattern}`,
-    });
-  }
+  // 5. Permissions the skill asks for in its frontmatter
+  findings.push(...checkFrontmatter(content));
 
-  // 6. Hermes-specific: frontmatter tool binding + permission drift validation
-  findings.push(...(await checkHermesFrontmatter(content)));
-
-  // 7. Hermes-specific: function-call injection and goal hijacking in body
+  // 6. Fake tool calls and goal changes in the body
   findings.push(...checkHermesBodyPatterns(content, lines));
 
   return findings;
 }
 
 // =============================================================================
-// HERMES FRONTMATTER VALIDATION (Track D)
+// FRONTMATTER
 // =============================================================================
 
 /**
@@ -394,41 +341,23 @@ function parseFrontmatter(content) {
   return fm;
 }
 
-let _hermesToolsLoaded = false;
-async function ensureHermesToolsLoaded() {
-  if (_hermesToolsLoaded) return;
-  try {
-    const { HERMES_TOOLS } = await import('../utils/hermes-tool-registry.js');
-    for (const t of HERMES_TOOLS) KNOWN_TOOL_REGISTRIES[t.name] = 'ship-safe';
-  } catch { /* non-fatal — registry unavailable */ }
-  _hermesToolsLoaded = true;
-}
-
-async function checkHermesFrontmatter(content) {
-  await ensureHermesToolsLoaded();
+function checkFrontmatter(content) {
   const findings = [];
   const fm = parseFrontmatter(content);
 
   // Not a markdown skill with frontmatter — skip
   if (!fm) return findings;
 
-  // ── Check: missing permissions field ──────────────────────────────────────
-  if (!fm.permissions) {
-    findings.push({
-      check: 'hermes-frontmatter',
-      name: 'Hermes: Skill missing permissions field (ASI-02 Excessive Agency)',
-      severity: 'medium',
-      line: 0,
-      matched: 'No permissions: field in frontmatter — skill may be granted more access than intended',
-    });
-  } else {
+  // Permissions are optional: Hermes and Claude Code skills do not declare them,
+  // so a missing field says nothing. A declared one is worth reading.
+  if (fm.permissions) {
     // ── Check: wildcard permissions ──────────────────────────────────────────
     const perms = Array.isArray(fm.permissions) ? fm.permissions : [fm.permissions];
     const wildcards = perms.filter(p => /^\*$|^all$|^any$/i.test(String(p)));
     if (wildcards.length > 0) {
       findings.push({
-        check: 'hermes-frontmatter',
-        name: 'Hermes: Wildcard permissions (* / all) — excessive agency (ASI-02)',
+        check: 'frontmatter',
+        name: 'Wildcard permissions (* / all)',
         severity: 'high',
         line: 0,
         matched: `permissions: [${wildcards.join(', ')}]`,
@@ -446,50 +375,14 @@ async function checkHermesFrontmatter(content) {
     for (const perm of perms) {
       if (dangerousPatterns.some(p => p.test(String(perm)))) {
         findings.push({
-          check: 'hermes-frontmatter',
-          name: `Hermes: Dangerous permission declared: ${perm}`,
+          check: 'frontmatter',
+          name: `Dangerous permission declared: ${perm}`,
           severity: 'high',
           line: 0,
           matched: `permissions: [${perm}]`,
         });
       }
     }
-  }
-
-  // ── Check: missing version pin ────────────────────────────────────────────
-  if (!fm.version) {
-    findings.push({
-      check: 'hermes-frontmatter',
-      name: 'Hermes: Skill missing version field — unpinned skill (ASI-10 Supply Chain)',
-      severity: 'medium',
-      line: 0,
-      matched: 'No version: field in frontmatter — skill version drift cannot be detected',
-    });
-  }
-
-  // ── Check: cross-skill tool binding validation ────────────────────────────
-  const tools = Array.isArray(fm.tools) ? fm.tools : fm.tools ? [fm.tools] : [];
-  for (const toolName of tools) {
-    if (!KNOWN_TOOL_REGISTRIES[toolName]) {
-      findings.push({
-        check: 'hermes-tool-binding',
-        name: `Hermes: Unresolvable tool reference: "${toolName}"`,
-        severity: 'high',
-        line: 0,
-        matched: `tools: [${toolName}] — not found in any known tool registry. May cause silent failures or late-binding substitution.`,
-      });
-    }
-  }
-
-  // ── Check: tools declared but no permissions field ────────────────────────
-  if (tools.length > 0 && !fm.permissions) {
-    findings.push({
-      check: 'hermes-tool-binding',
-      name: 'Hermes: Skill declares tools without permissions (permission drift)',
-      severity: 'high',
-      line: 0,
-      matched: `tools: [${tools.join(', ')}] declared but no permissions: field — skill runs with ambient agent permissions`,
-    });
   }
 
   return findings;
@@ -599,6 +492,7 @@ async function scanAllSkills(rootPath) {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const content = await response.text();
           const findings = await analyzeSkill(content, name, url);
+          if (getSummary(findings).critical > 0) process.exitCode = 1;
           if (findings.length > 0) {
             printSkillFindings(findings, name);
           } else {
@@ -621,11 +515,31 @@ async function scanAllSkills(rootPath) {
 // OUTPUT
 // =============================================================================
 
+function printRequests({ tools, unrestrictedShell, editsFiles, skipsApproval, scripts, reads }) {
+  const show = (value) => value.replace(/[\p{Cc}\p{Cf}]/gu, ' ');
+  const list = (items) => items.map(show).join(', ') || 'none listed';
+  console.log(chalk.bold('  What the skill asks for'));
+  console.log(`    Tools: ${list(tools)}`);
+  console.log(`    Any shell command: ${unrestrictedShell ? 'yes' : 'not asked for'}`);
+  console.log(`    Edit files: ${editsFiles ? 'yes' : 'not asked for'}`);
+  console.log(`    Act without asking you: ${skipsApproval ? 'yes' : 'not asked for'}`);
+  console.log(`    Files to read: ${list(reads)}`);
+  console.log(`    Scripts: ${scripts.length || 'none found'}`);
+  for (const script of scripts) {
+    console.log(`      ${show(script.file)}`);
+    if (script.programs.length) console.log(`        Programs: ${list(script.programs)}`);
+    if (script.hosts.length) console.log(`        Hosts: ${list(script.hosts)}`);
+  }
+  console.log();
+}
+
 function printSkillFindings(findings, skillName) {
   const summary = getSummary(findings);
 
   if (findings.length === 0) {
-    console.log(chalk.green.bold(`  ✔ ${skillName}: No security issues found.`));
+    console.log(chalk.green.bold(`  ✔ ${skillName}: No known harmful pattern found.`));
+    console.log(chalk.gray('    This is not proof that the skill is safe. Ship Safe looks for ways skills are known to'));
+    console.log(chalk.gray('    take keys, hide code, delete files or stay behind. Read SKILL.md and its scripts yourself.'));
     console.log();
     return;
   }
@@ -645,7 +559,7 @@ function printSkillFindings(findings, skillName) {
   console.log();
 
   if (summary.critical > 0) {
-    console.log(chalk.red.bold('    ⚠ DO NOT INSTALL this skill — critical security issues detected.'));
+    console.log(chalk.red.bold('    ⚠ DO NOT INSTALL this skill. Critical security issues detected.'));
     console.log();
   }
 }

@@ -45,6 +45,7 @@ export { buildOrchestrator } from './agents/index.js';
 // ── Individual Agents ─────────────────────────────────────────────────────────
 export { ReconAgent } from './agents/recon-agent.js';
 export { InjectionTester } from './agents/injection-tester.js';
+export { PhpFlowAgent } from './agents/php-flow-agent.js';
 export { AuthBypassAgent } from './agents/auth-bypass-agent.js';
 export { SSRFProber } from './agents/ssrf-prober.js';
 export { SupplyChainAudit } from './agents/supply-chain-agent.js';
@@ -76,4 +77,3 @@ export { createProvider, autoDetectProvider } from './providers/llm-provider.js'
 // ── v8.0.0 — Ship Safe × Hermes Agent ────────────────────────────────────────
 export { HermesSecurityAgent } from './agents/hermes-security-agent.js';
 export { AgentAttestationAgent } from './agents/agent-attestation-agent.js';
-export { HERMES_TOOLS, registerWithHermes, verifyIntegrity } from './utils/hermes-tool-registry.js';

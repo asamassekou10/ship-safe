@@ -40,6 +40,7 @@ import {
 import { isHighEntropyMatch, getConfidence } from '../utils/entropy.js';
 import { remediateCommand } from './remediate.js';
 import * as output from '../utils/output.js';
+import { isSuppressible } from '../agents/base-agent.js';
 
 const DEFAULT_MODEL = 'claude-haiku-4-5-20251001';
 const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
@@ -302,9 +303,10 @@ function scanFile(filePath) {
 
     for (let lineNum = 0; lineNum < lines.length; lineNum++) {
       const line = lines[lineNum];
-      if (/ship-safe-ignore/i.test(line)) continue;
+      const lineMarked = /ship-safe-ignore/i.test(line);
 
       for (const pattern of [...SECRET_PATTERNS, ...SECURITY_PATTERNS]) {
+        if (lineMarked && isSuppressible(pattern.severity)) continue;
         pattern.pattern.lastIndex = 0;
         let match;
         while ((match = pattern.pattern.exec(line)) !== null) {

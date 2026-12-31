@@ -17,6 +17,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { artifactUri } from '../utils/sarif.js';
 import chalk from 'chalk';
 import ora from 'ora';
 import { buildOrchestratorAsync, createGPTRedAgent } from '../agents/index.js';
@@ -134,14 +135,16 @@ export async function redTeamCommand(targetPath = '.', options = {}) {
 
   // ── 2. Dependency audit ─────────────────────────────────────────────────────
   let depVulns = [];
+  let depsChecked = false;
   if (options.deps !== false && !options.noDeps) {
     const depSpinner = ora({ text: 'Auditing dependencies...', color: 'cyan', isSilent: machineOutput }).start();
     try {
       const depResult = await runDepsAudit(absolutePath);
       depVulns = depResult.vulns || [];
+      depsChecked = depResult.checked.length > 0;
       depSpinner.succeed(
         depVulns.length === 0
-          ? chalk.green('Dependencies: clean')
+          ? (depsChecked ? chalk.green('Dependencies: none known') : chalk.gray(`Dependencies: ${depResult.notChecked.length ? 'not checked' : 'no manifest found'}`))
           : chalk.yellow(`Dependencies: ${depVulns.length} CVE(s)`)
       );
     } catch {
@@ -196,7 +199,7 @@ export async function redTeamCommand(targetPath = '.', options = {}) {
     reporter.generateToFile(scoreResult, filteredFindings, recon, absolutePath, htmlPath);
     output.success(`HTML report saved to ${htmlPath}`);
   } else {
-    printResults(scoreResult, filteredFindings, recon, agentResults, depVulns, absolutePath);
+    printResults(scoreResult, filteredFindings, recon, agentResults, depVulns, absolutePath, depsChecked);
     printEnvironmentFindings(localEnvironmentFindings);
   }
 
@@ -242,7 +245,7 @@ export async function redTeamCommand(targetPath = '.', options = {}) {
 // OUTPUT FORMATTERS
 // =============================================================================
 
-function printResults(scoreResult, findings, recon, agentResults, depVulns, rootPath) { // ship-safe-ignore
+function printResults(scoreResult, findings, recon, agentResults, depVulns, rootPath, depsChecked = false) { // ship-safe-ignore
   const GRADE_COLOR = { A: chalk.green.bold, B: chalk.cyan.bold, C: chalk.yellow.bold, D: chalk.red, F: chalk.red.bold };
   const SEV_COLOR = { critical: chalk.red.bold, high: chalk.yellow, medium: chalk.blue, low: chalk.gray };
 
@@ -264,16 +267,16 @@ function printResults(scoreResult, findings, recon, agentResults, depVulns, root
   for (const [key, cat] of Object.entries(scoreResult.categories)) {
     const count = Object.values(cat.counts).reduce((a, b) => a + b, 0);
     const icon = count === 0 ? chalk.green('✔') : chalk.red('✘');
-    const status = count === 0 ? chalk.green('clean') : chalk.red(`${count} issue(s)`);
+    const status = count === 0 ? chalk.green('none found') : chalk.red(`${count} issue(s)`);
     const deduction = cat.deduction > 0 ? chalk.red(`-${cat.deduction} pts`) : chalk.gray('+0');
     console.log(`  ${icon}  ${chalk.white.bold(cat.label.padEnd(22))} ${status.padEnd(25)} ${deduction}`);
   }
 
   // Dependencies row
   const depCount = depVulns.length;
-  const depIcon = depCount === 0 ? chalk.green('✔') : chalk.red('✘');
+  const depIcon = depCount === 0 ? (depsChecked ? chalk.green('✔') : chalk.gray('–')) : chalk.red('✘');
   const depDeduction = scoreResult.categories.deps?.deduction || 0;
-  console.log(`  ${depIcon}  ${chalk.white.bold('Dependencies'.padEnd(22))} ${depCount === 0 ? chalk.green('clean') : chalk.red(`${depCount} CVE(s)`)}`);
+  console.log(`  ${depIcon}  ${chalk.white.bold('Dependencies'.padEnd(22))} ${depCount === 0 ? (depsChecked ? chalk.green('none known') : chalk.gray('not checked')) : chalk.red(`${depCount} CVE(s)`)}`);
 
   // ── Top findings ────────────────────────────────────────────────────────────
   if (findings.length > 0) {
@@ -316,7 +319,7 @@ function printResults(scoreResult, findings, recon, agentResults, depVulns, root
     console.log(chalk.gray('    4. Set policy: ') + chalk.cyan('npx ship-safe policy init'));
   } else {
     console.log();
-    output.success('All agents report clean — safe to ship!');
+    output.success('No findings. That does not prove it is safe.');
   }
 
   console.log(chalk.cyan('  ' + '═'.repeat(58)));
@@ -414,7 +417,7 @@ function outputSARIF(findings, rootPath) {
         locations: [{
           physicalLocation: {
             artifactLocation: {
-              uri: path.relative(rootPath, f.file).replace(/\\/g, '/'),
+              uri: artifactUri(rootPath, f.file),
               uriBaseId: '%SRCROOT%',
             },
             region: { startLine: f.line, startColumn: f.column || 1 },

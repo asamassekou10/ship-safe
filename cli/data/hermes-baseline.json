@@ -8,15 +8,21 @@
   "auditedAt": "2026-09-04",
   "securityPolicyPath": "SECURITY.md",
   "pinRationale": "Reproducibility of coverage claims, not a safety endorsement. This snapshot is pinned so a claim made today can be re-checked against the same bytes tomorrow. It is not a statement that the pinned release is safe to run -- see knownVulnerabilities.",
+  "alsoCheckedAgainst": {
+    "release": "v1.1.2",
+    "commit": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+    "checkedAt": "2026-12-29",
+    "scope": "File selection, the names our rules match, and findings on Hermes's own source. See benchmarks/hermes-source. The per-surface review below is still the one done on the pinned release."
+  },
   "knownVulnerabilities": [
     {
       "id": "CVE-2026-71963",
       "affects": "Hermes Agent 0.18.2 and 0.21.0",
       "affectsPinnedRelease": true,
       "sink": "core.fsmonitor",
-      "patchedIn": null,
-      "status": "unpatched at last check",
-      "recordedAt": "2026-09-06",
+      "patchedIn": "0.21.1",
+      "status": "patched upstream in v0.21.1 (tag v2026.9.7)",
+      "recordedAt": "2026-12-29",
       "source": "https://www.manifold.security/blog/ai-coding-agents-git-hijack",
       "note": "The pinned release is affected. Ship Safe pins it for reproducibility of coverage claims; running it is a separate decision."
     }
@@ -102,7 +108,6 @@
       ],
       "boundary": "job identity, lifecycle, subprocess environment, and reachable effects",
       "rules": [
-        "HERMES_CRON_SKILL_INJECTION",
         "HERMES_CRON_UPDATE_LIFECYCLE_GUARD_BYPASS",
         "HERMES_CRON_RETAINED_AUTHORITY"
       ],
@@ -119,7 +124,6 @@
       ],
       "boundary": "filtered credential flow into lower-trust subprocesses and external effects",
       "rules": [
-        "HERMES_SUB_AGENT_CREDENTIAL_FORWARD",
         "HERMES_XURL_TOKEN_STORE_EXPOSURE",
         "HERMES_CREDENTIAL_REACHABLE_EFFECT"
       ],

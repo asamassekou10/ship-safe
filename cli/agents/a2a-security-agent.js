@@ -7,7 +7,7 @@ import { isLoopbackDestination, isUnsafeCallbackDestination } from '../utils/ssr
 import { commentMask } from '../utils/source-context.js';
 
 const CARD_PATH = /(?:^|[/\\])\.well-known[/\\]agent(?:-card)?\.json$/;
-const SOURCE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py']);
+const SOURCE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.py']);
 const PUSH_KEYS = new Set(['pushNotificationConfig', 'taskPushNotificationConfig', 'push_notification_config', 'task_push_notification_config']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const urlOf = value => { try { return typeof value === 'string' ? new URL(value) : null; } catch { return null; } };

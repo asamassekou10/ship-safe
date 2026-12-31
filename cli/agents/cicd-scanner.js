@@ -10,6 +10,7 @@
  */
 
 import { readRepoFile } from '../utils/fs-boundary.js';
+import { forkCheckout, keptApart } from '../utils/fork-checkout.js';
 import path from 'path';
 import { BaseAgent, createFinding } from './base-agent.js';
 import { loadTrustedBaseUrls, matchTrustedBaseUrl } from '../utils/base-url-trust.js';
@@ -31,12 +32,19 @@ const BASE_URL_VARS = [
   'DEEPSEEK_BASE_URL',
 ];
 
+/** A value made for a test run says so in its own words. */
+const SAYS_IT_IS_FAKE = /[-_](?:sentinel|mock|validation[-_]secret)(?:["'_-]|$)|not[-_]?(?:for[-_]?prod|(?:a[-_]?)?real|secret)|dummy|placeholder|change[-_]?me|(?:^|["'_-])(?:test|ci|fake|example)[-_][\w-]*(?:secret|key|token|password)|(?:secret|key|token|password)[-_](?:for[-_])?(?:test(?:s|ing)?|ci|example)(?:["'_-]|$)/i;
+
 const PATTERNS = [
   // ── CICD-SEC-4: Poisoned Pipeline Execution ────────────────────────────────
   {
     rule: 'CICD_PR_TARGET_CHECKOUT',
     title: 'CI/CD: pull_request_target with PR Checkout',
-    regex: /\bpull_request_target\b/g,
+    regex: /^\s*(?:-\s*|['"]?on['"]?\s*:.*)?['"]?\bpull_request_target\b/g,
+    skipComments: true,
+    // The trigger alone is safe and common: it runs the base branch's workflow.
+    // It becomes an attack when the job also checks out the pull request.
+    isCodeMatch: ({ source }) => forkCheckout(source) !== null && !keptApart(source),
     severity: 'critical',
     cwe: 'CWE-94',
     owasp: 'CICD-SEC-4',
@@ -94,6 +102,8 @@ const PATTERNS = [
     rule: 'CICD_HARDCODED_SECRET',
     title: 'CI/CD: Hardcoded Secret in Workflow',
     regex: /(?:api[_-]?key|token|password|secret)\s*[:=]\s*["'][a-zA-Z0-9_-]{20,}["']/gi,
+    // `APP_SECRET: "test-app-secret-not-for-production"` says what it is.
+    isCodeMatch: ({ match }) => !SAYS_IT_IS_FAKE.test(match[0].replace(/^[^:=]*[:=]/, '')),
     severity: 'critical',
     cwe: 'CWE-798',
     owasp: 'CICD-SEC-6',
@@ -104,9 +114,10 @@ const PATTERNS = [
   // ── CICD-SEC-8: Ungoverned Usage of 3rd Party Services ────────────────────
   {
     rule: 'CICD_UNPINNED_ACTION',
+    // Worth doing, and not a hole: someone has to take over the action first.
     title: 'CI/CD: Unpinned GitHub Action (mutable tag)',
     regex: /uses\s*:\s*[\w.-]+\/[\w.-]+@(?![\da-f]{40}\b)[\w./-]+/g,
-    severity: 'high',
+    severity: 'medium',
     cwe: 'CWE-829',
     owasp: 'CICD-SEC-8',
     description: 'GitHub Action not pinned to a full commit SHA. Mutable tags (@main, @master, @v1, @v1.2.3) can be force-pushed to malicious commits — the technique used in the 2026 Trivy/TeamPCP attack that compromised 10,000+ pipelines.',
@@ -128,12 +139,14 @@ const PATTERNS = [
   {
     rule: 'CICD_NO_LOCKFILE_INSTALL',
     title: 'CI/CD: Install Without Lockfile',
-    regex: /npm\s+install(?!\s+--(?:frozen|ci))|yarn\s+(?!--frozen-lockfile)/g,
-    severity: 'high',
+    // Only a bare install of the project. Adding one named tool has no lockfile.
+    regex: /(?<![\w-])npm\s+(?:install|i)(?=\s*(?:$|&&|;|\|))|(?<![\w-])yarn(?:\s+install)?(?=\s*(?:$|&&|;|\|))/g,
+    skipComments: true,
+    severity: 'medium',
     cwe: 'CWE-829',
     owasp: 'CICD-SEC-3',
     confidence: 'medium',
-    description: 'CI runs npm install without --frozen-lockfile. Builds are non-deterministic.',
+    description: 'npm install and yarn can change the lockfile, so CI may build versions nobody reviewed.',
     fix: 'Use npm ci (not npm install) or yarn --frozen-lockfile in CI',
   },
 
@@ -179,7 +192,7 @@ const PATTERNS = [
   {
     rule: 'CICD_CURL_PIPE_BASH',
     title: 'CI/CD: curl | bash Anti-Pattern',
-    regex: /curl\s+[^|]*\|\s*(?:sudo\s+)?(?:bash|sh|zsh)/g,
+    regex: /curl\s+[^|]*\|\s*(?:sudo\s+)?(?:bash|sh|zsh)\b/g,
     severity: 'critical',
     cwe: 'CWE-829',
     description: 'Piping curl to shell is dangerous. Download, verify, then execute.',
@@ -434,12 +447,6 @@ function extractChainSignals(rawContent, self) {
 // =============================================================================
 
 const PR_TARGET_EVENT_RE = /\bpull_request_target\b/;
-const UNSAFE_PR_CHECKOUT_RE =
-  /uses\s*:\s*actions\/checkout@[^\n]+[\s\S]{0,360}(?:\bref\s*:\s*\$\{\{\s*github\.event\.pull_request\.head\.(?:sha|ref)\s*\}\}|\brepository\s*:\s*\$\{\{\s*github\.event\.pull_request\.head\.repo\.full_name\s*\}\})/i;
-const UNSAFE_PR_GIT_RE =
-  /\bgit\s+(?:checkout|switch|fetch|clone)\b[^\n]*(?:github\.event\.pull_request\.head|github\.head_ref|GITHUB_HEAD_REF)/i;
-const TRUSTS_UNSAFE_CHECKOUT_ACTION_RE =
-  /\ballow-unsafe-pr-checkout\s*:\s*true\b/i;
 
 const CODE_EXEC_AFTER_CHECKOUT_RE =
   /(?:^|\n)\s*-?\s*run\s*:\s*(?:[>|]\s*)?[\s\S]{0,700}\b(?:npm|pnpm|yarn|bun)\s+(?:ci|install|test|run|exec)|(?:^|\n)\s*-?\s*run\s*:\s*(?:[>|]\s*)?[\s\S]{0,700}\b(?:pip\s+install|pytest|python\s+setup\.py|make\b|bash\b|sh\b|chmod\s+\+x)/i;
@@ -1356,28 +1363,24 @@ export class CICDScanner extends BaseAgent {
     if (!content) return [];
 
     const findings = [];
-    const hasPrTarget = PR_TARGET_EVENT_RE.test(content);
-    const unsafeCheckout =
-      UNSAFE_PR_CHECKOUT_RE.test(content) ||
-      UNSAFE_PR_GIT_RE.test(content) ||
-      TRUSTS_UNSAFE_CHECKOUT_ACTION_RE.test(content);
+    // A comment that names the trigger does not set it.
+    const hasPrTarget = PR_TARGET_EVENT_RE.test(content.replace(/(^|\s)#.*$/gm, '$1'));
+    const checkout = hasPrTarget ? forkCheckout(content) : null;
 
-    if (hasPrTarget && unsafeCheckout) {
-      const hit = firstMatchLine(content, [
-        UNSAFE_PR_CHECKOUT_RE,
-        UNSAFE_PR_GIT_RE,
-        TRUSTS_UNSAFE_CHECKOUT_ACTION_RE,
-      ]);
+    if (checkout) {
+      const apart = keptApart(content);
+      const hit = { line: content.slice(0, checkout.index).split('\n').length, matched: checkout.text };
 
       findings.push(createFinding({
         file,
         line: hit.line,
-        severity: 'critical',
+        severity: apart ? 'high' : 'critical',
         category: this.category,
         rule: 'CICD_PR_TARGET_UNSAFE_CHECKOUT',
         title: 'pull_request_target checks out untrusted PR code',
         description:
-          '`pull_request_target` runs with base-repository privileges. This workflow then checks out code from the pull request head, which lets an external contributor place code inside a privileged job.',
+          '`pull_request_target` runs with base-repository privileges. This workflow then checks out code from the pull request head, which lets an external contributor place code inside a privileged job.'
+          + (apart ? ' It goes into a folder of its own, and Ship Safe saw nothing run from there, so check that this stays so.' : ''),
         matched: hit.matched,
         confidence: 'high',
         cwe: 'CWE-829',
@@ -1386,7 +1389,7 @@ export class CICDScanner extends BaseAgent {
           'Do not checkout or execute the PR head in `pull_request_target`. Use `pull_request` for untrusted code, or split the workflow so privileged jobs only consume reviewed, verified outputs.',
       }));
 
-      if (CODE_EXEC_AFTER_CHECKOUT_RE.test(content)) {
+      if (!apart && CODE_EXEC_AFTER_CHECKOUT_RE.test(content)) {
         const exec = firstMatchLine(content, [CODE_EXEC_AFTER_CHECKOUT_RE]);
         findings.push(createFinding({
           file,

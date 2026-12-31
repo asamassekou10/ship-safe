@@ -68,6 +68,8 @@ const SUSPICIOUS_NAME_PATTERNS = [
   /^[a-z]+-[a-z]+-[a-z]+-[a-z]+$/, // overly-generic multi-word names
 ];
 
+const INSTALL_FETCH_RE = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n]*(?:https?:|\$|\d{1,3}\.\d|\||\s[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:[/:\s]|$))|base64\s+(?:-d|-D|--decode)|\b(?:nc|ncat)\s+\S+\s+\d|powershell\S*\s+-(?:e|enc|c|w)|\/dev\/tcp|\beval\s*["'(]?\s*(?:\$\(|`|atob|Buffer)/i;
+
 export class SupplyChainAudit extends BaseAgent {
   constructor() {
     super('SupplyChainAudit', 'Comprehensive supply chain security audit', 'supply-chain');
@@ -93,7 +95,9 @@ export class SupplyChainAudit extends BaseAgent {
           if (KNOWN_SAFE.has(depName)) continue;
           for (const popular of POPULAR_PACKAGES) {
             const distance = this.levenshtein(depName, popular);
-            if (distance > 0 && distance <= 2 && depName !== popular) {
+            // Two letters off a short name is most other short names.
+            const near = popular.length >= 8 ? 2 : popular.length >= 4 ? 1 : 0;
+            if (distance > 0 && distance <= near && depName.length >= 4) {
               findings.push(createFinding({
                 file: pkgPath,
                 line: 0,
@@ -129,7 +133,7 @@ export class SupplyChainAudit extends BaseAgent {
             findings.push(createFinding({
               file: pkgPath,
               line: 0,
-              severity: 'critical',
+              severity: 'high',
               category: 'supply-chain',
               rule: 'URL_DEPENDENCY',
               title: `URL Dependency: ${name}`,
@@ -165,7 +169,9 @@ export class SupplyChainAudit extends BaseAgent {
                 findings.push(createFinding({
                   file: pkgPath,
                   line: 0,
-                  severity: 'critical',
+                  // Fetching or decoding something is the attack. Calling the
+                  // project's own shell script is only worth reading.
+                  severity: INSTALL_FETCH_RE.test(cmd) ? 'critical' : 'high',
                   category: 'supply-chain',
                   rule: 'SUSPICIOUS_INSTALL_SCRIPT',
                   title: `Suspicious ${script} Script`,
@@ -219,7 +225,7 @@ export class SupplyChainAudit extends BaseAgent {
             findings.push(createFinding({
               file: pkgPath,
               line: 0,
-              severity: 'high',
+              severity: 'medium',
               category: 'supply-chain',
               rule: 'DEPCONF_NO_SCOPE_REGISTRY',
               title: `Scoped Packages Without Registry Pin: ${internalScopes.join(', ')}`,
@@ -424,7 +430,7 @@ export class SupplyChainAudit extends BaseAgent {
         // Detect unused dependencies (in package.json but never imported)
         const projectFiles = (context.files || []).filter(f =>
           !f.includes('node_modules') &&
-          ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs'].includes(path.extname(f).toLowerCase())
+          ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs'].includes(path.extname(f).toLowerCase())
         );
 
         if (projectFiles.length > 0 && projectFiles.length < 500) {

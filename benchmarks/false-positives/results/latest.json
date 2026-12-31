@@ -1,21 +1,21 @@
 {
   "tool": "ship-safe",
-  "version": "11.0.0",
+  "version": "12.0.0",
   "methodology": "Raw findings reported by `ship-safe ci --no-deps` against pinned checkouts, with `ship-safe investigate --json` conclusions reported separately. Clean-corpus projects have no known active vulnerabilities, not proven absence of vulnerabilities. Counts are a triage-burden signal and a proxy for a false-positive rate, not a verified rate or defect count. Vulnerable applications carry must-detect floors to catch obvious regressions.",
   "clean": [
     {
       "id": "express",
       "repo": "expressjs/express",
       "commit": "a3714473feb3d2908add734d340e7755fd85e0a3",
-      "findings": 10,
+      "findings": 9,
       "critical": 0,
-      "high": 4,
-      "score": 88.2,
-      "grade": "B",
+      "high": 1,
+      "score": 90.2,
+      "grade": "A",
       "verdicts": {
         "confirmed": 0,
         "likely": 2,
-        "unknown": 7,
+        "unknown": 6,
         "refuted": 1
       }
     },
@@ -23,15 +23,15 @@
       "id": "requests",
       "repo": "psf/requests",
       "commit": "414f0513c33883adf6f2b46901d4f0b38a455851",
-      "findings": 7,
+      "findings": 6,
       "critical": 0,
-      "high": 2,
-      "score": 95.5,
+      "high": 0,
+      "score": 97.1,
       "grade": "A",
       "verdicts": {
         "confirmed": 0,
         "likely": 0,
-        "unknown": 4,
+        "unknown": 3,
         "refuted": 3
       }
     },
@@ -41,13 +41,13 @@
       "commit": "6a2f545bfd8ed31e19066a299296917e034aca58",
       "findings": 17,
       "critical": 0,
-      "high": 5,
-      "score": 81.4,
+      "high": 1,
+      "score": 89.2,
       "grade": "B",
       "verdicts": {
         "confirmed": 0,
         "likely": 5,
-        "unknown": 10,
+        "unknown": 11,
         "refuted": 1
       }
     },
@@ -57,9 +57,9 @@
       "commit": "661317e6f91fe7c90306c2c48ea9354562ee9146",
       "findings": 4,
       "critical": 0,
-      "high": 4,
-      "score": 89.4,
-      "grade": "B",
+      "high": 1,
+      "score": 91.3,
+      "grade": "A",
       "verdicts": {
         "confirmed": 0,
         "likely": 0,
@@ -71,16 +71,16 @@
       "id": "hermes-agent",
       "repo": "NousResearch/hermes-agent",
       "commit": "743dc94ab90adb0529bb233b8498c6fd6ee0e020",
-      "findings": 654,
-      "critical": 63,
-      "high": 216,
-      "score": 20.2,
+      "findings": 546,
+      "critical": 0,
+      "high": 59,
+      "score": 35.4,
       "grade": "F",
       "verdicts": {
-        "confirmed": 0,
-        "likely": 96,
-        "unknown": 344,
-        "refuted": 192
+        "confirmed": 4,
+        "likely": 77,
+        "unknown": 302,
+        "refuted": 151
       }
     }
   ],
@@ -89,13 +89,13 @@
       "id": "NodeGoat",
       "repo": "OWASP/NodeGoat",
       "commit": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
-      "findings": 57,
-      "critical": 9,
-      "high": 18,
+      "findings": 53,
+      "critical": 8,
+      "high": 5,
       "verdicts": {
-        "confirmed": 6,
+        "confirmed": 7,
         "likely": 14,
-        "unknown": 17,
+        "unknown": 16,
         "refuted": 5
       },
       "mustDetect": [
@@ -109,30 +109,32 @@
       "id": "DVWA",
       "repo": "digininja/DVWA",
       "commit": "d45ba3c4e7efa7f023f25f58ab4af9912c887057",
-      "findings": 71,
-      "critical": 1,
-      "high": 55,
+      "findings": 96,
+      "critical": 19,
+      "high": 33,
       "verdicts": {
         "confirmed": 0,
-        "likely": 4,
-        "unknown": 51,
+        "likely": 3,
+        "unknown": 82,
         "refuted": 1
       },
       "mustDetect": [
         "XSS_DOCUMENT_WRITE",
-        "XSS_INNERHTML"
+        "XSS_INNERHTML",
+        "PHP_SQL_INJECTION",
+        "PHP_COMMAND_INJECTION"
       ],
       "missingFromFloor": []
     }
   ],
   "summary": {
     "cleanProjects": 5,
-    "cleanFindings": 692,
-    "cleanCriticalFindings": 63,
+    "cleanFindings": 582,
+    "cleanCriticalFindings": 0,
     "vulnerableProjects": 2,
-    "vulnerableFindings": 128,
-    "cleanConfirmed": 0,
-    "cleanRefuted": 197,
-    "vulnerableConfirmed": 6
+    "vulnerableFindings": 149,
+    "cleanConfirmed": 4,
+    "cleanRefuted": 156,
+    "vulnerableConfirmed": 7
   }
 }

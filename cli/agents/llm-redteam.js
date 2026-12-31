@@ -39,7 +39,9 @@ const PATTERNS = [
   {
     rule: 'LLM_SECRET_IN_PROMPT',
     title: 'Sensitive Data in LLM Prompt',
-    regex: /(?:system|prompt|content)\s*[:=][^\n]*(?:API_KEY|api_key|SECRET|PASSWORD|TOKEN|PRIVATE_KEY|DATABASE_URL)/g,
+    regex: /\b(?:system|prompt|content)\w*\s*[:=][^\n]*(?:\{|\+)\s*(?:process\.env\.|os\.environ\W{1,3}|os\.getenv\W{1,3}|config\.|settings\.)?\w*(?:API_KEY|api_key|SECRET(?:_KEY)?|PASSWORD|(?:ACCESS|AUTH|API|BEARER)_TOKEN|PRIVATE_KEY|DATABASE_URL)\b/g,
+    // The value has to be put into the text. Naming one (a translation key,
+    // a warning not to share it) is not a leak.
     severity: 'critical',
     cwe: 'CWE-200',
     owasp: 'LLM02',
@@ -72,7 +74,7 @@ const PATTERNS = [
   {
     rule: 'LLM_OUTPUT_TO_SQL',
     title: 'LLM Output in SQL Query',
-    regex: /(?:query|execute|raw)\s*\(\s*(?:completion|response|result|output|generated|llm|ai|gpt|claude)/gi,
+    regex: /\b(?:query|execute|raw)\s*\(\s*(?:completion\w*|(?:response|result|output)(?:_?[Tt]ext|_?[Cc]ode|_?[Ss][Qq][Ll])?|generated\w*|llm\w*|gpt\w*|claude\w*|ai(?:[A-Z_]\w*)?)\b/g,
     severity: 'critical',
     cwe: 'CWE-89',
     owasp: 'LLM05',
@@ -93,7 +95,8 @@ const PATTERNS = [
   {
     rule: 'LLM_OUTPUT_TO_SHELL',
     title: 'LLM Output in Shell Command',
-    regex: /(?:exec|spawn|system|popen)\s*\(\s*(?:completion|response|result|output|generated|llm|ai|gpt|claude)/gi,
+    regex: /(?:(?<![\w.$])(?:exec|spawn|system|popen)(?:Sync)?|\b(?:child_process|childProcess|cp)\.(?:exec|spawn)(?:Sync)?|\brequire\(\s*['"](?:node:)?child_process['"]\s*\)\.(?:exec|spawn)(?:Sync)?|\bos\.(?:system|popen)|\bsubprocess\.(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput))\s*\(\s*(?:completion\w*|(?:response|result|output)(?:_?[Tt]ext|_?[Cc]ode|_?[Ss][Qq][Ll])?|generated\w*|llm\w*|gpt\w*|claude\w*|ai(?:[A-Z_]\w*)?)\b/g,
+    // `pattern.exec(output)` is a regular expression, not a shell.
     severity: 'critical',
     cwe: 'CWE-78',
     owasp: 'LLM05',
@@ -116,8 +119,9 @@ const PATTERNS = [
   {
     rule: 'LLM_DB_WRITE_ACCESS',
     title: 'LLM Has Database Write Access',
-    regex: /(?:tool|function).*(?:INSERT|UPDATE|DELETE|DROP|CREATE|ALTER).*(?:sql|query|database|db)/gi,
-    severity: 'critical',
+    regex: /\b(?:tools|functions)\s*[:=]\s*\[[^\]\n]*\b(?:(?:insert|update|delete|drop|alter|execute|write)_?(?:sql|query|db|database|rows?|records?|table)|(?:sql|db|database)_?(?:write|exec|execute|delete|insert|update))\b/gi,
+    // A tool list, not any function whose name contains "create" and "db".
+    severity: 'high',
     cwe: 'CWE-862',
     owasp: 'LLM06',
     description: 'LLM can write to database. Prompt injection could corrupt or destroy data.',
@@ -126,8 +130,8 @@ const PATTERNS = [
   {
     rule: 'LLM_FILE_WRITE',
     title: 'LLM Has File System Write Access',
-    regex: /(?:tool|function).*(?:writeFile|fs\.write|unlink|rmdir|mkdir)/gi,
-    severity: 'critical',
+    regex: /\b(?:tools|functions)\s*[:=]\s*\[[^\]\n]*\b(?:write_?file|fs_?write|unlink|rmdir|mkdir|delete_?file|remove_?file)\b/gi,
+    severity: 'high',
     cwe: 'CWE-862',
     owasp: 'LLM06',
     description: 'LLM can write/delete files. Prompt injection could modify or destroy files.',
@@ -148,7 +152,7 @@ const PATTERNS = [
     // Skip clearly server-side files where defining a system prompt is correct.
     // The rule is only meaningful for code that ships to a browser/client.
     skipFile: (f) => /(?:^|\/)(?:cli|server|backend|api|lib|services|workers|jobs|scripts)\//.test(f.replace(/\\/g, '/'))
-                  || /\.(?:server|api)\.(?:js|ts|mjs|cjs|tsx)$/.test(f)
+                  || /\.(?:server|api)\.(?:[cm]?[jt]s|tsx)$/.test(f)
                   || /\/api\//.test(f.replace(/\\/g, '/')),
   },
 
@@ -201,6 +205,10 @@ const PATTERNS = [
     rule: 'LLM_RAG_NO_VALIDATION',
     title: 'RAG Pipeline Without Input Validation',
     regex: /(?:embed|embedding|vector|similarity_search|query)\s*\(\s*(?:req\.|request\.|body|query|params|input|user)/g,
+    // `db.query(query, [id])` is a database. `query(` needs a sign that something is retrieved for a model.
+    isCodeMatch: ({ line, match, source }) => !match[0].startsWith('query')
+      || (!/\b(?:db|pool|conn|connection|knex|sequelize|mysql|pg|sql|database|prisma)\w*\s*\.\s*$/i.test(line.slice(0, match.index))
+        && /pinecone|chroma|weaviate|qdrant|milvus|faiss|pgvector|llama_?index|langchain|embedding|vector_?(?:store|db|index|search)|retriev|similarity|\brag\b/i.test(source)),
     severity: 'medium',
     cwe: 'CWE-20',
     owasp: 'LLM08',
@@ -236,10 +244,10 @@ const PATTERNS = [
     skipFile: (f) => {
       const p = f.replace(/\\/g, '/');
       return /__tests__\//.test(p)
-          || /\.(?:test|spec)\.(?:js|ts|mjs|cjs|tsx|jsx)$/.test(p)
+          || /\.(?:test|spec)\.(?:[cm]?[jt]s|tsx|jsx)$/.test(p)
           || /(?:^|\/)(?:red-?team|llm-?redteam|prompt-?injection|memory-?poisoning|jailbreak)/.test(p)
           || /\/agents\/[^/]*(?:redteam|injection|llm)/i.test(p)
-          || /(?:scan-playbook|threat-intel|patterns)\.(?:js|ts)$/.test(p);
+          || /(?:scan-playbook|threat-intel|patterns)\.[cm]?[jt]s$/.test(p);
     },
   },
 ];
@@ -253,7 +261,7 @@ export class LLMRedTeam extends BaseAgent {
     const { files } = context;
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.rb'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.py', '.rb'].includes(ext);
     });
 
     let findings = [];

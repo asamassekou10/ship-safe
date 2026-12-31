@@ -60,18 +60,6 @@ const PATTERNS = [
     description: 'Agent version uses a mutable range specifier — version may float to an attacker-controlled release.',
     fix: 'Pin to an exact version string without range operators.',
   },
-  {
-    rule: 'AGENT_HERMES_UNPINNED',
-    title: 'Hermes: @nousresearch/hermes-agent not pinned to exact version',
-    regex: /["']@nousresearch\/hermes-agent["']\s*:\s*["'][\^~*><=][^"']{1,20}["']/gi,
-    severity: 'high',
-    cwe: 'CWE-1104',
-    owasp: 'ASI-10',
-    confidence: 'high',
-    description: 'hermes-agent package version is not pinned — a malicious minor/patch release could modify agent behavior.',
-    fix: 'Pin to exact version: "@nousresearch/hermes-agent": "1.2.3"',
-  },
-
   // ── Missing integrity fields ────────────────────────────────────────────────
   {
     rule: 'AGENT_NO_INTEGRITY_HASH',
@@ -91,7 +79,7 @@ const PATTERNS = [
   {
     rule: 'AGENT_MANIFEST_NO_SIGNATURE',
     title: 'Agent: Manifest loaded without signature verification',
-    regex: /(?:loadManifest|readManifest|parseManifest|loadConfig|readConfig|parseConfig)\s*\([^)]{0,80}\)(?!\s*\.(?:verify|checkSignature|assertIntegrity))/gi,
+    regex: /(?<!\bfunction\s)(?<!\bdef\s)\b(?:loadManifest|readManifest|parseManifest)\s*\([^)]{0,80}\)(?!\s*\.(?:verify|checkSignature|assertIntegrity))/gi,
     severity: 'high',
     cwe: 'CWE-345',
     owasp: 'ASI-10',
@@ -213,25 +201,6 @@ function checkManifestFields(filePath, content) {
       confidence: 'high',
       description: 'Manifest version field uses a range specifier — future installs may receive a different agent.',
       fix: 'Use an exact version string without ^ or ~.',
-      category: 'supply-chain',
-    }));
-  }
-
-  // ── Hermes-specific: missing hermes version pin ───────────────────────────
-  const hermesVersion = manifest.hermes?.version || manifest.hermesVersion || manifest.dependencies?.['@nousresearch/hermes-agent'];
-  if (hermesVersion && /[\^~*><=]/.test(String(hermesVersion))) {
-    findings.push(createFinding({
-      rule: 'HERMES_AGENT_UNPINNED',
-      title: 'hermes-agent dependency not pinned in manifest',
-      severity: 'high',
-      file: filePath,
-      line: 0,
-      snippet: `hermes-agent: "${hermesVersion}"`,
-      cwe: 'CWE-1104',
-      owasp: 'ASI-10',
-      confidence: 'high',
-      description: 'The hermes-agent version is not pinned — a compromised minor release would affect all agents using this manifest.',
-      fix: 'Pin to exact version: "@nousresearch/hermes-agent": "x.y.z"',
       category: 'supply-chain',
     }));
   }

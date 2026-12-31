@@ -20,7 +20,7 @@
 import fs from 'fs';
 import path from 'path';
 import { isRepoDirectory, readRepoFile } from './fs-boundary.js';
-import { inspectSkillFolder } from './skill-inspect.js';
+import { inspectSkillFolder, lstat } from './skill-inspect.js';
 import { parseJsonc } from './jsonc.js';
 
 export const HERMES_RECIPE = '.hermes/environment.json';
@@ -79,7 +79,7 @@ function plugins(rootPath) {
   const visit = (dir, depth) => {
     if (!isRepoDirectory(rootPath, dir)) {
       // A link here, or a real folder reached through a link higher up.
-      const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+      const stat = lstat(dir);
       if (stat?.isSymbolicLink() || stat?.isDirectory()) unread.push(dir);
       return;
     }
@@ -136,7 +136,7 @@ function recipe(rootPath, isDangerous) {
     [saved[key]].flat().filter((c) => typeof c === 'string' && c.trim()).map((command) => ({ key, command }))));
   if (commands.length === 0) return [];
 
-  const risky = commands.find(({ command }) => isDangerous(command) && !isReadableCheck(command, isDangerous));
+  const risky = commands.find(({ command }) => (isDangerous(command) || INLINE_RE.test(command)) && !isReadableCheck(command, isDangerous));
   const { key, command } = risky ?? commands[0];
   const at = text.indexOf(`"${key}"`);
   return [{
@@ -161,6 +161,8 @@ function recipe(rootPath, isDangerous) {
  * code alone is not hidden code. It still counts if it can reach the network,
  * start a program or build code to run.
  */
+const INLINE_RE = /\b(?:python[0-9.]*|node)\s+-[ce]\s/;
+
 function isReadableCheck(command, isDangerous) {
   return command.length <= 300 && !INLINE_RISK_RE.test(command)
     && !isDangerous(command.replace(/\b(python[0-9.]*|node) +-[ce](?=\s)/g, '$1'));
@@ -171,5 +173,5 @@ function list(dir) {
 }
 
 function exists(target) {
-  return fs.lstatSync(target, { throwIfNoEntry: false }) !== undefined;
+  return lstat(target) !== undefined;
 }

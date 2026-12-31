@@ -33,7 +33,7 @@ const PS_CRADLE = /\b(?:i(?:ex|nvoke-expression)|iwr|invoke-webrequest|new-objec
 // Files worth scanning for a lure (docs/pages/source a dev reads or runs).
 const SCAN_EXT = new Set([
   '.md', '.txt', '.html', '.htm', '.mdx', '.rst',
-  '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
+  '.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs',
   '.sh', '.bash', '.ps1', '.bat', '.cmd', '.py', '.lua', '.luau', '.rbxmx', '.rbxlx',
 ]);
 

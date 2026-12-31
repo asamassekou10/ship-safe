@@ -47,7 +47,11 @@ const PATTERNS = [
   {
     rule: 'MCP_NO_AUTH_TRANSPORT',
     title: 'MCP: Server Without Authentication',
-    regex: /(?:McpServer|Server|createServer)\s*\(\s*\{(?:(?!auth|token|apiKey|bearer|jwt|session|credential).)*\}\s*\)/gs,
+    regex: /(?<![\w$.])(?:McpServer|Server)\s*\(\s*\{(?:(?!auth|token|apiKey|bearer|jwt|session|credential).)*\}\s*\)/gs,
+    // A server reached over stdio has no caller to authenticate. This is about
+    // one that listens on the network, in a file with no sign of a check.
+    isCodeMatch: ({ source }) => /StreamableHTTP|SSEServerTransport|WebSocketServerTransport|transport\s*[:=]\s*["'](?:http|sse|streamable)/i.test(source)
+      && !/\b(?:require|verify|check|validate)?_?(?:auth(?!ors?\b)\w*|bearer|api_?key|jwt)\b/i.test(source.replace(/\/\*[\s\S]*?\*\/|(?:^|\s)(?:\/\/|#).*$/gm, '')),
     severity: 'critical',
     cwe: 'CWE-306',
     owasp: 'A07:2021',
@@ -239,7 +243,8 @@ export const MCP_CONFIG_FILES = [
 const MCP_SERVER_IMPLEMENTATION_RE = /(?:new\s+McpServer\s*\(|createServer\s*\(|server\.(?:tool|resource|prompt)\s*\(|@(?:server|app)\.(?:tool|resource|route)\b)/i;
 
 function isMcpServerImplementation(content) {
-  return MCP_SERVER_IMPLEMENTATION_RE.test(content);
+  // Every web server calls createServer. An MCP server also says it is one.
+  return MCP_SERVER_IMPLEMENTATION_RE.test(content) && /mcp|modelcontextprotocol|tools\/(?:list|call)/i.test(content);
 }
 
 // Well-known official MCP server packages
@@ -1028,7 +1033,7 @@ export class MCPSecurityAgent extends BaseAgent {
     // ── 1. Scan code files for MCP patterns ──────────────────────────────
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.rb', '.go'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.py', '.rb', '.go'].includes(ext);
     });
 
     for (const file of codeFiles) {

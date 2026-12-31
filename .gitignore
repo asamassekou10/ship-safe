@@ -293,3 +293,5 @@ webapp/public/.DS_Store
 
 # Benchmark corpus checkouts (pinned in corpus.json, fetched with --clone)
 benchmarks/*/corpus-src/
+benchmarks/hermes-source/source/
+benchmarks/real-apps/source/

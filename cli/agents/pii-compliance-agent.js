@@ -24,6 +24,16 @@ import { BaseAgent, createFinding } from './base-agent.js';
 // PII COMPLIANCE PATTERNS
 // =============================================================================
 
+/** Numbers payment providers publish for testing. They charge nobody. */
+const TEST_CARDS = new Set(['4111111111111111', '4242424242424242', '4000056655665556', '4000000000000002', '4012888888881881', '5555555555554444', '5105105105105100', '5200828282828210', '6011111111111117', '6011000990139424']);
+
+/** The checksum every card number carries. */
+function passesLuhn(value) {
+  const digits = value.replace(/\D/g, '').split('').reverse().map(Number);
+  const sum = digits.reduce((total, d, i) => total + (i % 2 ? (d * 2 > 9 ? d * 2 - 9 : d * 2) : d), 0);
+  return sum % 10 === 0;
+}
+
 const PATTERNS = [
   // ── PII in Logging ───────────────────────────────────────────────────────
   {
@@ -38,7 +48,7 @@ const PATTERNS = [
     // *absence* of an address, read as one being logged. And `dob` had no
     // boundary, so `console.log("adobe upload finished")` reported too.
     regex: /console\.(?:log|info|warn|error|debug)\s*\((?:[\s\S]{0,100}[.[{(,]\s*)?['"`]?(?:email|password|ssn|social_?security|credit_?card|phone_?number|date_?of_?birth|dob|passport|national_?id|driver_?license)\b/gi,
-    severity: 'high',
+    severity: 'medium',
     cwe: 'CWE-532',
     owasp: 'A09:2021',
     description: 'PII fields logged to console. Log output may be stored in log aggregation services, exposing sensitive user data.',
@@ -48,7 +58,7 @@ const PATTERNS = [
     rule: 'PII_IN_LOGGER',
     title: 'Privacy: PII in Structured Logger',
     regex: /(?:logger|winston|pino|bunyan|morgan)\.(?:info|warn|error|debug|log)\s*\([\s\S]{0,200}(?:[.[(]email\b|password|ssn|creditCard|credit_card|phoneNumber|phone_number|dateOfBirth|date_of_birth)/g,
-    severity: 'high',
+    severity: 'medium',
     cwe: 'CWE-532',
     owasp: 'A09:2021',
     description: 'PII fields passed to structured logger. These values persist in log storage and may violate data retention policies.',
@@ -94,7 +104,7 @@ const PATTERNS = [
     rule: 'PII_IN_URL_PARAMS',
     title: 'Privacy: PII in URL Query Parameters',
     regex: /(?:url|href|link|redirect|location)\s*[:=][\s\S]{0,100}(?:\?|&)(?:email|phone|ssn|name|address|dob|password)=/gi,
-    severity: 'high',
+    severity: 'medium',
     cwe: 'CWE-598',
     owasp: 'A01:2021',
     description: 'PII passed in URL query parameters. URLs are logged in server access logs, browser history, and CDN logs.',
@@ -104,7 +114,7 @@ const PATTERNS = [
     rule: 'PII_IN_GET_REQUEST',
     title: 'Privacy: PII Sent via GET Request',
     regex: /(?:fetch|axios\.get|http\.get|requests\.get|got\.get)\s*\(\s*(?:`[^`]*\$\{[^}]*(?:email|phone|ssn|password|name|address)[^}]*\}`|.*\+\s*(?:email|phone|ssn|password))/g,
-    severity: 'high',
+    severity: 'medium',
     cwe: 'CWE-598',
     owasp: 'A01:2021',
     description: 'PII interpolated into GET request URLs. GET parameters are visible in logs, referrer headers, and browser history.',
@@ -138,6 +148,8 @@ const PATTERNS = [
     rule: 'PII_SSN_IN_CODE',
     title: 'Privacy: Social Security Number in Source Code',
     regex: /\b\d{3}-\d{2}-\d{4}\b/g,
+    // Numbers that are never given out: 999-99-9999 is how a form shows the format.
+    isCodeMatch: ({ match }) => !/^(?:000|666|9\d\d)-|-00-|-0000$/.test(match[0]),
     severity: 'critical',
     cwe: 'CWE-312',
     owasp: 'A02:2021',
@@ -148,7 +160,10 @@ const PATTERNS = [
   {
     rule: 'PII_CREDIT_CARD_IN_CODE',
     title: 'Privacy: Credit Card Number in Source Code',
-    regex: /\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b/g,
+    regex: /(?<![\d.\w-])(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}(?![\d.\w-])/g,
+    // Sixteen digits are often a coordinate or an id. A card number passes the
+    // Luhn check, and one with a decimal point next to it is a number.
+    isCodeMatch: ({ match }) => passesLuhn(match[0]) && !TEST_CARDS.has(match[0].replace(/\D/g, '')),
     severity: 'critical',
     cwe: 'CWE-312',
     owasp: 'A02:2021',
@@ -455,7 +470,7 @@ export class PIIComplianceAgent extends BaseAgent {
 
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.rb', '.php', '.go', '.java', '.sql'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.py', '.rb', '.php', '.go', '.java', '.sql'].includes(ext);
     });
 
     let findings = [];

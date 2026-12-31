@@ -43,7 +43,7 @@ function largeAudit(format) {
 test('audit emits complete JSON when the report exceeds a pipe buffer', () => {
   const result = largeAudit('--json');
   assert.equal(result.error, undefined, result.error?.message);
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 1, result.stderr); // the fixture has critical findings
   assert.ok(result.stdout.length > 64 * 1024, `expected more than 64 KiB, got ${result.stdout.length}`);
 
   let report;
@@ -59,7 +59,7 @@ test('audit emits complete JSON when the report exceeds a pipe buffer', () => {
 test('audit emits complete SARIF when the report exceeds a pipe buffer', () => {
   const result = largeAudit('--sarif');
   assert.equal(result.error, undefined, result.error?.message);
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 1, result.stderr); // the fixture has critical findings
   assert.ok(result.stdout.length > 64 * 1024, `expected more than 64 KiB, got ${result.stdout.length}`);
 
   let report;

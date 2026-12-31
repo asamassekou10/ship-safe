@@ -1,8 +1,7 @@
 # Fix outcomes: static evidence is not an independent retest
 
-This change introduces fix-outcome `schemaVersion: 2`. It does not change the
-top-level scan-report schema version. Release compatibility must be reviewed
-before publishing; this document describes the proposed change, not npm 11.0.0.
+Fix outcomes use `schemaVersion: 2`. That is separate from the version of the scan
+report itself.
 
 ## Outcome vocabulary
 

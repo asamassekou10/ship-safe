@@ -10,6 +10,16 @@
 import path from 'path';
 import { BaseAgent, createFinding, isInsideJavaScriptNonCode } from './base-agent.js';
 
+/** A call from its name to its closing bracket, across lines. */
+function callText(source, start) {
+  let depth = 0;
+  for (let i = source.indexOf('(', start); i >= 0 && i < Math.min(source.length, start + 2000); i += 1) {
+    if (source[i] === '(') depth += 1;
+    else if (source[i] === ')' && --depth === 0) return source.slice(start, i + 1);
+  }
+  return source.slice(start, start + 2000);
+}
+
 const PATTERNS = [
   // ── JWT Issues ─────────────────────────────────────────────────────────────
   {
@@ -35,7 +45,8 @@ const PATTERNS = [
   {
     rule: 'JWT_NO_EXPIRY',
     title: 'JWT Without Expiration',
-    regex: /jwt\.sign\s*\([^)]*(?!expiresIn|exp)[^)]*\)/g,
+    regex: /\bjwt\.sign\s*\(/g,
+    isCodeMatch: ({ source, sourceOffset }) => !/\bexpiresIn\b|\bexp\b/.test(callText(source, sourceOffset)),
     severity: 'medium',
     cwe: 'CWE-613',
     owasp: 'A07:2021',
@@ -46,13 +57,38 @@ const PATTERNS = [
   {
     rule: 'JWT_VERIFY_DISABLED',
     title: 'JWT Verification Disabled',
-    regex: /jwt\.decode\s*\(/g,
+    langs: ['python'],
+    regex: /\bjwt\.decode\s*\(/g,
+    skipComments: true,
+    // Reading a key id first is ordinary when the same file checks the token.
+    isCodeMatch: ({ source, sourceOffset }) => {
+      const off = /verify_signature["']?\s*[:=]\s*False|\bverify\s*=\s*False/;
+      const own = (text) => text.slice(0, 400).split(/\n\s*\n/)[0];
+      return off.test(own(source.slice(sourceOffset)))
+        && !source.split(/\bjwt\.decode\s*\(/).slice(1).some((call) => !off.test(own(call)) && /algorithms\s*=/.test(own(call)));
+    },
+    severity: 'high',
+    cwe: 'CWE-345',
+    owasp: 'A07:2021',
+    description: 'This reads the token without checking its signature, and nothing else in the file checks it. Anyone can write such a token.',
+    fix: 'Pass the key and algorithms=["..."] to jwt.decode(), and leave verify_signature on',
+  },
+  {
+    rule: 'JWT_VERIFY_DISABLED',
+    title: 'JWT Verification Disabled',
+    regex: /\bjwt\.decode\s*\(/g,
+    // In JavaScript decode() never checks the signature. PyJWT's decode() does,
+    // unless it is told not to.
+    isCodeMatch: ({ source }) => {
+      const python = /\b(?:import\s+jwt|from\s+jwt|from\s+jose|def\s+\w+\()/.test(source);
+      return !python;
+    },
     severity: 'high',
     cwe: 'CWE-345',
     owasp: 'A07:2021',
     confidence: 'medium',
     description: 'jwt.decode() does not verify the signature. Use jwt.verify() for authentication.',
-    fix: 'Use jwt.verify(token, secret) instead of jwt.decode(token)',
+    fix: 'Check the signature: jwt.verify(token, secret) in JavaScript, or drop the option that turns verification off in Python',
   },
 
   // ── Cookie Security ────────────────────────────────────────────────────────
@@ -81,7 +117,11 @@ const PATTERNS = [
   {
     rule: 'COOKIE_NO_SECURE',
     title: 'Cookie Missing secure Flag',
-    regex: /(?:res\.cookie|setCookie)\s*\([^)]*(?:httpOnly|domain)[^)]*(?!secure)/gi,
+    regex: /(?:res\.cookie|setCookie)\s*\(/gi,
+    isCodeMatch: ({ source, sourceOffset }) => {
+      const call = callText(source, sourceOffset);
+      return /httpOnly|domain/i.test(call) && !/\bsecure\b/i.test(call);
+    },
     skipComments: true,
     severity: 'medium',
     cwe: 'CWE-614',
@@ -277,7 +317,7 @@ const PATTERNS = [
   {
     rule: 'WEAK_CRYPTO_ECB',
     title: 'Weak Cryptography: ECB Mode',
-    regex: /(?:AES|DES).*ECB|createCipheriv\s*\(\s*['"](?:aes-\d+-ecb|des-ecb)['"]/gi,
+    regex: /\b(?:AES|DES)[\w.\-/ ]{0,20}ECB\b(?!_)|createCipheriv\s*\(\s*['"](?:aes-\d+-ecb|des-ecb)['"]/gi,
     severity: 'high',
     cwe: 'CWE-327',
     owasp: 'A02:2021',
@@ -330,6 +370,7 @@ const PATTERNS = [
   // ── TLS/SSL ────────────────────────────────────────────────────────────────
   {
     rule: 'TLS_REJECT_UNAUTHORIZED',
+    skipComments: true,
     title: 'TLS Certificate Verification Disabled',
     regex: /NODE_TLS_REJECT_UNAUTHORIZED\s*[=:]\s*['"]?0['"]?/g,
     severity: 'critical',
@@ -369,7 +410,7 @@ export class AuthBypassAgent extends BaseAgent {
     const { files } = context;
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.rb', '.php', '.go'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.py', '.rb', '.php', '.go'].includes(ext);
     });
 
     let findings = [];

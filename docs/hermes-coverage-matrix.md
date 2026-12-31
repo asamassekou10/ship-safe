@@ -1,6 +1,8 @@
 # Hermes Agent coverage baseline
 
-Ship Safe 10.0 targets one immutable upstream snapshot:
+Ship Safe pins its Hermes contract to one immutable upstream snapshot, and 12.0
+still uses the one below. The checks themselves also run on the source of Hermes
+Agent v1.1.2 in CI (`npm run benchmark:hermes-source`).
 
 - release: **Hermes Agent v0.21.0**
 - tag: [`v2026.8.31`](https://github.com/NousResearch/hermes-agent/releases/tag/v2026.8.31)
@@ -31,7 +33,7 @@ version number appears at the top of a security document. Concretely:
 
 > **The pinned release, Hermes Agent v0.21.0, is affected by
 > [CVE-2026-71963](https://nvd.nist.gov/vuln/detail/CVE-2026-71963)
-> (`core.fsmonitor`), unpatched at last check on 2026-09-06.**
+> (`core.fsmonitor`). Upstream fixed it in v0.21.1; run that or later.**
 
 Pinning an affected release is the correct thing to do here — moving the pin to
 dodge a CVE would silently invalidate every calibrated fixture and every
@@ -46,6 +48,20 @@ Known vulnerabilities affecting the pinned release are recorded in
 the staleness of the record is visible rather than assumed. That list covers
 only what is *documented*; absence from it is absence of a record, not evidence
 of absence.
+
+## What was checked on a newer release
+
+`npm run benchmark:hermes-source` runs our checks on Hermes Agent v1.1.2
+([`d8778557`](https://github.com/NousResearch/hermes-agent/commit/d8778557d325ba4ad5c7da02ec9717c7e7b72e66))
+and fails if any of this stops being true:
+
+- every `SKILL.md`, plugin manifest and platform adapter in the repository is read
+- every Hermes name a rule matches still exists in its code
+- every finding from a Hermes-specific rule on Hermes's own source has been reviewed by hand
+
+This is not a new baseline. Hermes 1.x moved the Docker, Modal and other remote
+terminal backends out of the core repository and renamed its ACP agent, so the
+terminal and ACP rows below describe v0.21.0 until they are reviewed again.
 
 ## Status definitions
 
@@ -66,7 +82,7 @@ These labels describe Ship Safe's coverage, not Hermes Agent's security.
 | Terminal backends | `tools/environments/**`, `tools/terminal_tool.py`, `tools/code_execution_tool.py`, `hermes_cli/config.py`, `hermes_cli/setup.py` | OS isolation for shell and file operations only | **Partial** | `HERMES_LOCAL_BACKEND_UNTRUSTED_INPUT` and `HERMES_TERMINAL_BACKEND_SCOPE_GAP` correlate the configured backend with an enabled untrusted MCP path that remains in the agent process | Runtime-only CLI/environment overrides, OpenShell session binding, and custom terminal-environment plugins are not resolved statically |
 | ACP | `acp_adapter/**` | Host-user controls for editor IPC | **Partial** | `HERMES_ACP_GATEWAY_EXPOSED` traces an unauthenticated, configured non-loopback WebSocket route to `HermesACPAgent.prompt` and agent tool execution | External reverse proxies, inherited deployment binds, and custom ACP transports are not resolved statically |
 | TUI gateway | `tui_gateway/**`, `ui-tui/**` | Host-user controls for local JSON-RPC IPC | **Partial** | `HERMES_TUI_GATEWAY_EXPOSED` traces an unauthenticated, configured non-loopback WebSocket route through `handle_ws` to the shared dispatcher and its prompt, command, plugin, MCP, and terminal effects | Dynamic bind values, external reverse proxies, and authorization hidden in custom middleware are not resolved statically |
-| Cron | `cron/**`, `tools/cronjob_tools.py` | Job identity, lifecycle, subprocess environment, and effects | **Partial** | Creation/update guard symmetry and run-scoped authority cleanup, plus legacy JavaScript skill-to-prompt detection | Dynamic call targets, third-party scheduler providers, custom persistence layers, and unknown authority wrappers remain unresolved |
+| Cron | `cron/**`, `tools/cronjob_tools.py` | Job identity, lifecycle, subprocess environment, and effects | **Partial** | Creation/update guard symmetry and run-scoped authority cleanup | Dynamic call targets, third-party scheduler providers, custom persistence layers, and unknown authority wrappers remain unresolved |
 | Credential scoping | `tools/environments/local.py`, `tools/code_execution_tool.py`, `tools/credential_files.py`, `cron/scheduler.py` | Filtered flow into lower-trust subprocesses; not containment | **Partial** | Configured credential declarations are correlated to registered project plugins, platform adapters, terminal skills, and persisted cron effects | Dynamic names, indirect registrations, external plugin installations, templated jobs, and unknown wrappers remain unresolved |
 
 No surface is marked fully covered at this baseline. That is deliberate: the
@@ -172,9 +188,8 @@ authority finding.
 Cron remains **Partial** rather than Covered. Static analysis cannot resolve
 dynamically selected call targets, scheduler-provider code outside the
 repository, custom persistence implementations, or project-specific authority
-wrappers it does not recognize. The older `HERMES_CRON_SKILL_INJECTION` rule is
-explicitly scoped to JavaScript and TypeScript callback schedulers; JavaScript-
-shaped strings in Python are not lifecycle evidence.
+wrappers it does not recognize. JavaScript-shaped
+strings in Python are not lifecycle evidence.
 
 ### Credential reachability
 

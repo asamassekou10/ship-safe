@@ -529,7 +529,7 @@ async function autoFixAgentFindings(rootPath, options) { // ship-safe-ignore —
   }
 
   // ── 2. Add httpOnly/secure/sameSite to cookie settings ──────────────
-  const cookieFiles = await fg('**/*.{js,ts,jsx,tsx,mjs}', {
+  const cookieFiles = await fg('**/*.{js,ts,jsx,tsx,mjs,cjs,mts,cts}', {
     cwd: rootPath, absolute: true, ignore: ['**/node_modules/**', '**/dist/**', '**/build/**'],
   });
 
@@ -583,7 +583,7 @@ async function autoFixAgentFindings(rootPath, options) { // ship-safe-ignore —
   }
 
   // ── 4. Replace hardcoded debug settings with env var reference ──── ship-safe-ignore
-  const configFiles = await fg('**/*.{py,js,ts,env.example}', {
+  const configFiles = await fg('**/*.{py,js,ts,mts,cts,env.example}', {
     cwd: rootPath, absolute: true, ignore: ['**/node_modules/**', '**/dist/**', '**/.env'],
   });
 

@@ -49,7 +49,7 @@ const PATTERNS = [
   {
     rule: 'AGENT_UNRESTRICTED_TOOLS',
     title: 'Agent: Unrestricted Tool Access',
-    regex: /(?:tools|actions|capabilities|functions)\s*[:=]\s*(?:\[\s*\.{3}|"all"|'all'|"\*"|'\*'|Object\.keys|getAll|listAll)/g,
+    regex: /\b(?:tools|capabilities|allowed_?tools)\s*[:=]\s*(?:\[\s*\.{3}\s*all\w*|\[?\s*["'](?:all|\*)["']|(?:get|list)_?all_?tools\b)/gi,
     skipComments: true,
     severity: 'critical',
     cwe: 'CWE-269',
@@ -60,7 +60,7 @@ const PATTERNS = [
   {
     rule: 'AGENT_TOOL_NO_CONFIRMATION',
     title: 'Agent: Destructive Tools Without Human Confirmation',
-    regex: /(?:auto_approve|auto_execute)\s*[:=]\s*true|(?:requireConfirmation|confirm|human_in_loop|humanInTheLoop|approval)\s*[:=]\s*false/gi,
+    regex: /\b(?:auto_?approve|auto_?execute)\w*["']?\s*[:=]\s*true\b|\b(?:require_?confirmation|human_in_(?:the_)?loop|humanInTheLoop|require_?approval)["']?\s*[:=]\s*false\b/gi,
     severity: 'high',
     cwe: 'CWE-862',
     owasp: 'A01:2021',
@@ -111,8 +111,9 @@ const PATTERNS = [
   },
   {
     rule: 'AGENT_CREDENTIAL_FORWARDING',
+    skipComments: true,
     title: 'Agent: Credentials Passed Between Tools',
-    regex: /(?:tool|function|action)[\s\S]{0,300}(?:credential|password|secret|token|apiKey|api_key)[\s\S]{0,100}(?:forward|pass|send|share|propagate|next)/gi,
+    regex: /(?:tool|agent|action)[\s\S]{0,300}(?:credential|password|secret|token|apiKey|api_key)[\s\S]{0,100}(?<![a-z])(?:forward|pass|send|share|propagate)(?:s|es|ed|ing|_\w+)?\b/gi,
     severity: 'high',
     cwe: 'CWE-522',
     owasp: 'A07:2021',
@@ -126,7 +127,7 @@ const PATTERNS = [
     rule: 'AGENT_MEMORY_USER_WRITE',
     title: 'Agent: User Input Written to Persistent Memory',
     regex: /(?:memory|context|history|state|knowledge)[\s\S]{0,100}(?:\.append|\.push|\.add|\.set|\.save|\.store|\.write|\.update)\s*\(\s*(?:user|input|message|query|req\.|request\.)/g,
-    severity: 'high',
+    severity: 'medium',
     cwe: 'CWE-472',
     owasp: 'A03:2021',
     description: 'User-controlled content written directly to agent persistent memory. Enables memory poisoning — attacker instructions persist across sessions.',
@@ -171,7 +172,9 @@ const PATTERNS = [
     // form matched 104 times on hermes-agent. Require an actual self-call:
     // the agent invoking its own run/invoke entry point.
     regex: /\b(?:self|this)\s*\.\s*(?:run|invoke|call|execute|step)\s*\(|\b(?:agent|assistant)\s*\.\s*(?:run|invoke|call|execute)\s*\([^)]*\b(?:self|this|agent)\b/g,
-    severity: 'high',
+    // A class that calls its own run() is ordinary. An agent class is the case.
+    isCodeMatch: ({ source }) => /\bclass\s+\w*Agent\b|\b(?:openai|anthropic|langchain|langgraph|crewai|autogen)\b/i.test(source),
+    severity: 'medium',
     cwe: 'CWE-674',
     owasp: 'A04:2021',
     confidence: 'medium',
@@ -195,7 +198,8 @@ const PATTERNS = [
     // within 100 characters of a variable called `result`. The loose version
     // matched `subprocess.run` anywhere near a `result =` binding and fired
     // 329 times on hermes-agent, almost all of it ordinary CLI code.
-    regex: /\b(?:completion|response|output|result|generated)\w*\s*(?:\.\w+)?\s*\.\s*(?:execute|run|send|post|delete|pay|transfer|deploy)\s*\(/g,
+    // `response.send()` answers a web request and `outputs.delete()` edits a map.
+    regex: /\b(?:completion|generated|llm_?(?:output|response|result)|(?:model|agent|ai)_?(?:output|response|result))\w*\s*(?:\.\w+)?\s*\.\s*(?:execute|run|send|post|delete|pay|transfer|deploy)\s*\(|\b(?:response|output|result)\w*\s*(?:\.\w+)?\s*\.\s*(?:execute|pay|transfer|deploy)\s*\(/gi,
     severity: 'high',
     cwe: 'CWE-862',
     owasp: 'A01:2021',
@@ -416,13 +420,13 @@ const AGENT_STRUCTURAL_RULES = [
       // content, so require that shape directly.
       // A tool or function list assigned from untrusted content.
       const assignedFromUntrusted =
-        /\b(?:tools|functions|tool_?definitions|toolSchemas?)\s*[:=]\s*[^\n;]{0,120}\b(?:req\.|request\.|body\.|params\.|query\.|user_?(?:input|message|content)|retrieved|documents?|tool_?results?|completion|response)\b/i.test(content)
+        /\b(?:tools|functions|tool_?definitions|toolSchemas?)\s*[:=]\s*[^\n;]{0,120}(?:\b(?:req|request)\.(?:body|query|params)\b|\buser_?(?:input|message|content)\b|\bretrieved_?\w*\b)/i.test(content)
         || /\b(?:tools|functions)\s*\.\s*(?:push|extend|append|concat)\s*\(\s*[^)\n]{0,80}\b(?:retrieved|documents?|tool_?results?|user_?(?:input|message)|body\.|req\.)\b/i.test(content);
 
       // A tool schema read straight off the request, whatever it is then
       // spliced into.
       const toolShapedUntrustedRead =
-        /\b(?:req|request|body|params|query|ctx)\.[\w.]*tool[\w.]*/i.test(content);
+        /\b(?:req|request)\.(?:body|query|params)\.(?:\w+\.){0,2}(?:available_?)?(?:tools|tool_?(?:definitions?|schemas?|list))\b/i.test(content);
 
       // The Kimi K3 shape: the schema never lands in a `tools` array at all,
       // it is concatenated into a system or developer message. The tool
@@ -620,7 +624,7 @@ export class AgenticSecurityAgent extends BaseAgent {
 
     const codeFiles = files.filter(f => {
       const ext = path.extname(f).toLowerCase();
-      return ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.rb', '.go'].includes(ext);
+      return ['.js', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.py', '.rb', '.go'].includes(ext);
     });
 
     let findings = [];

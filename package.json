@@ -1,6 +1,6 @@
 {
   "name": "ship-safe",
-  "version": "11.4.0",
+  "version": "12.0.0",
   "description": "The independent security agent for AI-written software. A deterministic engine finds issues across application code, AI agents, A2A agent cards, MCP servers, skills, dependencies, CI/CD, and secrets. An investigation layer traces whether each one is real and reports the evidence as JSON and SARIF.",
   "main": "cli/index.js",
   "bin": {
@@ -16,6 +16,8 @@
     "benchmark:fp": "node benchmarks/false-positives/run.mjs",
     "benchmark:apps": "node benchmarks/applications/run.mjs",
     "benchmark:hermes-release": "node benchmarks/hermes-release-evidence/run.mjs",
+    "benchmark:real-apps": "node benchmarks/real-apps/run.mjs",
+    "benchmark:hermes-source": "node benchmarks/hermes-source/run.mjs",
     "benchmark:fp:write": "node benchmarks/false-positives/run.mjs --write",
     "benchmark:corpus:write": "node benchmarks/run.mjs --write",
     "lint": "eslint cli/",
@@ -73,9 +75,7 @@
     "!cli/.ship-safe/",
     "!cli/__tests__/",
     "checklists/",
-    "configs/",
-    "snippets/",
-    "ai-defense/"
+    "configs/"
   ],
   "dependencies": {
     "chalk": "^5.3.0",

@@ -30,7 +30,7 @@
 import fs from 'fs';
 import path from 'path';
 import chalk from 'chalk';
-import { WorkspaceTrustAgent } from '../agents/workspace-trust-agent.js';
+import { UNCHECKED_AGENT_FILES, WorkspaceTrustAgent } from '../agents/workspace-trust-agent.js';
 import { loadAdvisoryTable, resolveReachability, tableAgeDays } from '../utils/agent-advisories.js';
 import { redactLocalPaths } from '../utils/path-redaction.js';
 
@@ -53,6 +53,11 @@ const REVIEW_RULES = new Set([
   'SKILL_RUN_ON_INSTALL',
   'SKILL_RUN_ON_LOAD',
   'WORKSPACE_HERMES_PLUGIN',
+  'WORKSPACE_AGENT_PLUGIN',
+  'WORKSPACE_AGENT_LOOSENED',
+  'WORKSPACE_AGENT_COMMAND_FILE',
+  'SKILL_HOOK',
+  'WORKSPACE_EDITOR_PROGRAM',
 ]);
 
 export async function trustCommand(targetPath = '.', options = {}) {
@@ -141,6 +146,7 @@ function buildReport(rootPath, findings, table, reachability) {
   const age = tableAgeDays(table);
 
   return {
+    schemaVersion: 1,
     version: 1,
     command: 'trust',
     path: rootPath,
@@ -156,6 +162,7 @@ function buildReport(rootPath, findings, table, reachability) {
     checked: [
       '.git/config',
       '.git/config.worktree',
+      'agent instruction files, for hidden text',
       '.git/hooks/',
       '.git/modules/*/config',
       '.git/modules/*/hooks/',
@@ -164,11 +171,12 @@ function buildReport(rootPath, findings, table, reachability) {
       '.envrc',
       'repository-scoped agent hook config',
       'Claude Code settings that run a command',
-      'repository MCP server config',
+      `hooks and MCP servers for ${COVERED_AGENTS.join(', ')}`,
       '.codex/config.toml',
       'agent skills and the scripts they ship',
       'Hermes Agent project plugins, verify recipe and Kanban worker modules',
     ],
+    notChecked: ['source code', 'scripts outside a skill', ...UNCOVERED_AGENTS.map((a) => `${a} settings`)],
     summary: {
       total: findings.length,
       blocking: findings.filter(isBlocking).length,
@@ -195,6 +203,21 @@ function buildReport(rootPath, findings, table, reachability) {
   };
 }
 
+/** Whose hooks and MCP files are read. Kept beside UNCOVERED_AGENTS so both show. */
+const COVERED_AGENTS = ['Claude Code', 'Codex', 'Cursor', 'VS Code and Copilot', 'Gemini CLI', 'Windsurf', 'Roo Code', 'Amazon Q', 'Qwen Code', 'Factory', 'Continue'];
+const UNCOVERED_AGENTS = [...new Set(UNCHECKED_AGENT_FILES.map(([agent]) => agent))];
+
+/** Names on lines that fit a terminal. */
+function wrapNames(names) {
+  const lines = [''];
+  names.forEach((name, i) => {
+    const part = `${name}${i < names.length - 1 ? ',' : '.'}`;
+    if (lines.at(-1).length + part.length > 70) lines.push('');
+    lines[lines.length - 1] += `${lines.at(-1) ? ' ' : ''}${part}`;
+  });
+  return lines.map((l) => `${chalk.gray(`    ${l}`)}\n`).join('');
+}
+
 function renderHuman(rootPath, findings, table, reachability) {
   const out = process.stdout;
 
@@ -203,17 +226,20 @@ function renderHuman(rootPath, findings, table, reachability) {
   if (findings.length === 0) {
     out.write(`${chalk.green('✓')} No execution sinks found.\n\n`);
     out.write(
-      `${chalk.gray('  Checked: .git/config, .git/hooks, .vscode/tasks.json, .devcontainer, .envrc,')}\n` +
-        `${chalk.gray('  .codex/config.toml, repository-scoped agent hooks and settings,')}\n` +
-        `${chalk.gray('  MCP server config, agent skills with their scripts, and Hermes')}\n` +
-        `${chalk.gray('  Agent project files.')}\n\n`
+      `${chalk.gray('  Checked: git settings and hooks, .vscode/tasks.json, .devcontainer, .envrc,')}\n` +
+        `${chalk.gray('  skills with the scripts and programs beside them, and Hermes Agent and')}\n` +
+        `${chalk.gray('  OpenCode project files. Hooks and MCP servers for:')}\n` +
+        wrapNames(COVERED_AGENTS) +
+        `${chalk.gray('  In AGENTS.md, CLAUDE.md and files like them: hidden text, and known ways')}\n` +
+        `${chalk.gray('  to take keys, hide a command or run a download every time.')}\n\n`
     );
     // Saying what was not checked is the difference between a useful pre-flight
-    // and false assurance. This command reads configuration; it has not looked
-    // at a single line of source.
+    // and false assurance.
     out.write(
-      `${chalk.gray('  This checks known shapes only. It does not read other source code or')}\n` +
-        `${chalk.gray('  the scripts hooks run. Run `ship-safe scan` for source code.')}\n\n`
+      `${chalk.gray('  Not checked: what the source code does, or a script nothing here starts (run')}\n` +
+        `${chalk.gray('  `ship-safe audit` for that), and the settings of:')}\n` +
+        wrapNames(UNCOVERED_AGENTS) +
+        `${chalk.gray('  This knows known shapes only. A harmful sentence in plain words can pass.')}\n\n`
     );
     out.write(`${chalk.gray(`  ${tableFooter(table)}`)}\n\n`);
     return;
@@ -240,7 +266,7 @@ function renderHuman(rootPath, findings, table, reachability) {
 
   out.write(`${chalk.bold(critical > 0 ? chalk.red(summary) : summary)}\n`);
   out.write(
-    `${chalk.gray(findings.some((f) => isBlocking(f) && (f.severity === 'critical' || !REVIEW_RULES.has(f.rule)))
+    `${chalk.gray(findings.some((f) => f.severity === 'critical' || (f.severity === 'high' && !REVIEW_RULES.has(f.rule)))
       ? 'Do not open this folder with a coding agent or editor until these are resolved.'
       : findings.some(isBlocking)
       ? 'Read what these run before you open this folder with a coding agent or editor.'
@@ -296,7 +322,7 @@ function wrap(text, indent = 2) {
 function fail(json, message, rootPath) {
   if (json) {
     process.stdout.write(
-      `${JSON.stringify(redactLocalPaths({ version: 1, command: 'trust', path: rootPath, error: message }, rootPath), null, 2)}\n`
+      `${JSON.stringify(redactLocalPaths({ schemaVersion: 1, version: 1, command: 'trust', path: rootPath, error: message }, rootPath), null, 2)}\n`
     );
   } else {
     process.stderr.write(`${chalk.red('Error:')} ${message}\n`);

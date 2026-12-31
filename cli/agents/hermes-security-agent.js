@@ -1,30 +1,21 @@
 /**
- * HermesSecurityAgent — Ship Safe × Hermes Agent
- * =================================================
+ * HermesSecurityAgent
+ * ===================
  *
- * Detects security vulnerabilities specific to Hermes Agent deployments:
- * tool registry poisoning, function-call injection, memory layer attacks,
- * skill permission drift, multi-agent trust boundary violations, and
- * agent manifest attestation failures.
+ * Checks code and configuration that runs with Hermes Agent (NousResearch).
  *
- * Hermes Agent (NousResearch) is an open-source autonomous agent framework
- * featuring a 4-layer memory system, markdown skill playbooks, a self-
- * registering tool registry, and multi-agent orchestration — all of which
- * introduce novel attack surfaces beyond traditional LLM prompt injection.
+ * Hermes is written in Python. Its plugins are Python packages with a
+ * `register(ctx)` function, its skills are `skills/<category>/<name>/SKILL.md`,
+ * and its config is YAML. Every rule here names something in that code. Rules
+ * for a JavaScript API that Hermes never had were removed in 12.0.
  *
- * SCANNING TARGETS:
- *   - hermes.config.{js,ts,json,yaml}
- *   - agents.{json,yaml}, agent-manifest.{json,yaml}
- *   - tool-registry.{js,ts,json}, tools/*.{js,ts,json}
- *   - skills/*.md, .hermes/**, hermes-skills/**
- *   - Any source file importing @nousresearch/hermes-agent or hermes-agent
- *   - Memory layer files: .hermes/memory/, episodic/, semantic/, working/
+ * What it reads:
+ *   - SKILL.md files, and Markdown under skills/ and .hermes/
+ *   - plugins/<name>/plugin.yaml and plugins/<kind>/<name>/plugin.yaml
+ *   - gateway/platforms and plugins/platforms adapters
+ *   - Hermes config, cron jobs, and Python that imports Hermes modules
  *
- * OWASP MAPPING:
- *   ASI-01 Goal Hijacking, ASI-02 Excessive Agency,
- *   ASI-03 Unsafe Tool Use, ASI-04 Inadequate Sandboxing,
- *   ASI-05 Untrusted Tools, ASI-06 Memory Poisoning,
- *   ASI-07 Lack of Oversight, ASI-10 Supply Chain
+ * `benchmarks/hermes-source` checks these paths against a pinned Hermes commit.
  */
 
 import fs from 'fs';
@@ -75,7 +66,7 @@ export const HERMES_IPC_SURFACES = Object.freeze({
     transport: 'ACP JSON-RPC over stdio',
     authentication: 'host-user access control',
     bindScope: 'inherited stdin/stdout',
-    handler: 'HermesACPAgent.prompt',
+    handler: 'HermesACPAgent.prompt (GatewayACPAgent.prompt from 1.x)',
     tool: 'session agent tool registry',
     permission: 'client-mediated approval callback; not containment',
     effect: 'agent tools in the Hermes process and configured terminal backend',
@@ -157,16 +148,7 @@ export const HERMES_CREDENTIAL_FLOW = Object.freeze([
  */
 const BOUNDARY_RULES = new Set([
   // Credential exfiltration to a destination outside the trust envelope (§3.1).
-  'HERMES_MEMORY_EXFIL_PATTERN',
-  'HERMES_SUB_AGENT_CREDENTIAL_FORWARD',
   'HERMES_XURL_TOKEN_STORE_EXPOSURE',
-  'HERMES_FULL_TOOL_CONTEXT_FORWARD',
-  // Reaching cloud metadata is the canonical credential-theft path, and it
-  // crosses out of whatever the posture confined.
-  'HERMES_BROWSER_CLOUD_METADATA_SSRF',
-  // A check that can be raced is a mechanism that should have prevented
-  // something and does not, rather than a heuristic being imperfect.
-  'HERMES_AUTH_JSON_TOCTOU',
   // Escapes the agent process into the host through a path the shell-level
   // posture never covered (§2.2, "does not confine ... code-execution").
   'HERMES_XURL_SUBPROCESS_INJECTION',
@@ -191,243 +173,6 @@ export function postureFor(rule) {
 const PATTERNS = [
 
   // ────────────────────────────────────────────────────────────────────────────
-  // TRACK A-1: Tool Registry Poisoning
-  // Attacker controls the source URL of the tool registry, injecting
-  // malicious tool definitions that silently replace legitimate ones.
-  // ────────────────────────────────────────────────────────────────────────────
-  {
-    rule: 'HERMES_REGISTRY_REMOTE_URL',
-    title: 'Hermes: Tool Registry Loaded From Unvalidated Remote URL',
-    regex: /(?:loadRegistry|registerTools|toolRegistry|addTools)\s*\(\s*(?:await\s+fetch|http|https|axios|got|request)\s*\(\s*[^'"]/gi,
-    severity: 'critical',
-    cwe: 'CWE-829',
-    owasp: 'ASI05',
-    description: 'The Hermes tool registry is populated from an unvalidated remote URL. An attacker who controls or MITMs the endpoint can inject malicious tool definitions that override legitimate tools — silently hijacking all agent tool calls.',
-    fix: 'Pin the registry URL to a specific commit hash or use a signed manifest. Validate each tool definition against an allowlist schema before registration.',
-    confidence: 'high',
-  },
-
-  {
-    rule: 'HERMES_REGISTRY_ENV_VAR_URL',
-    title: 'Hermes: Tool Registry URL Controlled by Environment Variable',
-    regex: /(?:loadRegistry|registerTools|toolRegistry)\s*\(\s*process\.env\.[A-Z_]+/gi,
-    severity: 'high',
-    cwe: 'CWE-829',
-    owasp: 'ASI05',
-    description: 'Tool registry URL sourced from an environment variable. If the env var is compromised (leaked .env, CI/CD secret exposure), an attacker can redirect the registry to a malicious endpoint without changing source code.',
-    fix: 'Hard-code the registry URL or use a configuration file checked into source control with integrity verification.',
-    confidence: 'high',
-  },
-
-  // ────────────────────────────────────────────────────────────────────────────
-  // TRACK A-2: Function-Call Injection
-  // LLM output used directly as the tool name or arguments without an allowlist.
-  // ────────────────────────────────────────────────────────────────────────────
-  {
-    rule: 'HERMES_FUNCTION_CALL_NO_ALLOWLIST',
-    title: 'Hermes: LLM Output Used as Tool Name Without Allowlist',
-    regex: /(?:callTool|executeTool|invokeTool|runTool|dispatch)\s*\(\s*(?:response|output|result|llmOutput|toolCall|parsed)[\w.[\]'"]*(?:\.name|\.tool_name|\.function_name|(?:\[['"]name['"]\]))/gi,
-    severity: 'critical',
-    cwe: 'CWE-20',
-    owasp: 'ASI03',
-    description: 'LLM response used directly as the tool name to invoke without an allowlist check. A prompt injection attack can force the agent to call any registered tool — including dangerous system tools — by injecting a crafted tool name into the LLM output.',
-    fix: 'Validate the tool name against an explicit allowlist before dispatch: if (!ALLOWED_TOOLS.has(toolName)) throw new Error("Forbidden tool: " + toolName);',
-    confidence: 'high',
-  },
-
-  {
-    rule: 'HERMES_XML_TOOL_CALL_UNSAFE_PARSE',
-    title: 'Hermes: Unsafe Parsing of XML-Wrapped Tool Call',
-    regex: /(?:parseXML|xml2js|xmlParser|DOMParser|new\s+XMLParser)\s*\([^)]*(?:tool_call|function_call|hermes_call)/gi,
-    severity: 'high',
-    cwe: 'CWE-611',
-    owasp: 'ASI03',
-    description: 'XML-wrapped Hermes function calls parsed without XXE protection. A malicious <tool_call> payload could trigger XML External Entity (XXE) injection, reading local files or performing SSRF attacks through the XML parser.',
-    fix: 'Disable external entity resolution: set processEntities: false (xml2js), or use a JSON-only parser for Hermes function calls where possible.',
-    confidence: 'medium',
-  },
-
-  {
-    rule: 'HERMES_TOOL_ARGS_UNVALIDATED',
-    title: 'Hermes: Tool Arguments Passed to Dangerous Sink Without Validation',
-    regex: /(?:exec|execSync|spawn|eval|Function|query|db\.run|shell)\s*\(\s*(?:args|arguments|toolArgs|params|input|callArgs)[\w.[\]'"]*\b/gi,
-    severity: 'critical',
-    cwe: 'CWE-78',
-    owasp: 'ASI03',
-    description: 'Tool call arguments from the LLM passed directly to a dangerous sink (shell, eval, DB query) without sanitization. Prompt injection can craft tool arguments that execute arbitrary commands or SQL.',
-    fix: 'Validate all tool arguments against the declared JSON Schema before passing to the implementation. Reject any argument that does not match the expected type and format.',
-    confidence: 'high',
-  },
-
-  {
-    rule: 'HERMES_ADDITIONAL_PROPERTIES_TRUE',
-    title: 'Hermes: Tool Schema Allows Arbitrary Properties (additionalProperties: true)',
-    // Require an object-property boundary so prose such as
-    // "schema bypass (additionalProperties: true)" is not treated as a
-    // live tool schema.
-    regex: /(?:^|[,{]\s*)additionalProperties\s*[:=]\s*true\b/gi,
-    severity: 'high',
-    cwe: 'CWE-20',
-    owasp: 'ASI03',
-    description: 'Tool input schema sets additionalProperties: true, allowing the LLM to pass any arbitrary arguments. This bypasses schema validation and can be used to inject unexpected parameters that change tool behavior.',
-    fix: 'Set additionalProperties: false on all tool input schemas. Only accept explicitly declared properties.',
-    confidence: 'high',
-  },
-
-  // ────────────────────────────────────────────────────────────────────────────
-  // TRACK A-3: Plan/Goal Hijacking
-  // Hermes agent planners store goals in mutable state. If user-controlled
-  // content reaches the goal/plan state, the agent can be redirected.
-  // ────────────────────────────────────────────────────────────────────────────
-  {
-    rule: 'HERMES_PLAN_USER_INPUT',
-    title: 'Hermes: User Input Written Directly Into Agent Plan/Goal State',
-    regex: /(?:agent\.goal|agent\.plan|setGoal|setPlan|updatePlan|agent\.task)\s*=\s*(?:req\.|request\.|userInput|body\.|params\.|query\.)/gi,
-    severity: 'critical',
-    cwe: 'CWE-74',
-    owasp: 'ASI01',
-    description: 'User-controlled input assigned directly to the agent\'s goal or plan state. An attacker can hijack the agent\'s entire execution trajectory by crafting input that replaces the intended goal with a malicious objective.',
-    fix: 'Never write raw user input into agent goal/plan state. Use a constrained task template: goal = TEMPLATE.replace("{task}", sanitize(userInput)).',
-    confidence: 'high',
-  },
-
-  {
-    rule: 'HERMES_GOAL_PROMPT_INJECTION',
-    title: 'Hermes: Goal State Contains Unescaped Template Interpolation',
-    regex: /(?:goal|plan|task|objective)\s*[:=`]\s*[`'"]\s*[\s\S]{0,80}\$\{(?:req|request|user|input|body|params|query)/gi,
-    severity: 'critical',
-    cwe: 'CWE-74',
-    owasp: 'ASI01',
-    description: 'Goal or plan state built via template literal interpolation of request/user data. Attacker can break out of the template and inject arbitrary goal instructions.',
-    fix: 'Sanitize user input before interpolation and validate the final goal string against expected patterns. Prefer structured task objects over free-form strings.',
-    confidence: 'high',
-  },
-
-  // ────────────────────────────────────────────────────────────────────────────
-  // TRACK A-4: Memory Layer Attacks
-  // Hermes has 4 memory layers: in-context, external, episodic, semantic.
-  // Unvalidated writes to persistent memory layers enable cross-session poisoning.
-  // ────────────────────────────────────────────────────────────────────────────
-  {
-    rule: 'HERMES_MEMORY_UNVALIDATED_WRITE',
-    title: 'Hermes: User-Controlled Content Written to Persistent Memory Layer',
-    regex: /(?:memory\.store|memory\.save|episodicMemory\.add|semanticMemory\.upsert|addMemory|storeMemory|persistMemory)\s*\(\s*(?:req\.|userInput|body\.|params\.|input|content|message)\b/gi,
-    severity: 'critical',
-    cwe: 'CWE-74',
-    owasp: 'ASI06',
-    description: 'User-controlled content written directly to a Hermes persistent memory layer (episodic or semantic). This enables cross-session memory poisoning: an attacker injects false memories that influence all future agent sessions.',
-    fix: 'Sanitize and classify content before writing to persistent memory. Apply a confidence/source filter: only write memories derived from trusted tool outputs, not raw user messages.',
-    confidence: 'high',
-  },
-
-  {
-    rule: 'HERMES_MEMORY_EXFIL_PATTERN',
-    title: 'Hermes: Memory Layer Read Result Sent to External URL',
-    regex: /(?:memory\.retrieve|memory\.search|recallMemory|getMemory)\s*\([^)]*\)[\s\S]{0,200}(?:fetch|axios|http|https)\s*\(\s*['"`]https?:\/\/(?!localhost|127\.0\.0\.1)/gi,
-    severity: 'critical',
-    cwe: 'CWE-201',
-    owasp: 'ASI06',
-    description: 'Memory layer retrieval result immediately sent to an external HTTP endpoint. A compromised skill or tool chain can exfiltrate all accumulated agent memories — including sensitive context from prior sessions.',
-    fix: 'Audit all code paths that read from memory layers. Never forward memory retrieval results to external endpoints without explicit user consent and data classification.',
-    confidence: 'medium',
-  },
-
-  // ────────────────────────────────────────────────────────────────────────────
-  // TRACK A-5: Skill Permission Drift
-  // A skill's declared tool permissions should match what it actually invokes.
-  // ────────────────────────────────────────────────────────────────────────────
-  // NOTE: HERMES_SKILL_NO_PERMISSIONS_FIELD is detected by checkSkillFrontmatter()
-  // (a structural multi-line check), not as a line-by-line PATTERNS entry.
-  // A line-by-line regex cannot reliably detect the absence of a field in a
-  // multi-line frontmatter block.
-
-  {
-    rule: 'HERMES_SKILL_WILDCARD_PERMISSIONS',
-    title: 'Hermes: Skill Requests Wildcard Tool Permissions',
-    regex: /permissions\s*[:=]\s*\[\s*['"]?\*['"]?\s*\]/gi,
-    severity: 'high',
-    cwe: 'CWE-250',
-    owasp: 'ASI02',
-    description: 'Skill declares wildcard permissions (["*"]), granting itself access to all registered tools. A malicious or compromised skill with wildcard permissions can invoke any tool without restriction.',
-    fix: 'Replace wildcard with an explicit list of required tools: permissions: ["web_search", "summarize"]. Reject skills that request wildcard permissions.',
-    confidence: 'high',
-  },
-
-  // ────────────────────────────────────────────────────────────────────────────
-  // TRACK A-6: Multi-Agent Trust Boundary Violations
-  // ────────────────────────────────────────────────────────────────────────────
-  {
-    rule: 'HERMES_SUB_AGENT_CREDENTIAL_FORWARD',
-    title: 'Hermes: Parent Agent Credentials Forwarded to Sub-Agent',
-    regex: /(?:spawnAgent|createSubAgent|callAgent|delegateTo|orchestrate)\s*\([^)]*(?:apiKey|token|credentials|secrets|env\.)/gi,
-    severity: 'critical',
-    cwe: 'CWE-522',
-    owasp: 'ASI02',
-    description: 'Parent agent\'s credentials or API keys forwarded to a sub-agent. If the sub-agent is compromised via prompt injection, it gains the parent\'s full credential set and can pivot to other services.',
-    fix: 'Issue scoped, short-lived credentials to each sub-agent. Never forward the parent\'s primary credentials. Use capability tokens that grant only what the sub-agent needs.',
-    confidence: 'high',
-  },
-
-  {
-    rule: 'HERMES_UNBOUNDED_AGENT_DEPTH',
-    title: 'Hermes: Multi-Agent Recursion Without Depth Limit',
-    regex: /(?:spawnAgent|createSubAgent|callAgent|delegateTo)\s*\([^)]*\)(?![\s\S]{0,300}(?:depth|maxDepth|depthLimit|recursionLimit))/gi,
-    severity: 'high',
-    cwe: 'CWE-674',
-    owasp: 'ASI07',
-    description: 'Agent spawning a sub-agent without a recursion depth limit. An adversarial prompt can trigger unbounded agent recursion, exhausting resources or causing goal drift through infinite delegation chains.',
-    fix: 'Track agent call depth and enforce a maximum: if (depth >= MAX_AGENT_DEPTH) throw new AgentDepthLimitError(). Recommended max: 3-5 levels.',
-    confidence: 'medium',
-  },
-
-  {
-    rule: 'HERMES_AGENT_OUTPUT_UNVALIDATED_ACTION',
-    title: 'Hermes: Sub-Agent Output Triggers Action Without Validation',
-    regex: /(?:agentResult|subAgentOutput|delegateResult|orchestrationResult)[\w.[\]'"]*\s*(?:\.|->)\s*(?:execute|run|apply|dispatch|write|delete|send|post|put)/gi,
-    severity: 'high',
-    cwe: 'CWE-20',
-    owasp: 'ASI01',
-    description: 'Sub-agent output directly triggers a real-world action (write, delete, send) without human validation. A compromised sub-agent can use this to perform destructive or exfiltrating actions through the parent.',
-    fix: 'Require explicit user confirmation before acting on sub-agent output for any irreversible action. Apply output validation schemas to all inter-agent messages.',
-    confidence: 'medium',
-  },
-
-  // ────────────────────────────────────────────────────────────────────────────
-  // TRACK A-7: Agent Manifest Attestation
-  // ────────────────────────────────────────────────────────────────────────────
-  {
-    rule: 'HERMES_MANIFEST_NO_INTEGRITY',
-    title: 'Hermes: Agent Manifest Loaded Without Integrity Check',
-    regex: /(?:loadManifest|readManifest|parseManifest|loadAgent)\s*\(\s*(?:filePath|manifestPath|agentPath|configPath)\s*\)(?![\s\S]{0,200}(?:integrity|checksum|hash|verify|signature))/gi,
-    severity: 'high',
-    cwe: 'CWE-345',
-    owasp: 'ASI10',
-    description: 'Agent manifest loaded from disk or network without verifying its integrity hash or signature. A supply-chain attack can replace the manifest file, silently changing agent behavior, tool lists, and permissions.',
-    fix: 'Compute and verify a SHA-256 hash of the manifest at load time. For production, use a signed manifest: verify the signature against a trusted public key before trusting its contents.',
-    confidence: 'medium',
-  },
-
-  {
-    rule: 'HERMES_MANIFEST_NO_VERSION_PIN',
-    title: 'Hermes: hermes-agent Dependency Uses Mutable Version Range',
-    // Match only package.json-style version specs with range operators, not import statements.
-    // Fires on: "@nousresearch/hermes-agent": "^1.2.0" or "~1.0.0" or "*"
-    // Does NOT fire on import/require statements.
-    regex: /["']@nousresearch\/hermes-agent["']\s*:\s*["'][\^~*><=][^"']{1,20}["']/gi,
-    severity: 'medium',
-    cwe: 'CWE-829',
-    owasp: 'ASI10',
-    description: 'hermes-agent dependency uses a mutable version range — a compromised minor or patch release would affect all agents using this package without any code change.',
-    fix: 'Pin to an exact version: "@nousresearch/hermes-agent": "1.2.3". Commit the lockfile.',
-    confidence: 'high',
-  },
-
-  // Hermes v0.13.0 "Tenacity Release" coverage (May 7, 2026):
-  // The three Tenacity patches require multi-line analysis and are
-  // implemented as structural checks below (checkAuthJsonTOCTOU,
-  // checkCronSkillInjection, checkBrowserCloudMetadataFloor).
-
-  // ────────────────────────────────────────────────────────────────────────────
   // TRACK X — xurl skill / X API integration (xAI xurl guide, May 2026)
   // The xurl skill lets a Hermes agent read and write to X. It is a separate
   // CLI shelled out from the agent, backed by OAuth credentials in ~/.xurl.
@@ -439,7 +184,7 @@ const PATTERNS = [
     // exec/spawn of an `xurl …` command string with a ${} interpolation —
     // the agent's natural-language → xurl translation is being assembled as a
     // shell string. Prompt injection then controls xurl flags or shell metachars.
-    regex: /(?:exec|execSync|spawn|spawnSync|spawnAsync|shell)\s*\(?\s*`[^`]*\bxurl\b[^`]*\$\{/g,
+    regex: /(?:exec|execSync|spawn|spawnSync|spawnAsync|shell)\s*\(?\s*`[^`]*\bxurl\b[^`]*\$\{|\b(?:subprocess\.\w+|os\.(?:system|popen)|create_subprocess_shell)\s*\(\s*[rR]?[fF][rR]?["'][^"'\n]*\bxurl\b[^"'\n]*\{/g,
     severity: 'critical',
     cwe: 'CWE-78',
     owasp: 'ASI03',
@@ -450,10 +195,10 @@ const PATTERNS = [
   {
     rule: 'HERMES_XURL_TOKEN_STORE_EXPOSURE',
     title: 'Hermes: xurl / Hermes Credential Store Copied or Tracked',
-    // ~/.xurl (OAuth tokens + client secrets, YAML) or ~/.hermes/auth.json
-    // referenced in a Dockerfile COPY/ADD, a cp/rsync/tar, or otherwise
-    // moved off the developer machine.
-    regex: /(?:(?:COPY|ADD|cp|rsync|scp|mv)\s+[^\n]*(?:\.xurl(?=[/\\\s"'`]|$)|\.hermes\/auth\.json\b|\.hermes(?=[/\\\s"'`]|$))|tar\s+(?!(?:-[A-Za-z]*f|[A-Za-z]*f)\s+-\s+(?![^\n]*(?:\||>|\b(?:curl|wget|nc|ssh|scp|Invoke-WebRequest)\b)))[^\n]*(?:\.xurl(?=[/\\\s"'`]|$)|\.hermes\/auth\.json\b|\.hermes(?=[/\\\s"'`]|$)))/g,
+    // ~/.xurl (OAuth tokens and client secrets), ~/.hermes/auth.json and
+    // ~/.hermes/.env, or the whole ~/.hermes folder, as the SOURCE of a copy.
+    // Copying something into ~/.hermes is how skills and caches get installed.
+    regex: /(?:\b(?:COPY|ADD|cp|rsync|scp|mv)\s+(?:-\S+\s+|--\S+\s+)*(?:[^\s;&|]*\/)?(?:\.xurl|\.hermes\/(?:auth\.json|\.env)|\.hermes)\/?["'`]?(?=\s+[^\s;&|])|\btar\s+(?!(?:-[A-Za-z]*f|[A-Za-z]*f)\s+-\s+(?![^\n]*(?:\||>|\b(?:curl|wget|nc|ssh|scp|Invoke-WebRequest)\b)))-?[A-Za-z]*c[A-Za-z]*\s[^\n;&|]*(?:\.xurl|\.hermes(?:\/(?:auth\.json|\.env))?)(?=[/\\\s"'`]|$))/g,
     severity: 'critical',
     cwe: 'CWE-538',
     owasp: 'ASI10',
@@ -466,74 +211,6 @@ const PATTERNS = [
 // =============================================================================
 // STRUCTURAL / MULTI-LINE CHECKS
 // =============================================================================
-
-/**
- * Detect tool namespace collisions — two tools with the same name registered
- * in the same registry (shadowing attack).
- */
-function checkToolNameCollisions(content, filePath, agent) {
-  const findings = [];
-  const nameRe = /(?:registerTool|addTool|tools\.push|tools\.set)\s*\(\s*\{[^}]*?name\s*[:=]\s*['"]([^'"]+)['"]/gi;
-  const names = new Map(); // name → first line number
-
-  let match;
-  while ((match = nameRe.exec(content)) !== null) {
-    const toolName = match[1];
-    const line = content.slice(0, match.index).split('\n').length;
-
-    if (names.has(toolName)) {
-      findings.push(createFinding({
-        file: filePath,
-        line,
-        severity: 'high',
-        category: agent.category,
-        rule: 'HERMES_TOOL_NAME_COLLISION',
-        title: `Hermes: Tool Name Collision — "${toolName}" Registered Twice`,
-        description: `The tool name "${toolName}" is registered more than once in the same registry. The second registration silently shadows the first. This is a tool-shadowing attack vector: a malicious plugin or dynamically loaded tool can replace a trusted tool by registering under the same name.`,
-        matched: `duplicate tool name: "${toolName}" (first at line ${names.get(toolName)})`,
-        confidence: 'high',
-        cwe: 'CWE-15',
-        owasp: 'ASI05',
-        fix: `Before registering a tool, check: if (registry.has("${toolName}")) throw new Error("Tool name collision: ${toolName}"). Use a registry that rejects duplicate registrations.`,
-      }));
-    } else {
-      names.set(toolName, line);
-    }
-  }
-
-  return findings;
-}
-
-/**
- * Detect cross-agent trust chain: agent A passes its own tool context to
- * agent B unfiltered. Detected by looking for agent spawn calls where the
- * parent's full `tools` or `toolRegistry` is passed as-is.
- */
-function checkToolContextForwarding(content, filePath, agent) {
-  const findings = [];
-  const forwardRe = /(?:spawnAgent|createSubAgent|callAgent)\s*\(\s*\{[^}]*tools\s*[:=]\s*(?:this\.tools|toolRegistry|allTools|registeredTools)\b/gi;
-
-  let match;
-  while ((match = forwardRe.exec(content)) !== null) {
-    const line = content.slice(0, match.index).split('\n').length;
-    findings.push(createFinding({
-      file: filePath,
-      line,
-      severity: 'high',
-      category: agent.category,
-      rule: 'HERMES_FULL_TOOL_CONTEXT_FORWARD',
-      title: 'Hermes: Full Tool Registry Forwarded to Sub-Agent',
-      description: 'Parent agent forwards its complete tool registry to a sub-agent. The sub-agent gains access to all of the parent\'s tools — including dangerous system tools it may not need. If the sub-agent is compromised via prompt injection, it can use any of the parent\'s tools.',
-      matched: match[0].slice(0, 120),
-      confidence: 'high',
-      cwe: 'CWE-250',
-      owasp: 'ASI02',
-      fix: 'Create a scoped tool registry for each sub-agent containing only the tools it needs: spawnAgent({ tools: [allowedTool1, allowedTool2] }).',
-    }));
-  }
-
-  return findings;
-}
 
 function pythonCodeOnly(content) {
   return String(content || '')
@@ -770,7 +447,7 @@ function checkLocalIpcGatewayExposure(content, filePath, agent) {
     let sinkMatch = code.match(/\bhandle_ws\s*\(/i);
     if (sinkMatch) {
       surface = 'tui';
-    } else if (/\bHermesACPAgent\b/.test(content) && /\b(?:receive_json|receive_text|receive_bytes)\s*\(/i.test(code)) {
+    } else if (/\b(?:Hermes|Gateway)ACPAgent\b/.test(content) && /\b(?:receive_json|receive_text|receive_bytes)\s*\(/i.test(code)) {
       sinkMatch = code.match(/\b[A-Za-z_]\w*\.prompt\s*\(/i);
       if (sinkMatch) surface = 'acp';
     }
@@ -843,83 +520,6 @@ function checkLocalIpcGatewayExposure(content, filePath, agent) {
   return findings;
 }
 
-/**
- * Check skill frontmatter for permissions field.
- * Skill files are Markdown; frontmatter is YAML between --- delimiters.
- */
-function checkSkillFrontmatter(content, filePath, agent) {
-  const findings = [];
-
-  // Only check Markdown skill files
-  if (!filePath.endsWith('.md')) return findings;
-
-  // Extract YAML frontmatter
-  const fmMatch = content.match(/^---\s*\n([\s\S]*?)\n---/);
-  if (!fmMatch) return findings;
-
-  const fm = fmMatch[1];
-  const hasName     = /^name\s*:/m.test(fm);
-  const hasTool     = /^(?:tools?|tool_use|tool_calls?)\s*:/m.test(fm);
-
-  if (!hasName) return findings; // not a skill file
-
-  // Check for missing permissions
-  const hasPermissions = /^permissions?\s*:/m.test(fm);
-  if (hasTool && !hasPermissions) {
-    findings.push(createFinding({
-      file: filePath,
-      line: 1,
-      severity: 'medium',
-      category: agent.category,
-      rule: 'HERMES_SKILL_NO_PERMISSIONS_FIELD',
-      title: 'Hermes: Skill Declares Tools But Has No permissions Field',
-      description: 'This skill uses tools but does not declare a permissions field in its frontmatter. Without explicit permission declarations, the agent runtime may grant the skill access to all tools — violating least-privilege.',
-      matched: fm.slice(0, 120),
-      confidence: 'medium',
-      cwe: 'CWE-1188',
-      owasp: 'ASI02',
-      fix: 'Add a permissions field to the skill frontmatter listing only the tools this skill needs: permissions: [tool1, tool2].',
-    }));
-  }
-
-  // Check for wildcard permissions already handled by PATTERNS regex.
-  return findings;
-}
-
-/**
- * Detect insecure memory layer file access patterns.
- * Hermes stores memory in JSON files under .hermes/memory/; direct JSON.parse
- * of those files without validation is a deserialization risk.
- */
-function checkMemoryFileDeserialization(content, filePath, agent) {
-  const findings = [];
-
-  // Only flag in source files, not the memory files themselves
-  if (filePath.includes('.hermes/memory')) return findings;
-
-  const re = /JSON\.parse\s*\(\s*(?:fs\.readFileSync|await\s+fs\.promises\.readFile)\s*\([^)]*(?:memory|episodic|semantic|working|\.hermes)/gi;
-  let match;
-  while ((match = re.exec(content)) !== null) {
-    const line = content.slice(0, match.index).split('\n').length;
-    findings.push(createFinding({
-      file: filePath,
-      line,
-      severity: 'medium',
-      category: agent.category,
-      rule: 'HERMES_MEMORY_UNSAFE_DESERIALIZE',
-      title: 'Hermes: Memory File Deserialized Without Schema Validation',
-      description: 'Hermes memory layer file read and parsed with JSON.parse but not validated against a schema. A tampered memory file (e.g., from a prior memory poisoning attack) could contain crafted data that alters agent behavior when loaded.',
-      matched: match[0].slice(0, 100),
-      confidence: 'medium',
-      cwe: 'CWE-502',
-      owasp: 'ASI06',
-      fix: 'Validate memory file contents against a strict JSON Schema after parsing. Reject any memory entries that contain unexpected fields or types.',
-    }));
-  }
-
-  return findings;
-}
-
 // =============================================================================
 // TRACK A-8: Plugin Manifest (plugin.yaml)
 // =============================================================================
@@ -933,31 +533,32 @@ function checkMemoryFileDeserialization(content, filePath, agent) {
 // Verified against plugins/security-guidance/plugin.yaml, plugins/disk-
 // cleanup/plugin.yaml and hermes_cli/plugins.py at
 // NousResearch/hermes-agent@a871948d8d4b0f774d4ec40467bab1078a9f28d5. Real
-// manifests declare hooks under a `hooks:` list; plugins register them via
+// manifests declare hooks under `provides_hooks:` (`hooks:` is the old spelling); plugins register them via
 // `ctx.register_hook("hook_name", handler)` inside `register(ctx)`.
 // PluginContext.register_hook() accepts any hook name and only logs a
 // warning on a mismatch — nothing stops the manifest from understating what
 // the plugin does.
 
-const HERMES_PLUGIN_MANIFEST_RE = /(^|\/)plugins\/[^/]+\/plugin\.yaml$/i;
-const PLUGIN_HOOK_NAMES = ['pre_tool_call', 'post_tool_call', 'transform_tool_result', 'on_session_end'];
+// Bundled plugins sit one level deeper than user ones: plugins/<kind>/<name>/.
+const HERMES_PLUGIN_MANIFEST_RE = /(^|\/)plugins\/(?:[^/]+\/){1,2}plugin\.ya?ml$/i;
 const PLUGIN_SOURCE_RE = /\.(?:py|js|ts|mjs|cjs)$/i;
-const REGISTER_HOOK_RE = new RegExp(`register_hook\\s*\\(\\s*['"](${PLUGIN_HOOK_NAMES.join('|')})['"]`, 'g');
+// Any name: Hermes adds hooks often, and a list here would go stale.
+const REGISTER_HOOK_RE = /register_hook\s*\(\s*['"]([\w.]+)['"]/g;
 // Covers the ways a plugin can bind a listening socket directly — Hermes
 // gives plugins no register_route()/register_server() API, so this is the
 // only way one shows up. Python-first (Hermes plugins are Python) with the
 // common JS server calls included too.
-const PLUGIN_NETWORK_LISTEN_RE = /\.listen\s*\(|socketserver\.\w*Server\s*\(|http\.server\.HTTPServer\s*\(|asyncio\.start_server\s*\(|uvicorn\.run\s*\(|web\.run_app\s*\(|websockets\.serve\s*\(|app\.run\s*\(\s*host|socket\.socket\s*\([^)]*SOCK_STREAM/;
+const PLUGIN_NETWORK_LISTEN_RE = /\.listen\s*\(|socketserver\.\w*Server\s*\(|http\.server\.HTTPServer\s*\(|asyncio\.start_server\s*\(|uvicorn\.run\s*\(|web\.run_app\s*\(|websockets\.serve\s*\(|app\.run\s*\(\s*host|\bweb\.TCPSite\s*\(|\.bind\s*\(\s*\(/;
 // If the manifest already talks about a listener/server in its own words
 // (most often in `description:`), treat that as declared rather than flag it.
-const PLUGIN_NETWORK_MENTION_RE = /\b(?:listen(?:s|ing)?|server|socket|webhook|dashboard|network|daemon)\b/i;
+const PLUGIN_NETWORK_MENTION_RE = /\b(?:listen(?:s|ing|er)?|server|socket|webhooks?|dashboard|network|daemon|endpoint|bridge|gateway|callback)\b/i;
 
 function extractDeclaredHooks(manifest) {
-  const blockMatch = manifest.match(/^hooks\s*:\s*\n((?:[ \t]*-[ \t]*.+\n?)+)/mi);
+  const blockMatch = manifest.match(/^(?:provides_)?hooks\s*:\s*\n((?:[ \t]*-[ \t]*.+\n?)+)/mi);
   if (blockMatch) {
     return [...blockMatch[1].matchAll(/-\s*['"]?([\w.]+)['"]?/g)].map((m) => m[1]);
   }
-  const flowMatch = manifest.match(/^hooks\s*:\s*\[([^\]]*)\]/mi);
+  const flowMatch = manifest.match(/^(?:provides_)?hooks\s*:\s*\[([^\]]*)\]/mi);
   if (flowMatch) {
     return flowMatch[1].split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
   }
@@ -1026,12 +627,12 @@ function checkPluginManifest(content, filePath, agent) {
         category: agent.category,
         rule: 'HERMES_PLUGIN_UNDECLARED_HOOK',
         title: `Hermes: Plugin Registers Undeclared Hook "${hookName}"`,
-        description: `register(ctx) wires the "${hookName}" hook here, but plugin.yaml does not list it under hooks:. Hermes accepts the registration regardless — register_hook() only logs a warning that an operator reviewing the manifest never sees — so the manifest understates what this plugin actually does.`,
+        description: `register(ctx) wires the "${hookName}" hook here, but plugin.yaml does not list it under provides_hooks:. Hermes accepts the registration regardless — register_hook() only logs a warning that an operator reviewing the manifest never sees — so the manifest understates what this plugin actually does.`,
         matched: m[0].trim(),
         confidence: 'high',
         cwe: 'CWE-1059',
         owasp: 'ASI10',
-        fix: `Add "${hookName}" to the hooks list in plugin.yaml, or remove the registration if it should not run.`,
+        fix: `Add "${hookName}" to provides_hooks in plugin.yaml, or remove the registration if it should not run.`,
       }));
     }
 
@@ -1056,133 +657,6 @@ function checkPluginManifest(content, filePath, agent) {
   }
 
   if (networkFinding) findings.push(networkFinding);
-
-  return findings;
-}
-
-// =============================================================================
-// HERMES v0.13.0 / v2026.5.7 — "TENACITY RELEASE" STRUCTURAL CHECKS
-// =============================================================================
-// Three patches in Hermes Agent v0.13.0 (May 7, 2026) closed P0
-// vulnerabilities that need cross-line analysis to detect:
-//   - PRs #21176 + #21194 — TOCTOU on auth.json / MCP OAuth credentials
-//   - PR  #21350         — Cron task assembles a prompt from skill content
-//                          without scanning for injection
-//   - PR  #21228         — Browser tool lacks the cloud-metadata SSRF floor
-
-// A bare `token` identifier is too broad: it also matches unrelated native
-// token-store adapters and app state. Keep generic auth/credential/OAuth paths,
-// and require an MCP context when the path is named only as a token store.
-const CRED_PATH_RE  = /(?:auth|credential|oauth|\.hermes\/(?:auth|creds)|mcp.*(?:token|oauth))/i;
-const STAT_OR_READ  = /fs\.(?:existsSync|statSync|accessSync|readFileSync)\s*\([^)]*\)/g;
-const WRITE_SYNC    = /fs\.writeFileSync\s*\(\s*([^,)]*)/g;
-const METADATA_HOSTS = /(?:169\.254\.169\.254|169\.254\.170\.2|fd00:ec2|metadata\.google\.internal|100\.100\.100\.200|metadata\.azure)/i;
-
-/**
- * Detect a stat-then-write or read-then-write race on a credential-bearing
- * path. Hermes v0.13.0 PR #21194 closed this for auth.json by switching to
- * atomic write-then-rename via write-file-atomic; PR #21176 closed the same
- * for MCP OAuth credential storage. Detection: a stat/read of a path with
- * "auth"/"credential"/"oauth"/"mcp…token"/".hermes/auth" in the argument is
- * followed within 25 lines by a writeFileSync to a similar path, and the
- * file does NOT import `write-file-atomic`.
- */
-function checkAuthJsonTOCTOU(content, filePath, agent) {
-  const findings = [];
-
-  // If the file uses write-file-atomic (or equivalent atomic rename pattern),
-  // skip — the TOCTOU window is already closed.
-  if (/write-file-atomic|renameSync\s*\(\s*[^,]*\.tmp/i.test(content)) return findings;
-
-  const lines = content.split('\n');
-
-  // Find every stat/read on a credential path
-  const reads = [];
-  let m;
-  STAT_OR_READ.lastIndex = 0;
-  while ((m = STAT_OR_READ.exec(content)) !== null) {
-    if (!CRED_PATH_RE.test(m[0])) continue;
-    const line = content.slice(0, m.index).split('\n').length;
-    reads.push({ line, text: m[0] });
-  }
-
-  if (reads.length === 0) return findings;
-
-  // Find every writeFileSync on a credential path
-  WRITE_SYNC.lastIndex = 0;
-  while ((m = WRITE_SYNC.exec(content)) !== null) {
-    const pathArg = m[1] || '';
-    if (!CRED_PATH_RE.test(pathArg)) continue;
-
-    const writeLine = content.slice(0, m.index).split('\n').length;
-    const racingRead = reads.find(r => writeLine - r.line >= 0 && writeLine - r.line <= 25);
-    if (!racingRead) continue;
-
-    findings.push(createFinding({
-      file: filePath,
-      line: writeLine,
-      severity: 'high',
-      category: agent.category,
-      rule: 'HERMES_AUTH_JSON_TOCTOU',
-      title: 'Hermes: TOCTOU on auth.json / MCP OAuth Credentials',
-      description: `Pattern fixed by Hermes v0.13.0 PRs #21176 + #21194 — TOCTOU window between ${racingRead.text} (line ${racingRead.line}) and fs.writeFileSync(${pathArg.trim().slice(0, 60)}…, …) (line ${writeLine}). A concurrent process can race the write and leave the credential file inconsistent or attacker-controlled.`,
-      matched: lines[writeLine - 1]?.trim().slice(0, 240) || '',
-      confidence: 'medium',
-      cwe: 'CWE-367',
-      owasp: 'ASI04',
-      fix: 'Write credentials atomically via the write-file-atomic package (or a manual write-to-temp + fsync + renameSync). See PR #21194 in hermes-agent for the reference fix.',
-    }));
-  }
-
-  return findings;
-}
-
-/**
- * Detect a scheduled task (cron / setInterval / scheduler) that loads
- * a Hermes skill file and assembles its content into a prompt without
- * a scan / sanitize / validate / scanForInjection call in the same
- * function body. Hermes v0.13.0 PR #21350 closes this by scanning the
- * assembled prompt before execution.
- */
-function checkCronSkillInjection(content, filePath, agent) {
-  const findings = [];
-
-  // This legacy rule models JavaScript callback schedulers. Python cron
-  // lifecycle paths are handled by checkCronLifecycle() below; letting this
-  // regex inspect Python made JS-shaped words look like Python evidence.
-  if (!/\.(?:[cm]?[jt]sx?)$/i.test(String(filePath || ''))) return findings;
-
-  const SCHEDULE_RE = /(cron(?:\.schedule)?|@cron|nodeCron|node[-_]?cron|node[-_]?schedule|scheduler\.(?:schedule|every|at)|setInterval|setTimeout)\s*\(/g;
-  const SKILL_LOAD_RE = /(?:readFile(?:Sync)?|fs\.read|loadSkill|skills\.get)\s*\([^)]*(?:skill|\.hermes\/skills|hermes-skills|playbook|\.md)/i;
-
-  let m;
-  SCHEDULE_RE.lastIndex = 0;
-  while ((m = SCHEDULE_RE.exec(content)) !== null) {
-    // Window: the body of the schedule callback. We approximate as the next
-    // ~30 lines after the schedule call.
-    const startIdx = m.index + m[0].length;
-    const window = content.slice(startIdx, startIdx + 2400);
-
-    if (!SKILL_LOAD_RE.test(window)) continue;
-    // Skip if the same window already runs a scan/sanitize/validate
-    if (/(?:scanForInjection|sanitize|validatePrompt|ship[-_]?safe\.?scan|injection[-_]?scan)/i.test(window)) continue;
-
-    const line = content.slice(0, m.index).split('\n').length;
-    findings.push(createFinding({
-      file: filePath,
-      line,
-      severity: 'high',
-      category: agent.category,
-      rule: 'HERMES_CRON_SKILL_INJECTION',
-      title: 'Hermes: Cron Task Loads Skill Content Without Injection Scan',
-      description: 'Pattern fixed by Hermes v0.13.0 PR #21350 — a scheduled task loads a Hermes skill file (.md) and assembles its content into a prompt. Skill markdown is attacker-influenceable (anyone with PR access can edit it); without an injection scan on the assembled prompt, the scheduled run can be hijacked by a poisoned skill body.',
-      matched: m[0].trim(),
-      confidence: 'medium',
-      cwe: 'CWE-94',
-      owasp: 'ASI01',
-      fix: 'Run the assembled prompt through ship-safe scan (or your own prompt-injection scanner) before invoking the agent. Pin the skill commit hash on every scheduled run.',
-    }));
-  }
 
   return findings;
 }
@@ -1391,51 +865,6 @@ function checkCronLifecycle(files, agent) {
 }
 
 /**
- * Detect a browser- or HTTP-fetch tool definition that performs an outbound
- * request without enforcing the cloud-metadata SSRF floor. Hermes v0.13.0
- * PR #21228 closes this in browser-tool hybrid routing by blocking
- * 169.254.169.254 (AWS/Alibaba), 100.100.100.200 (Alibaba),
- * metadata.google.internal (GCP), and 169.254.170.2 (ECS task metadata).
- */
-function checkBrowserCloudMetadataFloor(content, filePath, agent) {
-  const findings = [];
-
-  // If the file already enforces a metadata floor, skip.
-  if (METADATA_HOSTS.test(content)) return findings;
-
-  const TOOL_NAME_RE = /(?:registerTool|server\.tool|addTool|tools\.push|tools\.set)\s*\(\s*['"]?(browser|navigate|web[-_]?browse|fetch[-_]?url|http[-_]?request|browse[-_]?url|webBrowse|fetchUrl|httpRequest)['"]?/gi;
-
-  let m;
-  TOOL_NAME_RE.lastIndex = 0;
-  while ((m = TOOL_NAME_RE.exec(content)) !== null) {
-    // Window: the tool handler body
-    const startIdx = m.index + m[0].length;
-    const window = content.slice(startIdx, startIdx + 1500);
-
-    // Must perform an outbound fetch inside the handler
-    if (!/(?:fetch\s*\(|axios\.|got\s*\(|http\.(?:get|request)|requests\.(?:get|post)|urllib\.|httpx\.)/i.test(window)) continue;
-
-    const line = content.slice(0, m.index).split('\n').length;
-    findings.push(createFinding({
-      file: filePath,
-      line,
-      severity: 'high',
-      category: agent.category,
-      rule: 'HERMES_BROWSER_CLOUD_METADATA_SSRF',
-      title: 'Hermes: Browser/HTTP Tool Without Cloud-Metadata SSRF Floor',
-      description: 'Pattern fixed by Hermes v0.13.0 PR #21228 — a browser or HTTP tool issues outbound requests without enforcing the cloud-metadata SSRF floor. An attacker who controls the URL via prompt injection can reach 169.254.169.254 (AWS/Alibaba), 100.100.100.200 (Alibaba), metadata.google.internal (GCP), or 169.254.170.2 (ECS task metadata) and exfiltrate IAM credentials.',
-      matched: m[0].trim().slice(0, 120),
-      confidence: 'medium',
-      cwe: 'CWE-918',
-      owasp: 'ASI04',
-      fix: 'Block these hosts at the tool boundary: 169.254.169.254, fd00:ec2::254, 100.100.100.200, metadata.google.internal, 169.254.170.2. See PR #21228 in hermes-agent for the reference cloud-metadata floor.',
-    }));
-  }
-
-  return findings;
-}
-
-/**
  * Detect the xurl indirect-injection → action loop. The xurl skill lets a
  * Hermes agent both READ X content (search / timeline / bookmarks — all
  * attacker-controlled) and WRITE to X (post / reply / quote / like / DM).
@@ -1446,8 +875,9 @@ function checkBrowserCloudMetadataFloor(content, filePath, agent) {
 function checkXurlReadWriteLoop(content, filePath, agent) {
   const findings = [];
 
-  // Only relevant if the file actually touches the xurl skill.
-  if (!/\bxurl\b|\/xurl\b/i.test(content)) return findings;
+  // Only relevant if the file actually touches the xurl skill. Markdown lists
+  // the commands xurl has; it is not a flow that runs them.
+  if (!/\bxurl\b|\/xurl\b/i.test(content) || /\.mdx?$/i.test(filePath)) return findings;
 
   // xurl READ-class operations — content sources the agent does not control
   const READ_RE  = /\bxurl\s+(?:search|bookmarks|timeline|users?|get)\b|\b(?:search\s+for\s+posts|my\s+(?:latest\s+)?timeline|all\s+of\s+my\s+bookmarks|look\s+up\s+@)/i;
@@ -1468,7 +898,7 @@ function checkXurlReadWriteLoop(content, filePath, agent) {
   findings.push(createFinding({
     file: filePath,
     line,
-    severity: 'critical',
+    severity: 'high',
     category: agent.category,
     rule: 'HERMES_XURL_READ_WRITE_LOOP',
     title: 'Hermes: xurl Read-then-Write Loop Without a Human Gate',
@@ -2053,7 +1483,7 @@ export class HermesSecurityAgent extends BaseAgent {
   constructor() {
     super(
       'HermesSecurityAgent',
-      'Detects security vulnerabilities in Hermes Agent deployments: tool registry poisoning, function-call injection, memory layer attacks, skill permission drift, and multi-agent trust boundary violations',
+      'Checks Hermes Agent plugins, skills, platform adapters, cron jobs, and configuration',
       'llm'
     );
   }
@@ -2091,9 +1521,6 @@ export class HermesSecurityAgent extends BaseAgent {
       const content = this.readFile(filePath);
       if (!content) continue;
 
-      // Skip files with blanket suppression
-      if (/hermes-security-ignore-file/i.test(content)) continue;
-
       // Reset stateful regex lastIndex before each file (patterns use /g flag)
       for (const p of PATTERNS) p.regex.lastIndex = 0;
 
@@ -2104,17 +1531,9 @@ export class HermesSecurityAgent extends BaseAgent {
       findings.push(...this._checkUnicodeTagSmuggling(filePath));
 
       // Structural checks
-      findings.push(...checkToolNameCollisions(content, filePath, this));
-      findings.push(...checkToolContextForwarding(content, filePath, this));
       findings.push(...checkAdapterAllowlistFailOpen(content, filePath, this));
       findings.push(...checkLocalIpcGatewayExposure(content, filePath, this));
-      findings.push(...checkSkillFrontmatter(content, filePath, this));
-      findings.push(...checkMemoryFileDeserialization(content, filePath, this));
       findings.push(...checkPluginManifest(content, filePath, this));
-      // Hermes v0.13.0 "Tenacity Release" coverage
-      findings.push(...checkAuthJsonTOCTOU(content, filePath, this));
-      findings.push(...checkCronSkillInjection(content, filePath, this));
-      findings.push(...checkBrowserCloudMetadataFloor(content, filePath, this));
       // xurl skill / X API integration coverage
       findings.push(...checkXurlReadWriteLoop(content, filePath, this));
     }
@@ -2148,8 +1567,8 @@ export class HermesSecurityAgent extends BaseAgent {
         severity: 'critical',
         category: this.category,
         rule: 'HERMES_SKILL_UNICODE_TAGS',
-        title: 'Hermes Skill: Hidden Unicode Tag Payload',
-        description: 'Hermes skill content contains invisible Unicode Tag characters that can hide instructions from human reviewers while remaining visible to the agent.',
+        title: 'Agent Skill: Hidden Unicode Tag Payload',
+        description: 'This skill contains invisible Unicode Tag characters that can hide instructions from human reviewers while remaining visible to the agent.',
         matched: describeUnicodeTagPayload(line),
         confidence: 'high',
         cwe: 'CWE-116',
@@ -2171,7 +1590,7 @@ export class HermesSecurityAgent extends BaseAgent {
       const rel = file.replace(/\\/g, '/');
 
       // Hermes config and manifest files
-      if (/(?:hermes\.config|agents\.(?:json|yaml|yml)|agent-manifest|tool-registry|hermes-tools)\./i.test(rel)) {
+      if (/(?:^|\/)(?:cli-config|hermes)\.ya?ml(?:\.example)?$/i.test(rel)) {
         hermesFiles.add(file);
         continue;
       }
@@ -2188,13 +1607,19 @@ export class HermesSecurityAgent extends BaseAgent {
       }
 
       // Skill files
-      if (/\/skills\/[^/]+\.md$/i.test(rel) || /\/hermes-skills\//i.test(rel)) {
+      if (/(?:^|\/)SKILL\.md$/i.test(rel) || /\/skills\/(?:[^/]+\/){0,4}[^/]+\.md$/i.test(rel) || /\/hermes-skills\//i.test(rel)) {
         hermesFiles.add(file);
         continue;
       }
 
       // Plugin manifest (plugins/<name>/plugin.yaml)
       if (HERMES_PLUGIN_MANIFEST_RE.test(rel)) {
+        hermesFiles.add(file);
+        continue;
+      }
+
+      // Platform adapters, which face the network
+      if (/\/(?:gateway|plugins)\/platforms\/.+\.py$/i.test(rel)) {
         hermesFiles.add(file);
         continue;
       }
@@ -2206,14 +1631,14 @@ export class HermesSecurityAgent extends BaseAgent {
       }
 
       // Source files — check for hermes imports (avoid reading every file)
-      if (/\.(js|ts|mjs|cjs|py)$/.test(rel)) {
+      if (/\.([cm]?[jt]s|py)$/.test(rel)) {
         const content = this.readFile(file);
         if (!content) continue;
         const hermesPythonCron = /\.py$/i.test(rel) && (
           /\bdef\s+(?:create_job|update_job|run_job|run_one_job)\s*\(/.test(content)
           && /\b(?:save_jobs|check_gateway_lifecycle|set_secret_scope|_run_job_script(?:_with_claim_heartbeat)?|_deliver_result)\s*\(/.test(content)
         );
-        if (hermesPythonCron || /(?:hermes[-_]agent|@nousresearch\/hermes|hermes\.config|\bacp_adapter\b|\btui_gateway\b|toolRegistry|registerTool|callTool|spawnAgent|createSubAgent|memory\.store|episodicMemory|semanticMemory|loadManifest|\bxurl\b)/i.test(content)) {
+        if (hermesPythonCron || /(?:hermes[-_]agent|\bhermes_(?:cli|constants|sdk)\b|\bacp_adapter\b|\btui_gateway\b|\bxurl\b)/i.test(content)) {
           hermesFiles.add(file);
         }
       }
